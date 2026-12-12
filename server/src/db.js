@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { config } from './config.js'
+import { applyPhase1Migration } from './data/migrations.js'
 
 // Make sure the data/ folder exists before SQLite tries to create the file.
 fs.mkdirSync(path.dirname(config.dbPath), { recursive: true })
@@ -109,6 +110,12 @@ function ensureColumn(table, column, definition) {
 
 ensureColumn('grievances', 'user_id', 'TEXT REFERENCES users(id) ON DELETE SET NULL')
 db.exec('CREATE INDEX IF NOT EXISTS idx_grievances_user ON grievances (user_id, created_at);')
+
+// Phase 1 (official dataset foundation): reference tables for the HackFusion
+// category master, department directory and grievance history, plus the policy
+// columns on `grievances`. Strictly additive and idempotent, so running it on
+// every boot is safe and keeps a fresh clone consistent with a migrated one.
+applyPhase1Migration(db)
 
 export function closeDatabase() {
   db.close()
