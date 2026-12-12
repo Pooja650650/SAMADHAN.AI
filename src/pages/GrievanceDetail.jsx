@@ -1,0 +1,462 @@
+import { useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import {
+  ArrowLeft,
+  Bot,
+  CheckCircle2,
+  Clock3,
+  Mail,
+  MapPin,
+  MessageSquare,
+  Phone,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  TriangleAlert,
+  User,
+} from 'lucide-react'
+import EmptyState from '../components/EmptyState'
+import PriorityBadge from '../components/PriorityBadge'
+import StatusBadge from '../components/StatusBadge'
+import { api } from '../api/client'
+import { useGrievances } from '../context/useGrievances'
+import {
+  formatDateTime,
+  getInitials,
+  slaInfo,
+  slaRemainingPercent,
+} from '../utils/format'
+
+const TIMELINE_ICONS = {
+  citizen: User,
+  ai: Bot,
+  human: MessageSquare,
+  system: Clock3,
+}
+
+export default function GrievanceDetail() {
+  const { id } = useParams()
+  const { grievances, loading, updateStatus, addNote, runTriage } = useGrievances()
+  const [note, setNote] = useState('')
+  const [pending, setPending] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [draft, setDraft] = useState('')
+  const [draftLoading, setDraftLoading] = useState(false)
+
+  const grievance = grievances.find((item) => item.id === id)
+
+  if (loading) {
+    return (
+      <div className="page-stack">
+        <Link to="/grievances" className="back-link">
+          <ArrowLeft size={14} /> Back to grievances
+        </Link>
+        <div className="card">
+          <div className="card-body">
+            <p className="muted-text">Loading case from the API…</p>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (!grievance) {
+    return (
+      <div className="page-stack">
+        <Link to="/grievances" className="back-link">
+          <ArrowLeft size={14} /> Back to grievances
+        </Link>
+        <div className="card">
+          <EmptyState
+            icon={TriangleAlert}
+            title="Grievance not found"
+            description="This case may have been removed, or the link is incorrect."
+            action={
+              <Link to="/grievances" className="btn btn-primary">
+                Return to the workspace
+              </Link>
+            }
+          />
+        </div>
+      </div>
+    )
+  }
+
+  const sla =
+    grievance.status === 'resolved' ? { text: 'Closed within review', tone: 'ok' } : slaInfo(grievance.dueAt)
+  const remaining = slaRemainingPercent(grievance.createdAt, grievance.dueAt)
+  const slaFillTone =
+    grievance.status === 'resolved' ? 'ok' : remaining <= 20 ? 'danger' : remaining <= 50 ? 'warning' : 'ok'
+
+  async function runAction(action) {
+    setPending(true)
+    setActionError('')
+    try {
+      await action()
+    } catch (requestError) {
+      setActionError(requestError.message ?? 'The action could not be completed.')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function handleNote(event) {
+    event.preventDefault()
+    const trimmed = note.trim()
+    if (!trimmed) return
+    setActionError('')
+    try {
+      await addNote(grievance.id, trimmed)
+      setNote('')
+    } catch (requestError) {
+      setActionError(requestError.message ?? 'The note could not be saved.')
+    }
+  }
+
+  async function handleDraft() {
+    setDraftLoading(true)
+    setActionError('')
+    try {
+      const response = await api.draftResolution(grievance.id)
+      setDraft(response.draft)
+    } catch (requestError) {
+      setActionError(requestError.message ?? 'The Resolution Agent could not draft a response.')
+    } finally {
+      setDraftLoading(false)
+    }
+  }
+
+  return (
+    <div className="page-stack">
+      <div>
+        <Link to="/grievances" className="back-link">
+          <ArrowLeft size={14} /> Back to grievances
+        </Link>
+
+        <div className="detail-title-row">
+          <div>
+            <div className="detail-id">
+              {grievance.id} · received via {grievance.channel}
+            </div>
+            <h1 className="detail-title">{grievance.title}</h1>
+            <div className="detail-meta">
+              <span>
+                <MapPin size={13} /> {grievance.location}
+              </span>
+              <span>
+                <Clock3 size={13} /> Created {formatDateTime(grievance.createdAt)}
+              </span>
+              <span>
+                <ShieldCheck size={13} /> {grievance.slaHours}-hour SLA
+              </span>
+            </div>
+          </div>
+          <div className="detail-badges">
+            <PriorityBadge priority={grievance.priority} />
+            <StatusBadge status={grievance.status} />
+          </div>
+        </div>
+      </div>
+
+      <div className="detail-grid">
+        <div className="detail-main">
+          <section className="card ai-card">
+            <div className="card-header">
+              <div className="ai-heading">
+                <span className="ai-spark" aria-hidden="true">
+                  <Sparkles size={16} />
+                </span>
+                <div>
+                  <h2 className="card-title">AI assessment</h2>
+                  <p className="card-subtitle">Generated by {grievance.assignedAgent}</p>
+                </div>
+              </div>
+              <span className="confidence">{grievance.aiConfidence}% confidence</span>
+            </div>
+            <div className="card-body">
+              <p className="ai-summary">{grievance.aiSummary}</p>
+
+              <div className="meta-grid">
+                <div>
+                  <span className="meta-label">Category</span>
+                  <div className="meta-value">{grievance.category}</div>
+                </div>
+                <div>
+                  <span className="meta-label">Suggested department</span>
+                  <div className="meta-value">{grievance.department}</div>
+                </div>
+                <div>
+                  <span className="meta-label">Citizen sentiment</span>
+                  <div className="meta-value sentiment-value">{grievance.sentiment}</div>
+                </div>
+                <div>
+                  <span className="meta-label">Assigned agent</span>
+                  <div className="meta-value">{grievance.assignedAgent}</div>
+                </div>
+              </div>
+
+              <div className="tag-row">
+                {grievance.tags.map((tag) => (
+                  <span className="tag" key={tag}>
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Citizen report</h2>
+                <p className="card-subtitle">Original description submitted by the citizen</p>
+              </div>
+            </div>
+            <div className="card-body">
+              <p className="report-body">{grievance.description}</p>
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Case timeline</h2>
+                <p className="card-subtitle">Every agent action and human decision</p>
+              </div>
+              <span className="timeline-count">{grievance.timeline.length} events</span>
+            </div>
+            <div className="card-body">
+              <div className="timeline">
+                {grievance.timeline.map((item, index) => {
+                  const Icon = TIMELINE_ICONS[item.type] ?? Clock3
+
+                  return (
+                    <div className="timeline-item" key={`${item.at}-${index}`}>
+                      <span className={`timeline-icon ${item.type}`} aria-hidden="true">
+                        <Icon size={13} />
+                      </span>
+                      <div className="timeline-content">
+                        <div className="timeline-head">
+                          <strong>{item.action}</strong>
+                          <time dateTime={item.at}>{formatDateTime(item.at)}</time>
+                        </div>
+                        <p>
+                          <strong>{item.actor}</strong> · {item.note}
+                        </p>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              <form className="note-form" onSubmit={handleNote}>
+                <label htmlFor="case-note">Add an internal note</label>
+                <textarea
+                  id="case-note"
+                  rows={3}
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                  placeholder="Write an update for the case file..."
+                />
+                <div className="note-actions">
+                  <button className="btn btn-secondary btn-sm" type="submit" disabled={!note.trim()}>
+                    <Send size={13} /> Add note
+                  </button>
+                </div>
+              </form>
+            </div>
+          </section>
+        </div>
+
+        <aside className="detail-side">
+          <section className="card">
+            <div className="card-body">
+              <div className="profile">
+                <span className="avatar avatar-lg" aria-hidden="true">
+                  {getInitials(grievance.citizen)}
+                </span>
+                <div>
+                  <strong>{grievance.citizen}</strong>
+                  <span>Citizen · {grievance.channel}</span>
+                </div>
+              </div>
+
+              <div className="contact-list">
+                {grievance.email ? (
+                  <a className="contact-row" href={`mailto:${grievance.email}`}>
+                    <Mail size={14} /> {grievance.email}
+                  </a>
+                ) : (
+                  <div className="contact-row">
+                    <Mail size={14} /> No email provided
+                  </div>
+                )}
+                {grievance.phone ? (
+                  <a className="contact-row" href={`tel:${grievance.phone.replace(/\s/g, '')}`}>
+                    <Phone size={14} /> {grievance.phone}
+                  </a>
+                ) : (
+                  <div className="contact-row">
+                    <Phone size={14} /> No phone provided
+                  </div>
+                )}
+                <div className="contact-row">
+                  <MapPin size={14} /> {grievance.location}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Assignment & SLA</h2>
+                <p className="card-subtitle">Ownership and response clock</p>
+              </div>
+            </div>
+            <div className="card-body">
+              <div className="side-list">
+                <div className="side-item">
+                  <span>Officer</span>
+                  <strong>{grievance.assignedTo}</strong>
+                </div>
+                <div className="side-item">
+                  <span>Agent</span>
+                  <strong>{grievance.assignedAgent}</strong>
+                </div>
+                <div className="side-item">
+                  <span>Due by</span>
+                  <strong>{formatDateTime(grievance.dueAt)}</strong>
+                </div>
+              </div>
+
+              <div className="sla-meter">
+                <div className="sla-meter-head">
+                  <span>
+                    {grievance.status === 'resolved'
+                      ? 'Case closed'
+                      : `${remaining}% window remaining`}
+                  </span>
+                  <span className={`sla sla-${sla.tone}`}>{sla.text}</span>
+                </div>
+                <div className="sla-bar">
+                  <span
+                    className={`sla-bar-fill ${slaFillTone}`}
+                    style={{ width: `${grievance.status === 'resolved' ? 100 : remaining}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Quick actions</h2>
+                <p className="card-subtitle">Human-in-the-loop controls</p>
+              </div>
+            </div>
+            <div className="card-body">
+              <div className="action-stack">
+                {grievance.status !== 'resolved' ? (
+                  <>
+                    {grievance.status !== 'in-progress' && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={pending}
+                        onClick={() => runAction(() => updateStatus(grievance.id, 'in-progress'))}
+                      >
+                        <Clock3 size={14} /> Mark in progress
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-success"
+                      disabled={pending}
+                      onClick={() =>
+                        runAction(() =>
+                          updateStatus(grievance.id, 'resolved', 'Case resolved from the workspace.'),
+                        )
+                      }
+                    >
+                      <CheckCircle2 size={14} /> Resolve case
+                    </button>
+                    {grievance.status !== 'escalated' && (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={pending}
+                        onClick={() =>
+                          runAction(() =>
+                            updateStatus(
+                              grievance.id,
+                              'escalated',
+                              'Manually escalated by a grievance officer.',
+                            ),
+                          )
+                        }
+                      >
+                        <TriangleAlert size={14} /> Escalate case
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={pending}
+                    onClick={() =>
+                      runAction(() =>
+                        updateStatus(grievance.id, 'open', 'Case reopened for further review.'),
+                      )
+                    }
+                  >
+                    <RefreshCw size={14} /> Reopen case
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={pending}
+                  onClick={() => runAction(() => runTriage(grievance.id))}
+                >
+                  <Sparkles size={14} /> Run AI re-triage
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={draftLoading}
+                  onClick={handleDraft}
+                >
+                  <Bot size={14} /> {draftLoading ? 'Drafting…' : 'Draft citizen update'}
+                </button>
+              </div>
+
+              {actionError && <p className="form-error">{actionError}</p>}
+
+              {draft && (
+                <div className="draft-box">
+                  <div className="draft-head">
+                    <strong>Resolution Agent draft</strong>
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={() => navigator.clipboard?.writeText(draft)}
+                    >
+                      Copy
+                    </button>
+                  </div>
+                  <pre>{draft}</pre>
+                </div>
+              )}
+            </div>
+          </section>
+        </aside>
+      </div>
+    </div>
+  )
+}

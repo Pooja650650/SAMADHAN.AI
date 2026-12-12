@@ -1,0 +1,135 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { api, clearStoredToken, getStoredToken, storeToken } from '../api/client'
+import { AuthContext } from './authStore'
+
+const USER_KEY = 'samadhan.user'
+
+function readStoredUser() {
+  try {
+    const raw = localStorage.getItem(USER_KEY)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+function persistUser(user) {
+  try {
+    if (user) localStorage.setItem(USER_KEY, JSON.stringify(user))
+    else localStorage.removeItem(USER_KEY)
+  } catch {
+    // Storage is optional; React state still holds the session.
+  }
+}
+
+export function AuthProvider({ children }) {
+  const [token, setToken] = useState(() => getStoredToken())
+  const [user, setUser] = useState(() => readStoredUser())
+  const [loading, setLoading] = useState(Boolean(getStoredToken()))
+
+  const saveSession = useCallback((nextToken, nextUser) => {
+    storeToken(nextToken)
+    persistUser(nextUser)
+    setToken(nextToken)
+    setUser(nextUser)
+    setLoading(false)
+  }, [])
+
+  const clearSession = useCallback(() => {
+    clearStoredToken()
+    persistUser(null)
+    setToken(null)
+    setUser(null)
+    setLoading(false)
+  }, [])
+
+  useEffect(() => {
+    if (!token) {
+      setLoading(false)
+      return undefined
+    }
+
+    let cancelled = false
+    setLoading(true)
+
+    api
+      .me()
+      .then((profile) => {
+        if (cancelled) return
+        persistUser(profile)
+        setUser(profile)
+      })
+      .catch(() => {
+        if (!cancelled) clearSession()
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [token, clearSession])
+
+  useEffect(() => {
+    const handler = () => clearSession()
+    window.addEventListener('samadhan:auth-expired', handler)
+    return () => window.removeEventListener('samadhan:auth-expired', handler)
+  }, [clearSession])
+
+  const login = useCallback(
+    async (credentials) => {
+      const result = await api.login(credentials)
+      saveSession(result.token, result.user)
+      return result.user
+    },
+    [saveSession],
+  )
+
+  const register = useCallback(
+    async (payload) => {
+      const result = await api.register(payload)
+      saveSession(result.token, result.user)
+      return result.user
+    },
+    [saveSession],
+  )
+
+  const logout = useCallback(async () => {
+    try {
+      await api.logout()
+    } catch {
+      // The local session is cleared even when the API is unavailable.
+    } finally {
+      clearSession()
+    }
+  }, [clearSession])
+
+  const updateProfile = useCallback(async (payload) => {
+    const profile = await api.updateProfile(payload)
+    persistUser(profile)
+    setUser(profile)
+    return profile
+  }, [])
+
+  const changePassword = useCallback((payload) => api.changePassword(payload), [])
+
+  const value = useMemo(
+    () => ({
+      user,
+      token,
+      loading,
+      isAuthenticated: Boolean(user),
+      isAdmin: user?.role === 'admin',
+      isCitizen: user?.role === 'citizen',
+      login,
+      register,
+      logout,
+      updateProfile,
+      changePassword,
+    }),
+    [user, token, loading, login, register, logout, updateProfile, changePassword],
+  )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
+}

@@ -1,0 +1,69 @@
+# Samadhan - line-ending and diff policy
+# Keeps the repository consistent across Windows, macOS and Linux machines.
+
+# Default: let Git decide what is text, store LF in the repository,
+# and check out LF everywhere so teammates never see phantom "whole file changed" diffs.
+* text=auto eol=lf
+
+# ---------------------------------------------------------------------------
+# Text formats
+# ---------------------------------------------------------------------------
+*.js      text
+*.jsx     text
+*.mjs     text
+*.cjs     text
+*.json    text
+*.css     text
+*.html    text
+*.svg     text
+*.md      text
+*.txt     text
+*.csv     text
+*.yml     text
+*.yaml    text
+*.env.example text
+
+# ---------------------------------------------------------------------------
+# Windows scripts must keep CRLF or PowerShell/cmd can misbehave
+# ---------------------------------------------------------------------------
+*.ps1     text eol=crlf
+*.bat     text eol=crlf
+*.cmd     text eol=crlf
+
+# ---------------------------------------------------------------------------
+# Binary formats - never normalise, never diff as text
+# ---------------------------------------------------------------------------
+*.pdf     binary
+*.png     binary
+*.jpg     binary
+*.jpeg    binary
+*.gif     binary
+*.webp    binary
+*.ico     binary
+*.woff    binary
+*.woff2   binary
+*.ttf     binary
+*.mp4     binary
+*.zip     binary
+
+# SQLite artefacts are gitignored, but mark them binary as a second line of defence
+# so they can never be text-normalised if one is ever force-added by mistake.
+*.db      binary
+*.db-wal  binary
+*.db-shm  binary
+*.sqlite  binary
+*.sqlite3 binary
+
+# ---------------------------------------------------------------------------
+# Generated files - collapse in review, exclude from language statistics
+# ---------------------------------------------------------------------------
+package-lock.json linguist-generated=true -diff
+
+# ---------------------------------------------------------------------------
+# Official HackFusion 4 datasets - synthetic reference data, not hand-edited.
+# Marked as vendored so they do not skew repository language statistics.
+# ---------------------------------------------------------------------------
+grievance_category_master.csv linguist-vendored=true
+mock_grievance_history.csv    linguist-vendored=true
+department_directory.csv      linguist-vendored=true
+HackFusion_Dataset_Guide.pdf  binary linguist-vendored=true

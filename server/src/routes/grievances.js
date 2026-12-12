@@ -1,0 +1,148 @@
+import { Router } from 'express'
+import { runIntake, runReTriage } from '../agents/pipeline.js'
+import { draftResolution } from '../agents/resolution.js'
+import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
+import { HttpError } from '../errors.js'
+import {
+  addTimelineEvent,
+  createNotification,
+  getGrievance,
+  listGrievances,
+  recordAgentRun,
+  updateGrievance,
+} from '../repository.js'
+
+export const grievancesRouter = Router()
+
+const MAX_TEXT = 4000
+
+function clean(value, max = MAX_TEXT) {
+  return String(value ?? '').trim().slice(0, max)
+}
+
+function requireFields(body, fields) {
+  const missing = fields.filter((field) => !clean(body[field]))
+  if (missing.length > 0) {
+    throw new HttpError(400, `Missing required fields: ${missing.join(', ')}`)
+  }
+}
+
+// GET /api/grievances — list with optional filters.
+grievancesRouter.get('/', (req, res) => {
+  const data = listGrievances({
+    status: req.query.status,
+    priority: req.query.priority,
+    category: req.query.category,
+    q: req.query.q,
+  })
+  res.json({ data, total: data.length })
+})
+
+// GET /api/grievances/:id
+grievancesRouter.get('/:id', (req, res) => {
+  const grievance = getGrievance(req.params.id)
+  if (!grievance) throw new HttpError(404, 'Grievance not found')
+  res.json({ data: grievance })
+})
+
+// POST /api/grievances — runs the full intake pipeline.
+grievancesRouter.post('/', async (req, res) => {
+  const body = req.body ?? {}
+  requireFields(body, ['title', 'description', 'citizen', 'location'])
+
+  const payload = {
+    title: clean(body.title, 160),
+    description: clean(body.description),
+    citizen: clean(body.citizen, 120),
+    email: clean(body.email, 160) || null,
+    phone: clean(body.phone, 40) || null,
+    category: clean(body.category, 60) || 'Infrastructure',
+    location: clean(body.location, 200),
+    priority: PRIORITY_VALUES.includes(body.priority) ? body.priority : 'medium',
+    channel: clean(body.channel, 40) || 'Web',
+  }
+
+  const grievance = await runIntake(payload)
+  res.status(201).json({ data: grievance })
+})
+
+// PATCH /api/grievances/:id/status — change status and add a timeline event.
+grievancesRouter.patch('/:id/status', (req, res) => {
+  const { status, note } = req.body ?? {}
+  if (!STATUS_VALUES.includes(status)) {
+    throw new HttpError(400, `Status must be one of: ${STATUS_VALUES.join(', ')}`)
+  }
+
+  const grievance = getGrievance(req.params.id)
+  if (!grievance) throw new HttpError(404, 'Grievance not found')
+
+  const at = new Date().toISOString()
+  const updateNote = clean(note, 1000) || 'Updated from the case workspace.'
+  updateGrievance(grievance.id, { status, updatedAt: at })
+  const updated = addTimelineEvent(grievance.id, {
+    at,
+    actor: 'Officer',
+    action: `Status changed to ${STATUS_LABELS[status]}`,
+    note: updateNote,
+    type: 'human',
+  })
+
+  // Citizen notification only when the case belongs to a registered user.
+  if (grievance.userId) {
+    createNotification({
+      userId: grievance.userId,
+      grievanceId: grievance.id,
+      title: `Complaint ${STATUS_LABELS[status].toLowerCase()}`,
+      message: `Your complaint ${grievance.id} is now ${STATUS_LABELS[status]}. ${updateNote}`,
+      type: 'status',
+      createdAt: at,
+    })
+  }
+
+  res.json({ data: updated })
+})
+
+// POST /api/grievances/:id/notes — internal note.
+grievancesRouter.post('/:id/notes', (req, res) => {
+  const note = clean(req.body?.note, 2000)
+  if (!note) throw new HttpError(400, 'Note text is required')
+
+  const grievance = getGrievance(req.params.id)
+  if (!grievance) throw new HttpError(404, 'Grievance not found')
+
+  const at = new Date().toISOString()
+  updateGrievance(grievance.id, { updatedAt: at })
+  const updated = addTimelineEvent(grievance.id, {
+    at,
+    actor: 'Officer',
+    action: 'Internal note added',
+    note,
+    type: 'human',
+  })
+
+  res.status(201).json({ data: updated })
+})
+
+// POST /api/grievances/:id/triage — ask the agents to re-analyse the case.
+grievancesRouter.post('/:id/triage', async (req, res) => {
+  const updated = await runReTriage(req.params.id)
+  if (!updated) throw new HttpError(404, 'Grievance not found')
+  res.json({ data: updated })
+})
+
+// POST /api/grievances/:id/resolution-draft — draft a citizen update.
+grievancesRouter.post('/:id/resolution-draft', (req, res) => {
+  const grievance = getGrievance(req.params.id)
+  if (!grievance) throw new HttpError(404, 'Grievance not found')
+
+  const draft = draftResolution(grievance)
+  recordAgentRun({
+    agent: 'Resolution Agent',
+    grievanceId: grievance.id,
+    action: 'drafted',
+    detail: 'a citizen update for officer review',
+    createdAt: draft.event.at,
+  })
+
+  res.json({ data: { grievanceId: grievance.id, draft: draft.text } })
+})

@@ -1,0 +1,49 @@
+import { Router } from 'express'
+import { slaState } from '../agents/escalation.js'
+import { PRIORITY_VALUES, STATUS_VALUES } from '../constants.js'
+import { listGrievances } from '../repository.js'
+
+export const analyticsRouter = Router()
+
+function countBy(grievances, key, values) {
+  return Object.fromEntries(
+    values.map((value) => [value, grievances.filter((item) => item[key] === value).length]),
+  )
+}
+
+// Live aggregates computed from the database. The frontend keeps richer
+// historical charts as demo data, but these numbers always reflect real cases.
+analyticsRouter.get('/summary', (req, res) => {
+  const grievances = listGrievances()
+  const resolved = grievances.filter((item) => item.status === 'resolved')
+  const active = grievances.filter((item) => item.status !== 'resolved')
+
+  const resolutionHours = resolved.map(
+    (item) =>
+      (new Date(item.updatedAt).getTime() - new Date(item.createdAt).getTime()) / 3_600_000,
+  )
+  const avgResolutionHours = resolutionHours.length
+    ? Math.round((resolutionHours.reduce((sum, value) => sum + value, 0) / resolutionHours.length) * 10) / 10
+    : 0
+
+  const autoResolved = resolved.filter((item) => item.assignedAgent === 'Resolution Agent').length
+
+  res.json({
+    data: {
+      total: grievances.length,
+      active: active.length,
+      resolved: resolved.length,
+      overdue: active.filter((item) => slaState(item).overdue).length,
+      escalated: grievances.filter((item) => item.status === 'escalated').length,
+      autoResolved,
+      avgResolutionHours,
+      avgAiConfidence: grievances.length
+        ? Math.round(
+            grievances.reduce((sum, item) => sum + (item.aiConfidence ?? 0), 0) / grievances.length,
+          )
+        : 0,
+      byStatus: countBy(grievances, 'status', STATUS_VALUES),
+      byPriority: countBy(grievances, 'priority', PRIORITY_VALUES),
+    },
+  })
+})
