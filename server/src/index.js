@@ -5,7 +5,7 @@ import { ensureAdminUser, requireAdmin, requireAuth, requireRole } from './auth.
 import { config } from './config.js'
 import { db, closeDatabase } from './db.js'
 import { DATASET_STATE, getDatasetStatus, loadDatasets } from './data/loader.js'
-import { buildLookups } from './data/lookup.js'
+import { getLookups, refreshFromDatabase } from './data/lookupStore.js'
 import { HttpError } from './errors.js'
 import { isLlmEnabled } from './llm.js'
 import { agentsRouter } from './routes/agents.js'
@@ -13,6 +13,7 @@ import { analyticsRouter } from './routes/analytics.js'
 import { authRouter } from './routes/auth.js'
 import { chatRouter } from './routes/chat.js'
 import { grievancesRouter } from './routes/grievances.js'
+import { createMasterRouters } from './routes/master.js'
 import { myRouter } from './routes/my.js'
 import { seedDatabase } from './seed.js'
 
@@ -25,9 +26,17 @@ const adminSeed = ensureAdminUser()
 const datasetLoad = config.dataset.autoLoad
   ? loadDatasets(db, { datasetDir: config.dataset.dir })
   : { state: DATASET_STATE.DISABLED, ok: true, errors: [], counts: null }
-export const lookups = buildLookups(db)
+
+// Initial lookup snapshot, read from whatever is committed in the database.
+// It is held in lookupStore rather than exported from here: index.js imports
+// every router, so exporting it would invite an import cycle.
+refreshFromDatabase(db)
+
+const { categoriesRouter, departmentsRouter, historyRouter, datasetsRouter } =
+  createMasterRouters({ db, getLookups })
 
 const app = express()
+app.locals.datasetAutoLoad = config.dataset.autoLoad
 
 app.use(
   cors({
@@ -70,6 +79,22 @@ app.use('/api/chat', requireAuth, requireRole('citizen'), chatRouter)
 app.use('/api/grievances', requireAuth, requireAdmin, grievancesRouter)
 app.use('/api/agents', requireAuth, requireAdmin, agentsRouter)
 app.use('/api/analytics', requireAuth, requireAdmin, analyticsRouter)
+
+// Official master data. Categories and departments are readable by both roles
+// (the response is redacted for citizens); the synthetic history corpus and the
+// dataset diagnostics are admin-only.
+//
+// Mounted on four explicit paths rather than a single '/api' mount: a broad
+// mount would put requireAuth in front of every unmatched /api path and turn
+// today's anonymous 404 into a 401.
+//
+// History lives at /api/history, not the guide's suggested
+// /api/grievances/history, because that path would match the existing
+// grievances '/:id' route and return "Grievance not found".
+app.use('/api/categories', requireAuth, categoriesRouter)
+app.use('/api/departments', requireAuth, departmentsRouter)
+app.use('/api/history', requireAuth, requireAdmin, historyRouter)
+app.use('/api/datasets', requireAuth, requireAdmin, datasetsRouter)
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Not found' })
