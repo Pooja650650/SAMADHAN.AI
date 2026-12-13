@@ -26,7 +26,78 @@ const FIELD_TO_COLUMN = {
   assignedAgent: 'assigned_agent',
   assignedTo: 'assigned_to',
   tags: 'tags',
+  // --- official dataset fields, added by the Phase 1 migration -------------
+  // All seven are nullable. NULL means "not evaluated against the official
+  // category master", which is the honest value for a legacy grievance.
+  //
+  // DELIBERATELY ABSENT: sensitive, identity_hiding and auto_resolution_allowed.
+  // Those columns exist, but the Category Master is the source of truth for
+  // them and a copy on the grievance row would go stale the moment a dataset
+  // is reloaded. Read them through lookups.getPolicyFlags(categoryId) instead,
+  // so there is exactly one source of policy truth.
+  //
+  // ALSO ABSENT: any mapping for a resolver MATCH confidence. ai_confidence
+  // holds the AI's CLASSIFICATION confidence; the two are different quantities
+  // and must not share a column.
+  categoryId: 'category_id',
+  subcategory: 'subcategory',
+  departmentId: 'department_id',
+  slaDays: 'sla_days',
+  policyDecision: 'policy_decision',
+  policyReason: 'policy_reason',
+  broadLocationTaluka: 'broad_location_taluka',
 }
+
+/**
+ * The INSERT contract for `grievances`, as one ordered list.
+ *
+ * Each entry is [column, readValue]. The column list and the placeholder list
+ * are both generated from this array, so they cannot drift apart - the classic
+ * failure when a hand-written VALUES (?, ?, ...) is extended by hand.
+ *
+ * The first 23 entries are the original columns in their original order, with
+ * their original value expressions. The seven that follow are the official
+ * dataset fields; each defaults to NULL, so a caller that passes none of them
+ * writes exactly the row it writes today.
+ */
+const INSERT_FIELDS = [
+  ['id', (data) => data.id],
+  ['user_id', (data) => data.userId ?? null],
+  ['title', (data) => data.title],
+  ['description', (data) => data.description],
+  ['citizen', (data) => data.citizen],
+  ['email', (data) => data.email ?? null],
+  ['phone', (data) => data.phone ?? null],
+  ['category', (data) => data.category],
+  ['department', (data) => data.department],
+  ['location', (data) => data.location],
+  ['status', (data) => data.status],
+  ['priority', (data) => data.priority],
+  ['channel', (data) => data.channel],
+  ['created_at', (data) => data.createdAt],
+  ['updated_at', (data) => data.updatedAt],
+  ['sla_hours', (data) => data.slaHours],
+  ['due_at', (data) => data.dueAt],
+  ['sentiment', (data) => data.sentiment ?? null],
+  ['ai_summary', (data) => data.aiSummary ?? null],
+  ['ai_confidence', (data) => data.aiConfidence ?? null],
+  ['assigned_agent', (data) => data.assignedAgent ?? null],
+  ['assigned_to', (data) => data.assignedTo ?? null],
+  ['tags', (data) => JSON.stringify(data.tags ?? [])],
+  // --- official dataset fields --------------------------------------------
+  ['category_id', (data) => data.categoryId ?? null],
+  ['subcategory', (data) => data.subcategory ?? null],
+  ['department_id', (data) => data.departmentId ?? null],
+  ['sla_days', (data) => data.slaDays ?? null],
+  ['policy_decision', (data) => data.policyDecision ?? null],
+  ['policy_reason', (data) => data.policyReason ?? null],
+  ['broad_location_taluka', (data) => data.broadLocationTaluka ?? null],
+]
+
+const INSERT_SQL = `
+  INSERT INTO grievances (${INSERT_FIELDS.map(([column]) => column).join(', ')})
+  VALUES (${INSERT_FIELDS.map(() => '?').join(', ')})
+`
 
 function mapRow(row) {
   if (!row) return null
@@ -125,37 +196,7 @@ export function nextSequence() {
 export function createGrievance(data) {
   db.exec('BEGIN')
   try {
-    db.prepare(`
-      INSERT INTO grievances (
-        id, user_id, title, description, citizen, email, phone, category, department,
-        location, status, priority, channel, created_at, updated_at, sla_hours,
-        due_at, sentiment, ai_summary, ai_confidence, assigned_agent, assigned_to, tags
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      data.id,
-      data.userId ?? null,
-      data.title,
-      data.description,
-      data.citizen,
-      data.email ?? null,
-      data.phone ?? null,
-      data.category,
-      data.department,
-      data.location,
-      data.status,
-      data.priority,
-      data.channel,
-      data.createdAt,
-      data.updatedAt,
-      data.slaHours,
-      data.dueAt,
-      data.sentiment ?? null,
-      data.aiSummary ?? null,
-      data.aiConfidence ?? null,
-      data.assignedAgent ?? null,
-      data.assignedTo ?? null,
-      JSON.stringify(data.tags ?? []),
-    )
+    db.prepare(INSERT_SQL).run(...INSERT_FIELDS.map(([, readValue]) => readValue(data)))
 
     for (const event of data.timeline ?? []) {
       insertTimeline.run(data.id, event.at, event.actor, event.action, event.note ?? null, event.type)
