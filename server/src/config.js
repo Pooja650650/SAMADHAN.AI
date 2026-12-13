@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseThreshold } from './policy/threshold.js'
 
 const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -11,6 +12,11 @@ try {
 }
 
 const rawDatabasePath = process.env.DATABASE_PATH ?? 'data/samadhan.db'
+
+// Policy gate settings. An invalid threshold falls back to the safe default
+// rather than failing the boot, but it is never silent.
+const threshold = parseThreshold(process.env.POLICY_AUTO_RESOLUTION_THRESHOLD)
+if (threshold.warning) console.warn(`[config] ${threshold.warning}`)
 
 export const config = {
   port: Number(process.env.PORT ?? 4000),
@@ -58,4 +64,12 @@ export const config = {
     autoLoad: String(process.env.DATASET_AUTOLOAD ?? 'false').trim().toLowerCase() === 'true',
   },
   slaSweepMs: Number(process.env.SLA_SWEEP_MS ?? 60_000),
+  // Policy gate. The threshold is an ENGINEERING choice, not official policy,
+  // and it is necessary but never sufficient for automated resolution: rules
+  // P1 and P2 are evaluated before it, so no value here can auto-resolve a
+  // sensitive or non-auto-resolvable category.
+  policy: {
+    autoResolutionThreshold: threshold.value,
+    thresholdSource: threshold.source,
+  },
 }
