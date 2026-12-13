@@ -190,11 +190,26 @@ export function listGrievances(filters = {}) {
   const params = []
   const { status, priority, category, q, userId } = filters
 
+  // 'escalated' is a DERIVED indicator, not a column value.
+  //
+  // Automatic escalation preserves the grievance's real status (decision D3),
+  // so an escalated case still reads 'open' or 'in-progress' in the status
+  // column. A SQL `status = 'escalated'` test therefore returned only legacy
+  // and manually escalated rows and silently missed every automatically
+  // escalated one - the same blind spot the dashboards had before Step 12A.
+  //
+  // The filter is applied AFTER attachTimeline instead, because that is the
+  // single place the escalation rule lives. Re-expressing it as a SQL EXISTS
+  // subquery would create a second copy that could drift from the first.
+  //
+  // Every other status keeps its original SQL path untouched.
+  const filterByDerivedEscalation = status === 'escalated'
+
   if (userId) {
     clauses.push('user_id = ?')
     params.push(userId)
   }
-  if (status) {
+  if (status && !filterByDerivedEscalation) {
     clauses.push('status = ?')
     params.push(status)
   }
@@ -216,7 +231,14 @@ export function listGrievances(filters = {}) {
 
   const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''
   const rows = db.prepare(`SELECT * FROM grievances${where} ORDER BY created_at DESC`).all(...params)
-  return rows.map((row) => attachTimeline(mapRow(row)))
+  const grievances = rows.map((row) => attachTimeline(mapRow(row)))
+
+  // Ownership and every other filter have already been applied in SQL, so this
+  // narrows that result and can never widen it: a citizen still sees only
+  // their own rows. Array order is preserved, so created_at DESC still holds.
+  return filterByDerivedEscalation
+    ? grievances.filter((grievance) => grievance.escalated === true)
+    : grievances
 }
 
 export function getGrievance(id) {
@@ -253,7 +275,13 @@ export function createGrievance(data) {
 }
 
 export function updateGrievance(id, fields) {
-  const keys = Object.keys(fields).filter((key) => FIELD_TO_COLUMN[key])
+  // Object.hasOwn, not truthiness. A plain `FIELD_TO_COLUMN[key]` test also
+  // reaches INHERITED members of Object.prototype, so a field named
+  // 'constructor' or 'toString' passed the filter and then had its function
+  // stringified straight into the SQL - producing a syntax error rather than a
+  // rejected key. An own-property check is the only thing that makes the
+  // allowlist an actual allowlist.
+  const keys = Object.keys(fields).filter((key) => Object.hasOwn(FIELD_TO_COLUMN, key))
   if (keys.length === 0) return getGrievance(id)
 
   const assignments = keys.map((key) => `${FIELD_TO_COLUMN[key]} = ?`).join(', ')
@@ -459,6 +487,54 @@ export function findSessionWithUser(token) {
 
 export function deleteSession(token) {
   db.prepare('DELETE FROM sessions WHERE token = ?').run(token)
+}
+
+/**
+ * Revoke every session belonging to one user.
+ *
+ * Scoped by user_id, so no other account is ever affected. Uses the existing
+ * idx_sessions_user index.
+ *
+ * @returns {number} how many sessions were revoked
+ */
+export function deleteSessionsForUser(userId) {
+  return db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId).changes
+}
+
+/**
+ * Change a password and rotate that user's sessions, as one atomic unit.
+ *
+ * WHY THIS EXISTS. Changing a password is how someone reacts to a suspected
+ * compromise. Leaving the previously issued tokens alive means the intruder
+ * keeps their access until the session TTL lapses, which defeats the point of
+ * the change. The old sessions must therefore die with the old password.
+ *
+ * ATOMICITY. All three writes share one transaction, using the same
+ * BEGIN / COMMIT / ROLLBACK shape as saveAssessmentWithAudit. The order is
+ * deliberate - new hash, then revoke, then issue - so that any failure rolls
+ * back to the consistent prior state: old password still valid, old sessions
+ * still valid, no half-rotated account that nobody can sign in to.
+ *
+ * @param {string} userId
+ * @param {object} change
+ * @param {string} change.passwordHash  the already-hashed new password
+ * @param {string} change.updatedAt
+ * @param {object} change.session       the replacement session to insert
+ * @returns {{revoked: number}} sessions revoked, excluding the new one
+ * @throws rethrows any database error after rolling back
+ */
+export function changePasswordAndRotateSessions(userId, { passwordHash, updatedAt, session }) {
+  db.exec('BEGIN')
+  try {
+    updateUser(userId, { passwordHash, updatedAt })
+    const revoked = deleteSessionsForUser(userId)
+    createSession(session)
+    db.exec('COMMIT')
+    return { revoked }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 export function purgeExpiredSessions(nowIso) {

@@ -112,7 +112,18 @@ export function AuthProvider({ children }) {
     return profile
   }, [])
 
-  const changePassword = useCallback((payload) => api.changePassword(payload), [])
+  const changePassword = useCallback(async (payload) => {
+    const result = await api.changePassword(payload)
+    // The server now revokes every session that existed before the change,
+    // including the one this request was made with, and returns a replacement.
+    // Adopting it keeps the signed-in user signed in; without this their very
+    // next request would 401 on a token the server has just deleted.
+    if (result?.token) {
+      storeToken(result.token)
+      setToken(result.token)
+    }
+    return result
+  }, [])
 
   const value = useMemo(
     () => ({

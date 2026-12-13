@@ -11,7 +11,12 @@ import {
 import { buildLookupsFromRows, emptyLookups } from '../src/data/lookup.js'
 import { normaliseConfidence } from '../src/policy/confidence.js'
 import { evaluatePolicy } from '../src/policy/gate.js'
-import { MATCHED_ON, TIER_CONFIDENCE, resolveCategory } from '../src/policy/categoryResolver.js'
+import {
+  MATCHED_ON,
+  TIER_CONFIDENCE,
+  resolveCategory,
+  resolveCategoryFromUntrustedText,
+} from '../src/policy/categoryResolver.js'
 
 // ---------------------------------------------------------------------------
 // In-memory fixtures only. No database, no loader, no server.
@@ -36,6 +41,18 @@ const departmentRows = applySchema(
 const lookups = buildLookupsFromRows({ categories: categoryRows, departments: departmentRows })
 const deps = { lookups }
 
+/**
+ * Resolve through the TRUSTED path.
+ *
+ * resolveCategory now denies the exact tiers unless a caller passes
+ * `allowExactMatch: true`, so the suites below that exercise the exact-id,
+ * subcategory and category-name tiers must opt in explicitly. That opt-in is
+ * the point: it marks every place where a test is standing in for a validated,
+ * server-side-checked source. The default-deny behaviour has its own suite at
+ * the end of this file.
+ */
+const resolveTrusted = (input, d = deps) => resolveCategory(input, d, { allowExactMatch: true })
+
 const SENSITIVE_IDS = lookups.getSensitiveCategoryIds()
 const rowOf = (id) => lookups.getCategory(id)
 
@@ -56,7 +73,7 @@ describe('categoryResolver: exact id', () => {
   it('resolves all 30 official ids at full confidence', () => {
     assert.equal(categoryRows.length, 30)
     for (const row of categoryRows) {
-      const r = resolveCategory({ categoryHint: row.category_id }, deps)
+      const r = resolveTrusted({ categoryHint: row.category_id })
       assert.equal(r.categoryId, row.category_id)
       assert.equal(r.matchedOn, MATCHED_ON.EXACT_ID)
       assert.equal(r.confidence, TIER_CONFIDENCE.EXACT_ID)
@@ -67,15 +84,15 @@ describe('categoryResolver: exact id', () => {
   it('resolves sensitive ids too: an exact id is not a guess', () => {
     assert.deepEqual([...SENSITIVE_IDS], ['C010', 'C017', 'C018', 'C026', 'C030'])
     for (const id of SENSITIVE_IDS) {
-      const r = resolveCategory({ categoryHint: id }, deps)
+      const r = resolveTrusted({ categoryHint: id })
       assert.equal(r.categoryId, id)
       assert.equal(r.matchedOn, MATCHED_ON.EXACT_ID)
     }
   })
 
   it('trims the hint but does not change its case', () => {
-    assert.equal(resolveCategory({ categoryHint: '  C001  ' }, deps).categoryId, 'C001')
-    assert.equal(resolveCategory({ categoryHint: 'c001' }, deps).matchedOn, MATCHED_ON.NONE)
+    assert.equal(resolveTrusted({ categoryHint: '  C001  ' }).categoryId, 'C001')
+    assert.equal(resolveTrusted({ categoryHint: 'c001' }).matchedOn, MATCHED_ON.NONE)
   })
 
   it('ignores an id that appears only in the complaint body', () => {
@@ -103,7 +120,7 @@ describe('categoryResolver: exact id', () => {
 describe('categoryResolver: exact subcategory', () => {
   it('resolves all 30 exact subcategory strings', () => {
     for (const row of categoryRows) {
-      const r = resolveCategory({ categoryHint: row.subcategory }, deps)
+      const r = resolveTrusted({ categoryHint: row.subcategory })
       assert.equal(r.categoryId, row.category_id, row.subcategory)
       assert.equal(r.matchedOn, MATCHED_ON.SUBCATEGORY)
       assert.equal(r.confidence, TIER_CONFIDENCE.SUBCATEGORY)
@@ -133,11 +150,11 @@ describe('categoryResolver: exact subcategory', () => {
 
   it('reaches a sensitive row, because an exact subcategory is an exact match', () => {
     assert.equal(
-      resolveCategory({ categoryHint: 'Child safety / protection concern' }, deps).categoryId,
+      resolveTrusted({ categoryHint: 'Child safety / protection concern' }).categoryId,
       'C018',
     )
     assert.equal(
-      resolveCategory({ categoryHint: 'Exposed wire / electrical hazard' }, deps).categoryId,
+      resolveTrusted({ categoryHint: 'Exposed wire / electrical hazard' }).categoryId,
       'C010',
     )
   })
@@ -169,7 +186,7 @@ describe('categoryResolver: category name', () => {
 
   it('never resolves a multi-row name', () => {
     for (const name of multiRowNames) {
-      const r = resolveCategory({ categoryHint: name }, deps)
+      const r = resolveTrusted({ categoryHint: name })
       assert.equal(r.categoryId, null, name)
       assert.equal(r.matchedOn, MATCHED_ON.AMBIGUOUS, name)
       assert.ok(r.candidates.length > 1, name)
@@ -185,7 +202,7 @@ describe('categoryResolver: category name', () => {
   it('resolves a single-row, non-sensitive name', () => {
     for (const name of singleRowNames) {
       const row = lookups.getSubcategories(name)[0]
-      const r = resolveCategory({ categoryHint: name }, deps)
+      const r = resolveTrusted({ categoryHint: name })
       if (row.sensitive) continue
       assert.equal(r.categoryId, row.category_id, name)
       assert.equal(r.matchedOn, MATCHED_ON.CATEGORY_NAME, name)
@@ -517,7 +534,7 @@ describe('categoryResolver: grants no policy permission', () => {
   })
 
   it('a resolved sensitive id still blocks automated resolution at the gate', () => {
-    const r = resolveCategory({ categoryHint: 'C018' }, deps)
+    const r = resolveTrusted({ categoryHint: 'C018' })
     const decision = evaluatePolicy({
       actor: 'AI_SYSTEM',
       requestedAction: 'AUTO_RESOLVE',
@@ -545,7 +562,7 @@ describe('categoryResolver: grants no policy permission', () => {
 
   it('match confidence is never what the gate consumes (decision U-1)', () => {
     // A perfect category match must not by itself authorise auto-resolution.
-    const r = resolveCategory({ categoryHint: 'C001' }, deps)
+    const r = resolveTrusted({ categoryHint: 'C001' })
     assert.equal(r.confidence, 100)
     const decision = evaluatePolicy({
       actor: 'AI_SYSTEM',
@@ -561,7 +578,7 @@ describe('categoryResolver: grants no policy permission', () => {
 
   it('resolving a category changes no gate outcome for that id', () => {
     for (const row of categoryRows) {
-      const viaResolver = resolveCategory({ categoryHint: row.category_id }, deps).categoryId
+      const viaResolver = resolveTrusted({ categoryHint: row.category_id }).categoryId
       const direct = evaluatePolicy({
         actor: 'AI_SYSTEM',
         requestedAction: 'AUTO_RESOLVE',
@@ -590,5 +607,150 @@ describe('categoryResolver: grants no policy permission', () => {
     const r = resolveCategory({ description: 'pothole on the road near Bhokar' }, d)
     assert.equal(r.categoryId, null)
     assert.equal(r.matchedOn, MATCHED_ON.LOOKUPS_UNAVAILABLE)
+  })
+})
+
+// ===========================================================================
+// allowExactMatch: fail-safe default deny (Step 12C)
+//
+// Only the exact boolean `true` opens the authoritative tiers. Everything
+// else - omitted, undefined, null, a truthy non-boolean, a mistyped key -
+// falls back to the keyword tier. The previous `!== false` default meant a
+// caller who simply forgot the option silently received the authoritative
+// path on text nobody had vouched for.
+// ===========================================================================
+
+describe('categoryResolver: allowExactMatch defaults to deny', () => {
+  const EXACT_TIERS = [MATCHED_ON.EXACT_ID, MATCHED_ON.SUBCATEGORY, MATCHED_ON.CATEGORY_NAME]
+
+  it('omitting options denies the exact tiers', () => {
+    const r = resolveCategory({ categoryHint: 'C001' }, deps)
+    assert.ok(!EXACT_TIERS.includes(r.matchedOn), `reached ${r.matchedOn} with no options`)
+    assert.notEqual(r.matchedOn, MATCHED_ON.EXACT_ID)
+  })
+
+  it('an empty options object denies the exact tiers', () => {
+    const r = resolveCategory({ categoryHint: 'C001' }, deps, {})
+    assert.notEqual(r.matchedOn, MATCHED_ON.EXACT_ID)
+  })
+
+  it('allowExactMatch: false denies, as before', () => {
+    const r = resolveCategory({ categoryHint: 'C001' }, deps, { allowExactMatch: false })
+    assert.notEqual(r.matchedOn, MATCHED_ON.EXACT_ID)
+  })
+
+  it('allowExactMatch: true is the only thing that opens them', () => {
+    const r = resolveCategory({ categoryHint: 'C001' }, deps, { allowExactMatch: true })
+    assert.equal(r.matchedOn, MATCHED_ON.EXACT_ID)
+    assert.equal(r.categoryId, 'C001')
+    assert.equal(r.confidence, TIER_CONFIDENCE.EXACT_ID)
+  })
+
+  it('no truthy non-boolean is accepted as consent', () => {
+    const truthyButNotTrue = [
+      'true', 'TRUE', 'yes', '1', 1, -1, 3.14, [], [true], {}, { allowExactMatch: true },
+      () => true, Infinity, new Boolean(true), Symbol('true'),
+    ]
+    for (const value of truthyButNotTrue) {
+      const r = resolveCategory({ categoryHint: 'C001' }, deps, { allowExactMatch: value })
+      assert.notEqual(
+        r.matchedOn,
+        MATCHED_ON.EXACT_ID,
+        `${String(value)} was wrongly accepted as consent`,
+      )
+    }
+  })
+
+  it('falsy and absent values deny', () => {
+    for (const value of [undefined, null, 0, '', Number.NaN, false]) {
+      const r = resolveCategory({ categoryHint: 'C001' }, deps, { allowExactMatch: value })
+      assert.notEqual(r.matchedOn, MATCHED_ON.EXACT_ID, String(value))
+    }
+  })
+
+  it('a malformed options argument denies instead of throwing', () => {
+    for (const options of [null, undefined, 'allowExactMatch', 42, true, [], () => {}]) {
+      const r = resolveCategory({ categoryHint: 'C001' }, deps, options)
+      assert.notEqual(r.matchedOn, MATCHED_ON.EXACT_ID, String(options))
+      assert.ok(r, 'must return a result, not throw')
+    }
+  })
+
+  it('a mistyped option name denies', () => {
+    for (const key of ['allowExactMatches', 'allow_exact_match', 'AllowExactMatch', 'exactMatch']) {
+      const r = resolveCategory({ categoryHint: 'C001' }, deps, { [key]: true })
+      assert.notEqual(r.matchedOn, MATCHED_ON.EXACT_ID, key)
+    }
+  })
+
+  it('DOCUMENTS: an inherited allowExactMatch:true is still honoured', () => {
+    // Object.create puts the flag on the PROTOTYPE, not on the own object, and
+    // `options?.allowExactMatch === true` reads through the prototype chain.
+    // So an inherited `true` DOES open the exact tiers.
+    //
+    // Recorded rather than blocked, on purpose. Consent still requires the
+    // literal boolean true - the fail-safe property this step is about - and
+    // the options object is constructed by the calling code, never parsed from
+    // a request body, so no untrusted input can reach this path. Using
+    // Object.hasOwn here would instead reject a legitimate options object built
+    // with Object.create or a class instance.
+    const inherited = Object.create({ allowExactMatch: true })
+    assert.equal(Object.hasOwn(inherited, 'allowExactMatch'), false, 'the flag is inherited')
+    assert.equal(resolveCategory({ categoryHint: 'C001' }, deps, inherited).matchedOn,
+      MATCHED_ON.EXACT_ID)
+
+    // An inherited NON-true value is denied exactly like an own one.
+    const inheritedTruthy = Object.create({ allowExactMatch: 'true' })
+    assert.notEqual(resolveCategory({ categoryHint: 'C001' }, deps, inheritedTruthy).matchedOn,
+      MATCHED_ON.EXACT_ID)
+  })
+
+  // --- Option D and the sensitive restrictions still hold -------------------
+
+  it('Option D: the untrusted helper still reaches only the keyword tier', () => {
+    for (const row of categoryRows) {
+      for (const text of [row.category_id, row.subcategory, row.category]) {
+        const r = resolveCategoryFromUntrustedText({ categoryHint: text }, deps)
+        assert.ok(!EXACT_TIERS.includes(r.matchedOn), `"${text}" reached ${r.matchedOn}`)
+      }
+    }
+  })
+
+  it('Option D: the new default makes the plain call behave like the untrusted one', () => {
+    for (const text of ['C018', 'Child safety / protection concern', 'Water Supply']) {
+      const plain = resolveCategory({ categoryHint: text }, deps)
+      const untrusted = resolveCategoryFromUntrustedText({ categoryHint: text }, deps)
+      assert.deepEqual({ ...plain }, { ...untrusted }, `"${text}" diverged`)
+    }
+  })
+
+  it('U-2: the keyword tier still never selects a sensitive row, under either default', () => {
+    for (const id of SENSITIVE_IDS) {
+      const row = rowOf(id)
+      for (const text of [row.subcategory, row.category, `${row.subcategory} ${row.category}`]) {
+        for (const call of [
+          () => resolveCategory({ categoryHint: text, description: text }, deps),
+          () => resolveCategoryFromUntrustedText({ categoryHint: text, description: text }, deps),
+        ]) {
+          assert.notEqual(call().categoryId, id, `sensitive ${id} selected from "${text}"`)
+        }
+      }
+    }
+  })
+
+  it('the trusted path still reaches sensitive rows, so nothing was over-restricted', () => {
+    for (const id of SENSITIVE_IDS) {
+      const r = resolveTrusted({ categoryHint: id })
+      assert.equal(r.categoryId, id, `trusted exact id ${id} must still resolve`)
+      assert.equal(r.matchedOn, MATCHED_ON.EXACT_ID)
+    }
+  })
+
+  it('the production pipeline is unaffected: it already opts out explicitly', () => {
+    // assessment.js calls resolveCategoryFromUntrustedText, which passes
+    // allowExactMatch: false. The default change cannot alter its behaviour.
+    const before = resolveCategoryFromUntrustedText({ categoryHint: 'C001' }, deps)
+    const explicit = resolveCategory({ categoryHint: 'C001' }, deps, { allowExactMatch: false })
+    assert.deepEqual({ ...before }, { ...explicit })
   })
 })

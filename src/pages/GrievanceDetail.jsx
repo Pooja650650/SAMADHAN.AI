@@ -155,6 +155,17 @@ export default function GrievanceDetail() {
           <div className="detail-badges">
             <PriorityBadge priority={grievance.priority} />
             <StatusBadge status={grievance.status} />
+            {/*
+              Shown for an automatically escalated case, whose status is
+              deliberately left as 'open' or 'in-progress'. Suppressed when the
+              status itself already reads 'Escalated', so nothing is doubled.
+            */}
+            {grievance.escalated === true && grievance.status !== 'escalated' && (
+              <span className="badge badge-escalated" title="Escalated for priority review">
+                <span className="badge-dot" aria-hidden="true" />
+                Escalated
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -399,7 +410,13 @@ export default function GrievanceDetail() {
                     >
                       <CheckCircle2 size={14} /> Resolve case
                     </button>
-                    {grievance.status !== 'escalated' && (
+                    {/*
+                      Gated on the derived flag, not the status column. An
+                      automatically escalated case keeps status 'open', so
+                      testing the status alone would offer "Escalate" on a case
+                      that is already escalated.
+                    */}
+                    {grievance.escalated !== true && (
                       <button
                         type="button"
                         className="btn btn-danger"

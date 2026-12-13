@@ -10,6 +10,25 @@ import {
   STATUS_OPTIONS,
 } from '../utils/constants'
 
+/**
+ * Match one grievance against the selected status chip.
+ *
+ * WHY 'escalated' IS SPECIAL. Automatic escalation deliberately preserves the
+ * grievance's real status, so an escalated case still reads 'open' or
+ * 'in-progress' in the status column. Filtering that column would therefore
+ * hide every automatically escalated case, while the Analytics tile - which
+ * counts the derived flag - reported them. The chip reads the same derived
+ * flag, so the two agree.
+ *
+ * Legacy and manually escalated rows still carry status 'escalated', and the
+ * derived flag is true for them too, so they keep matching.
+ */
+function matchesStatusFilter(grievance, status) {
+  if (status === 'all') return true
+  if (status === 'escalated') return grievance.escalated === true
+  return grievance.status === status
+}
+
 export default function Grievances() {
   const { grievances } = useGrievances()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -34,10 +53,16 @@ export default function Grievances() {
   )
 
   const statusCounts = useMemo(() => {
-    return grievances.reduce((counts, grievance) => {
-      counts[grievance.status] = (counts[grievance.status] ?? 0) + 1
-      return counts
+    const counts = grievances.reduce((acc, grievance) => {
+      acc[grievance.status] = (acc[grievance.status] ?? 0) + 1
+      return acc
     }, {})
+    // Derived from the same predicate the filter uses, so the number on the
+    // chip can never disagree with the list it produces.
+    counts.escalated = grievances.filter((grievance) =>
+      matchesStatusFilter(grievance, 'escalated'),
+    ).length
+    return counts
   }, [grievances])
 
   const filtered = useMemo(() => {
@@ -48,7 +73,7 @@ export default function Grievances() {
         `${grievance.id} ${grievance.title} ${grievance.citizen} ${grievance.category} ${grievance.location}`.toLowerCase()
 
       const matchesSearch = !needle || haystack.includes(needle)
-      const matchesStatus = status === 'all' || grievance.status === status
+      const matchesStatus = matchesStatusFilter(grievance, status)
       const matchesPriority = priority === 'all' || grievance.priority === priority
       const matchesCategory = category === 'all' || grievance.category === category
 

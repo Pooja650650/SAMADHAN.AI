@@ -19,6 +19,20 @@ import { api } from '../api/client'
 import { formatDate, timeAgo } from '../utils/format'
 import { PRIORITY_OPTIONS, STATUS_OPTIONS } from '../utils/constants'
 
+/**
+ * Match one complaint against the selected status chip.
+ *
+ * An escalated complaint keeps its real status ('open' or 'in-progress'), so
+ * the Escalated chip reads the derived `escalated` flag the API already
+ * returns. Filtering the status column instead would show nothing while the
+ * dashboard banner said the complaint had been escalated.
+ */
+function matchesStatusFilter(complaint, status) {
+  if (status === 'all') return true
+  if (status === 'escalated') return complaint.escalated === true
+  return complaint.status === status
+}
+
 export default function MyComplaints() {
   const [complaints, setComplaints] = useState([])
   const [loading, setLoading] = useState(true)
@@ -48,10 +62,15 @@ export default function MyComplaints() {
   }, [load])
 
   const statusCounts = useMemo(() => {
-    return complaints.reduce((counts, complaint) => {
-      counts[complaint.status] = (counts[complaint.status] ?? 0) + 1
-      return counts
+    const counts = complaints.reduce((acc, complaint) => {
+      acc[complaint.status] = (acc[complaint.status] ?? 0) + 1
+      return acc
     }, {})
+    // Same predicate as the filter, so the chip count always matches the list.
+    counts.escalated = complaints.filter((complaint) =>
+      matchesStatusFilter(complaint, 'escalated'),
+    ).length
+    return counts
   }, [complaints])
 
   const categories = useMemo(
@@ -66,7 +85,7 @@ export default function MyComplaints() {
       const haystack =
         `${complaint.id} ${complaint.title} ${complaint.category} ${complaint.department} ${complaint.description}`.toLowerCase()
       const matchesSearch = !needle || haystack.includes(needle)
-      const matchesStatus = status === 'all' || complaint.status === status
+      const matchesStatus = matchesStatusFilter(complaint, status)
       const matchesPriority = priority === 'all' || complaint.priority === priority
       const matchesCategory = category === 'all' || complaint.category === category
       return matchesSearch && matchesStatus && matchesPriority && matchesCategory

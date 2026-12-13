@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { Router } from 'express'
 import {
+  buildSessionForUser,
   createSessionForUser,
   hashPassword,
   publicUser,
@@ -9,6 +10,7 @@ import {
 } from '../auth.js'
 import { HttpError } from '../errors.js'
 import {
+  changePasswordAndRotateSessions,
   createUser,
   deleteSession,
   findUserByEmail,
@@ -124,9 +126,24 @@ authRouter.patch('/password', requireAuth, (req, res) => {
     throw new HttpError(400, 'New password must be at least 8 characters long.')
   }
 
-  updateUser(user.id, {
+  // Every previously issued token for this account dies with the old password,
+  // including the one that made this request. Changing a password is how
+  // someone locks out an intruder, so leaving the intruder's session alive
+  // until its TTL lapsed would defeat the purpose.
+  //
+  // A replacement session is issued in the same transaction, so the caller is
+  // not signed out by their own password change. Both validation failures
+  // above return before this point, which is what keeps a failed attempt from
+  // revoking anything.
+  const session = buildSessionForUser(user.id)
+  const { revoked } = changePasswordAndRotateSessions(user.id, {
     passwordHash: hashPassword(nextPassword),
     updatedAt: new Date().toISOString(),
+    session,
   })
-  res.json({ data: { ok: true } })
+
+  // `ok` is unchanged for existing callers; `token` is additive. A client that
+  // ignores it simply finds its old token rejected on the next request, which
+  // is the correct, safe outcome rather than a silent continuation.
+  res.json({ data: { ok: true, token: session.token, revokedSessions: revoked } })
 })

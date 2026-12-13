@@ -453,38 +453,99 @@ describe('repository: update behaviour', () => {
     assert.equal({}.polluted, undefined)
   })
 
-  it('PINS A KNOWN DEFECT: inherited key names reach the SQL builder', () => {
-    // repository.js updateGrievance filters with `FIELD_TO_COLUMN[key]`, a plain
-    // property lookup. 'constructor' and 'toString' resolve through the
-    // prototype chain to functions, which are truthy, so they survive the
-    // filter and are interpolated into the SET clause as a column name. The
-    // result is malformed SQL that throws, not an injection - values are still
-    // bound - but it is a latent crash vector.
+  it('inherited key names are rejected, not passed to the SQL builder', () => {
+    // INVERTED FROM A PINNED DEFECT. updateGrievance used to filter with a bare
+    // `FIELD_TO_COLUMN[key]` truthiness test, which resolves through the
+    // prototype chain: 'constructor' and 'toString' returned functions, were
+    // truthy, survived the filter and were interpolated into the SET clause as
+    // a column name. That threw malformed SQL rather than injecting anything -
+    // values were always bound - but it made the allowlist not an allowlist.
     //
-    // PRE-EXISTING: this behaviour is unchanged by Step 9C, which only added
-    // allowlist entries. Not reachable today because every caller passes a
-    // fixed field set, never a spread request body.
-    //
-    // The fix (Object.hasOwn, as used in policy/priority.js) is deliberately
-    // NOT applied here: the approved Step 9C scope forbids changing
-    // updateGrievance behaviour. When it is fixed, this test must be inverted.
+    // Object.hasOwn fixes it, matching policy/sla.js and data/historyQuery.js.
+    // These keys are now ignored exactly like any other unmapped field.
     const id = nextId()
     createGrievance(legacyPayload(id))
     const before = rawRow(id)
 
-    for (const key of ['constructor', 'toString', 'valueOf', 'hasOwnProperty']) {
-      assert.throws(
+    for (const key of ['constructor', 'toString', 'valueOf', 'hasOwnProperty',
+      'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString', '__proto__', '__defineGetter__']) {
+      assert.doesNotThrow(
         () => updateGrievance(id, { [key]: 'x' }),
-        /syntax error|SQL/i,
-        `${key} currently reaches the SQL builder`,
+        `${key} must be ignored, not reach the SQL builder`,
       )
     }
 
-    // The important part: nothing was written and the table is intact.
-    assert.deepEqual(rawRow(id), before, 'the failed updates changed nothing')
+    assert.deepEqual(rawRow(id), before, 'no inherited key changed a single column')
+    assert.equal({}.polluted, undefined, 'the prototype was not polluted')
+    assert.ok(
+      db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='grievances'").get(),
+      'the table is intact',
+    )
+  })
+
+  it('an inherited key mixed with a valid one applies only the valid one', () => {
+    const id = nextId()
+    createGrievance(legacyPayload(id))
+
+    const updated = updateGrievance(id, {
+      constructor: 'DROP TABLE grievances',
+      toString: 'x',
+      status: 'in-progress',
+    })
+
+    assert.equal(updated.status, 'in-progress', 'the legitimate field still applies')
+    assert.equal(rawRow(id).status, 'in-progress')
     assert.ok(
       db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='grievances'").get(),
     )
+  })
+
+  it('all 24 mapped field names still update their column', () => {
+    const id = nextId()
+    createGrievance(legacyPayload(id))
+
+    // One representative write per mapped key, proving the stricter filter
+    // removed nothing legitimate.
+    const patch = {
+      title: 't', description: 'd', citizen: 'c', email: 'e@example.invalid',
+      phone: 'p', category: 'Water Supply', department: 'Water Board',
+      location: 'Ward 9', status: 'in-progress', priority: 'high', channel: 'IVR',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z',
+      slaHours: 12, dueAt: '2026-01-03T00:00:00.000Z', sentiment: 'angry',
+      aiSummary: 's', aiConfidence: 71, assignedAgent: 'Routing Agent',
+      assignedTo: 'Officer B', tags: ['a', 'b'],
+      categoryId: 'C001', subcategory: 'Sub', departmentId: 'D01',
+      slaDays: 5, policyDecision: 'ALLOW', policyReason: 'G8',
+    }
+    const updated = updateGrievance(id, patch)
+
+    assert.equal(updated.status, 'in-progress')
+    assert.equal(updated.categoryId, 'C001')
+    assert.equal(updated.policyDecision, 'ALLOW')
+    assert.equal(updated.slaDays, 5)
+    assert.deepEqual(updated.tags, ['a', 'b'])
+    const raw = rawRow(id)
+    assert.equal(raw.sla_hours, 12)
+    assert.equal(raw.ai_confidence, 71)
+    assert.equal(raw.policy_reason, 'G8')
+    assert.equal(raw.department_id, 'D01')
+  })
+
+  it('the seven official mappings survive the stricter filter', () => {
+    const id = nextId()
+    createGrievance(legacyPayload(id))
+    const seven = {
+      categoryId: 'C018', subcategory: 'Child safety', departmentId: 'D07',
+      slaDays: 1, policyDecision: 'BLOCK', policyReason: 'P1',
+    }
+    updateGrievance(id, seven)
+    const raw = rawRow(id)
+    assert.equal(raw.category_id, 'C018')
+    assert.equal(raw.subcategory, 'Child safety')
+    assert.equal(raw.department_id, 'D07')
+    assert.equal(raw.sla_days, 1)
+    assert.equal(raw.policy_decision, 'BLOCK')
+    assert.equal(raw.policy_reason, 'P1')
   })
 
   it('an update with no mapped keys is a no-op that still returns the row', () => {

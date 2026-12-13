@@ -130,9 +130,16 @@ export function resolveCategory(input, deps, options = {}) {
   // sensitive one. It is therefore only available when the caller can vouch
   // that the text came from a trusted, validated source. The pipeline cannot,
   // so it calls resolveCategoryFromUntrustedText() and only the keyword tier
-  // runs. Default stays true so the Step 9B contract is unchanged for every
-  // existing caller and test.
-  const allowExactMatch = options.allowExactMatch !== false
+  // runs.
+  //
+  // FAIL-SAFE DEFAULT DENY. Only the exact boolean `true` opens the exact
+  // tiers. Omitting the option, passing undefined, null, a truthy string, 1,
+  // or an unrelated object all fall back to the keyword tier. The earlier
+  // `!== false` default did the opposite: a caller who simply forgot the
+  // option, or who passed a mistyped key, silently received the authoritative
+  // path on text nobody had vouched for. Option D must hold because of what
+  // this function does by default, not because every call site remembered.
+  const allowExactMatch = options?.allowExactMatch === true
 
   const hint = readText(context.categoryHint)
   const title = readText(context.title)
