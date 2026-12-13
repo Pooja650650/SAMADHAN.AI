@@ -3,7 +3,9 @@ import express from 'express'
 import { runEscalationSweep } from './agents/pipeline.js'
 import { ensureAdminUser, requireAdmin, requireAuth, requireRole } from './auth.js'
 import { config } from './config.js'
-import { closeDatabase } from './db.js'
+import { db, closeDatabase } from './db.js'
+import { DATASET_STATE, getDatasetStatus, loadDatasets } from './data/loader.js'
+import { buildLookups } from './data/lookup.js'
 import { HttpError } from './errors.js'
 import { isLlmEnabled } from './llm.js'
 import { agentsRouter } from './routes/agents.js'
@@ -16,6 +18,15 @@ import { seedDatabase } from './seed.js'
 
 const seeded = seedDatabase()
 const adminSeed = ensureAdminUser()
+
+// Official dataset load. Writing to the reference tables only ever happens when
+// DATASET_AUTOLOAD=true, so a normal boot cannot populate the database. Reading
+// the current status and building lookups is always safe: both are read-only.
+const datasetLoad = config.dataset.autoLoad
+  ? loadDatasets(db, { datasetDir: config.dataset.dir })
+  : { state: DATASET_STATE.DISABLED, ok: true, errors: [], counts: null }
+export const lookups = buildLookups(db)
+
 const app = express()
 
 app.use(
@@ -30,6 +41,9 @@ app.use(
 app.use(express.json({ limit: '1mb' }))
 
 app.get('/api/health', (req, res) => {
+  // Dataset block is additive and deliberately coarse: readiness, row counts
+  // and a state label. No file paths, no error text, no personal data.
+  const status = getDatasetStatus(db)
   res.json({
     ok: true,
     service: 'samadhan-api',
@@ -37,6 +51,13 @@ app.get('/api/health', (req, res) => {
     llmEnabled: isLlmEnabled(),
     chatbotConfigured: Boolean(config.chatbot.webhookUrl),
     uptimeSeconds: Math.round(process.uptime()),
+    datasets: {
+      ready: status.ready,
+      state: status.ready ? DATASET_STATE.LOADED : datasetLoad.state,
+      autoLoad: config.dataset.autoLoad,
+      counts: status.counts,
+      loadedAt: status.loadedAt,
+    },
   })
 })
 
@@ -72,6 +93,18 @@ const server = app.listen(config.port, () => {
   console.log(
     `Citizen chatbot: ${config.chatbot.webhookUrl ? 'n8n webhook configured' : 'not configured'}`,
   )
+  if (!config.dataset.autoLoad) {
+    console.log('Official datasets: autoload disabled (set DATASET_AUTOLOAD=true to load)')
+  } else if (datasetLoad.ok) {
+    const c = datasetLoad.counts
+    console.log(
+      `Official datasets: ${datasetLoad.state}` +
+        (c ? ` (${c.categories} categories, ${c.departments} departments, ${c.history} history)` : ''),
+    )
+  } else {
+    console.error(`Official datasets: FAILED (${datasetLoad.reason}) - nothing was loaded`)
+    for (const error of datasetLoad.errors) console.error(`  - ${error.message}`)
+  }
   if (seeded > 0) console.log(`Seeded ${seeded} demo grievances`)
   if (adminSeed.created) {
     console.log(`Created admin account: ${adminSeed.user.email}`)

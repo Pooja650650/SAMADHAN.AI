@@ -45,5 +45,17 @@ export const config = {
     webhookToken: process.env.CHATBOT_WEBHOOK_TOKEN ?? '',
     timeoutMs: Number(process.env.CHATBOT_TIMEOUT_MS ?? 20_000),
   },
+  // Official HackFusion datasets. DATASET_DIR lets a different set of CSVs be
+  // supplied at judging time without touching any code.
+  //
+  // autoLoad defaults to FALSE on purpose. Loading writes to the reference
+  // tables, so it stays opt-in until explicitly enabled; booting the server can
+  // never populate a database by surprise.
+  dataset: {
+    dir: process.env.DATASET_DIR
+      ? path.resolve(process.env.DATASET_DIR)
+      : path.resolve(serverRoot, '..'),
+    autoLoad: String(process.env.DATASET_AUTOLOAD ?? 'false').trim().toLowerCase() === 'true',
+  },
   slaSweepMs: Number(process.env.SLA_SWEEP_MS ?? 60_000),
 }
