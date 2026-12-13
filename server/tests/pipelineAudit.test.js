@@ -288,9 +288,10 @@ describe('pipelineAudit: runIntake', () => {
       channel: 'Web',
     })
     assert.deepEqual(Object.keys(grievance).sort(), [
-      'aiConfidence', 'aiSummary', 'assignedAgent', 'assignedTo', 'category', 'channel',
-      'citizen', 'createdAt', 'department', 'description', 'dueAt', 'email', 'id',
-      'location', 'phone', 'priority', 'sentiment', 'slaHours', 'status', 'tags',
+      'aiConfidence', 'aiSummary', 'assignedAgent', 'assignedTo', 'category', 'categoryId',
+      'channel', 'citizen', 'createdAt', 'department', 'description', 'dueAt', 'email',
+      'escalated', 'escalatedAt', 'id', 'location', 'phone', 'policyDecision', 'policyReason',
+      'priority', 'sentiment', 'slaDays', 'slaHours', 'status', 'tags',
       'timeline', 'title', 'updatedAt', 'userId',
     ])
     assert.equal(grievance.status, 'open')

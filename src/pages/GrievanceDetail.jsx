@@ -194,6 +194,22 @@ export default function GrievanceDetail() {
                   <span className="meta-label">Assigned agent</span>
                   <div className="meta-value">{grievance.assignedAgent}</div>
                 </div>
+                <div>
+                  <span className="meta-label">Policy gate</span>
+                  <div className="meta-value">
+                    {grievance.policyDecision
+                      ? `${grievance.policyDecision}${grievance.policyReason ? ` (${grievance.policyReason})` : ''}`
+                      : 'Not evaluated'}
+                  </div>
+                </div>
+                <div>
+                  <span className="meta-label">Official category</span>
+                  <div className="meta-value">
+                    {grievance.categoryId
+                      ? `${grievance.categoryId}${grievance.slaDays ? ` · ${grievance.slaDays}-day SLA` : ''}`
+                      : 'Unresolved'}
+                  </div>
+                </div>
               </div>
 
               <div className="tag-row">

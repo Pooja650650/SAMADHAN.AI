@@ -41,7 +41,9 @@ myRouter.get('/summary', (req, res) => {
       pending: count('open'),
       inProgress: count('in-progress'),
       resolved: count('resolved'),
-      escalated: count('escalated'),
+      // Derived rather than status-based, so an escalation the citizen was
+      // notified about is also visible on their dashboard.
+      escalated: grievances.filter((item) => item.escalated).length,
       unreadNotifications: unreadNotificationCount(req.user.id),
       recent: grievances.slice(0, 5).map(toCitizenSummary),
     },

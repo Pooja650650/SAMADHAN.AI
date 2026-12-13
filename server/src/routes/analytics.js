@@ -34,7 +34,9 @@ analyticsRouter.get('/summary', (req, res) => {
       active: active.length,
       resolved: resolved.length,
       overdue: active.filter((item) => slaState(item).overdue).length,
-      escalated: grievances.filter((item) => item.status === 'escalated').length,
+      // Derived, not status-based: the sweep no longer overwrites status, so
+      // counting 'escalated' statuses would silently report zero.
+      escalated: grievances.filter((item) => item.escalated).length,
       autoResolved,
       avgResolutionHours,
       avgAiConfidence: grievances.length

@@ -176,17 +176,32 @@ describe('repository: legacy insert compatibility', () => {
     }
   })
 
-  it('returns the same read projection as before: 24 keys, no new fields', () => {
+  it('returns the 30-key admin projection: the original 24 plus the approved additions', () => {
     const id = nextId()
     const created = createGrievance(legacyPayload(id))
-    assert.deepEqual(Object.keys(created).sort(), [
+
+    // The original 24 are all still present and unchanged in name.
+    const ORIGINAL_24 = [
       'aiConfidence', 'aiSummary', 'assignedAgent', 'assignedTo', 'category', 'channel',
       'citizen', 'createdAt', 'department', 'description', 'dueAt', 'email', 'id',
       'location', 'phone', 'priority', 'sentiment', 'slaHours', 'status', 'tags',
       'timeline', 'title', 'updatedAt', 'userId',
-    ])
-    for (const key of ['categoryId', 'subcategory', 'departmentId', 'slaDays',
-      'policyDecision', 'policyReason', 'broadLocationTaluka', 'sensitive']) {
+    ]
+    for (const key of ORIGINAL_24) {
+      assert.ok(key in created, `${key} must still be present`)
+    }
+
+    // Step 10 additions: the policy-gate fields the officer view needs, plus
+    // the derived escalation indicator. Nothing else was added.
+    assert.deepEqual(Object.keys(created).sort(), [
+      ...ORIGINAL_24,
+      'categoryId', 'escalated', 'escalatedAt', 'policyDecision', 'policyReason', 'slaDays',
+    ].sort())
+
+    // Still deliberately absent: raw policy flags belong to the Category
+    // Master, not to a grievance row.
+    for (const key of ['subcategory', 'departmentId', 'broadLocationTaluka', 'sensitive',
+      'identityHiding', 'autoResolutionAllowed']) {
       assert.equal(created[key], undefined, `${key} must not appear in the API shape`)
     }
   })

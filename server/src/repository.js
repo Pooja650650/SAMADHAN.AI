@@ -1,3 +1,4 @@
+import { AGENT_NAMES } from './constants.js'
 import { appendAuditRecord, listAuditRecords } from './data/auditLog.js'
 import { db } from './db.js'
 
@@ -126,7 +127,18 @@ function mapRow(row) {
     assignedAgent: row.assigned_agent,
     assignedTo: row.assigned_to,
     tags: JSON.parse(row.tags || '[]'),
+    // --- official policy fields, admin-facing -------------------------------
+    // Written by the assessment pipeline; NULL until it has run against
+    // trusted lookups. Exposed so the officer view can show the policy-gate
+    // reason the problem statement asks for. Never surfaced to citizens: the
+    // citizen projection in citizen.js picks its own fields.
+    categoryId: row.category_id,
+    slaDays: row.sla_days,
+    policyDecision: row.policy_decision,
+    policyReason: row.policy_reason,
     timeline: [],
+    // escalated / escalatedAt are derived in attachTimeline, which is the only
+    // place where both the row and its timeline are available.
   }
 }
 
@@ -139,9 +151,37 @@ const insertTimeline = db.prepare(`
   VALUES (?, ?, ?, ?, ?, ?)
 `)
 
+/**
+ * Attach the timeline and derive the escalation indicator.
+ *
+ * WHY DERIVED. Escalation used to be represented by overwriting `status` with
+ * 'escalated', which destroyed the real open/in-progress state and made a case
+ * unable to escalate again. The sweep no longer does that, so the signal has
+ * to come from somewhere else - and three different things can escalate a
+ * case, each leaving a different trace:
+ *
+ *   new automatic escalation  status unchanged + an 'Escalation Agent' event
+ *   legacy automatic (pre-9E) status 'escalated' + an 'Escalation Agent' event
+ *   manual officer action     status 'escalated' + an 'Officer' event
+ *
+ * The flag is the union, so every one of them is visible. `status` is read
+ * here and never written.
+ *
+ * `escalatedAt` comes only from a real 'Escalation Agent' event. A case that
+ * an officer escalated by hand has no such event, so the timestamp stays null
+ * rather than being guessed from the status change.
+ */
 function attachTimeline(grievance) {
   if (!grievance) return null
   grievance.timeline = selectTimeline.all(grievance.id)
+
+  // selectTimeline orders by (at ASC, id ASC), so the last match is the latest.
+  const escalations = grievance.timeline.filter(
+    (event) => event.actor === AGENT_NAMES.escalation,
+  )
+  grievance.escalated = grievance.status === 'escalated' || escalations.length > 0
+  grievance.escalatedAt = escalations.length > 0 ? escalations[escalations.length - 1].at : null
+
   return grievance
 }
 

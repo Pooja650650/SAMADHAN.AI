@@ -44,6 +44,11 @@ export function toCitizenGrievance(grievance) {
     createdAt: grievance.createdAt,
     updatedAt: grievance.updatedAt,
     dueAt: grievance.dueAt,
+    // Derived indicator only. The citizen already receives an escalation
+    // notification, so the dashboard must agree with it. No policy field,
+    // category id or SLA internal is exposed here.
+    escalated: grievance.escalated === true,
+    escalatedAt: grievance.escalatedAt ?? null,
     adminResponse: latestUpdate?.note ?? null,
     resolutionDetails:
       grievance.status === 'resolved' ? resolvedEvent?.note ?? latestUpdate?.note ?? null : null,
@@ -61,6 +66,7 @@ export function toCitizenSummary(grievance) {
     priority: grievance.priority,
     createdAt: grievance.createdAt,
     updatedAt: grievance.updatedAt,
+    escalated: grievance.escalated === true,
   }
 }
 

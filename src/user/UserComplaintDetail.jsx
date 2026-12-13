@@ -210,7 +210,7 @@ export default function UserComplaintDetail() {
           </span>
         </div>
 
-        {complaint.status === 'escalated' ? (
+        {complaint.escalated ? (
           <div className="info-callout info-callout--amber">
             <TriangleAlert size={17} aria-hidden="true" />
             <p>

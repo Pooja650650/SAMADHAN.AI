@@ -6,6 +6,7 @@ import { HttpError } from '../errors.js'
 import {
   addTimelineEvent,
   createNotification,
+  getAuditRecords,
   getGrievance,
   listGrievances,
   recordAgentRun,
@@ -121,6 +122,28 @@ grievancesRouter.post('/:id/notes', (req, res) => {
   })
 
   res.status(201).json({ data: updated })
+})
+
+// GET /api/grievances/:id/audit - the AI audit trail for one case.
+//
+// ADMIN ONLY. This router is mounted behind requireAuth + requireAdmin in
+// index.js, and no equivalent route exists under /api/my, so a citizen cannot
+// reach it.
+//
+// The response is the existing safe projection from data/auditLog.js. It
+// carries no complainant name, e-mail, phone, address or complaint text -
+// structurally, because policy/audit.js builds every record from an 18-key
+// allowlist that excludes them, and `reasoning` is an internally generated
+// template rather than caller text.
+//
+// Route order is not a hazard: Express matches '/:id' against a single path
+// segment, so '/:id/audit' is never shadowed by it. The existing '/:id/status'
+// route, registered after '/:id', relies on the same property.
+grievancesRouter.get('/:id/audit', (req, res) => {
+  const grievance = getGrievance(req.params.id)
+  if (!grievance) throw new HttpError(404, 'Grievance not found')
+
+  res.json({ data: getAuditRecords(grievance.id) })
 })
 
 // POST /api/grievances/:id/triage — ask the agents to re-analyse the case.
