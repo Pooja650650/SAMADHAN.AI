@@ -17,6 +17,8 @@
 // relationships and report them instead.
 // ---------------------------------------------------------------------------
 
+import { AUDIT_LOG_INDEXES, AUDIT_LOG_TABLE } from './auditLog.js'
+
 /** Tables created by this migration, in creation order. */
 export const NEW_TABLES = [
   {
@@ -98,6 +100,11 @@ export const NEW_TABLES = [
         loaded_at         TEXT NOT NULL
       )`,
   },
+  // Append-only record of AI actions. Separate from agent_runs so the existing
+  // activity feed and its read path are untouched. Owned by data/auditLog.js,
+  // which holds the canonical DDL; it is repeated here only so the standard
+  // additive migration creates it alongside the other Phase 1 tables.
+  AUDIT_LOG_TABLE,
 ]
 
 /**
@@ -145,6 +152,7 @@ export const NEW_INDEXES = [
     name: 'idx_grievances_policy',
     sql: 'CREATE INDEX IF NOT EXISTS idx_grievances_policy ON grievances (policy_decision)',
   },
+  ...AUDIT_LOG_INDEXES,
 ]
 
 /** The 23 columns `grievances` had before this migration, in their original order. */

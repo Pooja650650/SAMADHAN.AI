@@ -118,7 +118,7 @@ const unresolved = (matchedOn, candidates = EMPTY_CANDIDATES) =>
  * @returns {Readonly<{categoryId: string|null, confidence: number|null,
  *                     matchedOn: string, candidates: readonly string[]}>}
  */
-export function resolveCategory(input, deps) {
+export function resolveCategory(input, deps, options = {}) {
   const context = isPlainObject(input) ? input : {}
   const lookups = readLookups(deps)
   if (lookups === null) return unresolved(MATCHED_ON.LOOKUPS_UNAVAILABLE)
@@ -126,9 +126,21 @@ export function resolveCategory(input, deps) {
   const rows = readCategories(lookups)
   if (rows.length === 0) return unresolved(MATCHED_ON.LOOKUPS_UNAVAILABLE)
 
+  // Exact matching is authority: it can commit to a specific row, including a
+  // sensitive one. It is therefore only available when the caller can vouch
+  // that the text came from a trusted, validated source. The pipeline cannot,
+  // so it calls resolveCategoryFromUntrustedText() and only the keyword tier
+  // runs. Default stays true so the Step 9B contract is unchanged for every
+  // existing caller and test.
+  const allowExactMatch = options.allowExactMatch !== false
+
   const hint = readText(context.categoryHint)
   const title = readText(context.title)
   const description = readText(context.description)
+
+  if (!allowExactMatch) {
+    return keywordMatch(rows, [hint, title, description].join(' '))
+  }
 
   // --- Tier 1: an exact, existing category id -----------------------------
   // Only the hint is consulted: a complaint body that happens to contain the
@@ -173,6 +185,30 @@ export function resolveCategory(input, deps) {
 
   // --- Tier 4: conservative keyword overlap -------------------------------
   return keywordMatch(rows, [hint, title, description].join(' '))
+}
+
+/**
+ * Resolve a category from text whose provenance cannot be trusted.
+ *
+ * WHY THIS EXISTS. Nothing in this system validates the category a citizen
+ * submits: routes/grievances.js and routes/my.js both do
+ *     category: clean(body.category, 60) || 'Infrastructure'
+ * with no allowlist, so any HTTP client can post an exact official id, an
+ * exact category name or an exact subcategory string. Letting such text reach
+ * the exact-match tiers would hand a caller the ability to pick a specific
+ * policy row - including a deliberately benign one for a case that is not
+ * benign at all.
+ *
+ * So free text gets the conservative keyword tier and nothing else: no
+ * EXACT_ID, no SUBCATEGORY, no CATEGORY_NAME. Unresolved text fails closed to
+ * null, which the policy gate treats as rule G4c, human review.
+ *
+ * Use resolveCategory(..., { allowExactMatch: true }) only where the input
+ * demonstrably came from a validated, server-side-checked source. No such
+ * source exists today.
+ */
+export function resolveCategoryFromUntrustedText(input, deps) {
+  return resolveCategory(input, deps, { allowExactMatch: false })
 }
 
 // ---------------------------------------------------------------------------

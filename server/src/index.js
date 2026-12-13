@@ -5,7 +5,7 @@ import { ensureAdminUser, requireAdmin, requireAuth, requireRole } from './auth.
 import { config } from './config.js'
 import { db, closeDatabase } from './db.js'
 import { DATASET_STATE, getDatasetStatus, loadDatasets } from './data/loader.js'
-import { getLookups, refreshFromDatabase } from './data/lookupStore.js'
+import { describeReadiness, getLookups, refreshFromDatabase } from './data/lookupStore.js'
 import { HttpError } from './errors.js'
 import { isLlmEnabled } from './llm.js'
 import { agentsRouter } from './routes/agents.js'
@@ -130,6 +130,10 @@ const server = app.listen(config.port, () => {
     console.error(`Official datasets: FAILED (${datasetLoad.reason}) - nothing was loaded`)
     for (const error of datasetLoad.errors) console.error(`  - ${error.message}`)
   }
+  // Read the same readiness flag the policy gate and escalation sweep act on,
+  // so this can never claim something the runtime does not believe.
+  const readiness = describeReadiness(getLookups())
+  if (!readiness.ready) console.warn(`WARNING: ${readiness.warning}`)
   if (seeded > 0) console.log(`Seeded ${seeded} demo grievances`)
   if (adminSeed.created) {
     console.log(`Created admin account: ${adminSeed.user.email}`)

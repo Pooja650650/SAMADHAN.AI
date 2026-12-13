@@ -226,6 +226,61 @@ curl -X POST http://localhost:4000/api/grievances ^
   -d "{\"title\":\"Streetlight broken\",\"description\":\"Dark near the school gate\",\"citizen\":\"A Citizen\",\"location\":\"Ward 4\",\"category\":\"Infrastructure\",\"priority\":\"high\",\"channel\":\"Web\"}"
 ```
 
+## Official policy data
+
+The Category Master is the policy source of truth. Until it is loaded, the
+system runs **observe-only**: AI assessments are still recorded, but
+category-dependent policy enforcement and SLA escalation do not act. This is
+deliberate — the system never invents an SLA, and never escalates on policy
+data it cannot verify. The server prints a warning at boot whenever this is the
+case.
+
+### Populating it
+
+Load the official CSVs once, at boot:
+
+```bash
+# in server/.env, or as environment variables
+DATASET_AUTOLOAD=true
+DATASET_DIR=C:\path\to\official\csvs   # optional; defaults to the repo root
+```
+
+Start the server once with that setting. The startup log reports the outcome.
+**After a successful load you can set `DATASET_AUTOLOAD=false` again** — every
+boot rebuilds the lookups from the database tables, so the switch is only
+needed for the initial population.
+
+### What the loader expects
+
+All three files must be **present**, because the loader validates them together
+and its integrity rules are cross-file:
+
+| File | Role |
+|---|---|
+| `grievance_category_master.csv` | **Required policy lookup.** Categories, SLA days, sensitivity and routing |
+| `department_directory.csv` | **Required policy lookup.** Departments and routing targets |
+| `mock_grievance_history.csv` | Supporting evidence for retrieval and analysis — **not policy authority** |
+
+Readiness depends only on the two policy lookups having rows.
+
+The `mock_grievance_history.csv` file must exist and contain at least one valid
+data row. It may contain only a minimal number of records when no useful
+historical data is available, but a header-only file is rejected by the CSV
+parser. Whatever rows it does contain must still pass schema and integrity
+validation — in particular, every `category_id` and `department_id` must exist
+in the two policy lookups. A retrieved historical case never overrides the
+Category Master.
+
+### If the load fails
+
+The loader is all-or-none. On any failure — a missing file, a parse error, a
+schema error or an integrity violation — **nothing is written**. The reference
+tables are not partially populated, and any previously loaded dataset is
+preserved exactly as it was. The system stays observe-only.
+
+Check the startup log, which names each failing file and the reason, correct
+the dataset, and boot again.
+
 ## Optional: real LLM triage
 
 The rule engine is the default so the demo needs no API key. To use a model:

@@ -1,3 +1,4 @@
+import { appendAuditRecord, listAuditRecords } from './data/auditLog.js'
 import { db } from './db.js'
 
 // All SQL lives here. Routes and agents call these functions instead of
@@ -231,6 +232,57 @@ export function addTimelineEvent(grievanceId, event) {
     event.type,
   )
   return getGrievance(grievanceId)
+}
+
+/**
+ * Append one validated AI audit record.
+ *
+ * Thin binding of data/auditLog.js to the application database. Validation and
+ * the 0-100 to 0-1 confidence conversion live there; this only supplies the
+ * handle. Throws AuditValidationError or AuditPersistenceError on failure, so
+ * a caller is never told an action was recorded when it was not.
+ */
+export function appendAudit(context, refs = {}) {
+  return appendAuditRecord(db, context, refs)
+}
+
+/** Audit history for one grievance, oldest first. Read-only. */
+export function getAuditRecords(grievanceId, limit = 100) {
+  return listAuditRecords(db, grievanceId, limit)
+}
+
+/**
+ * Store an AI assessment and its audit record as one atomic unit.
+ *
+ * WHY THIS EXISTS. The policy columns on a grievance are the visible claim
+ * that official policy was evaluated. The audit record is the evidence. If the
+ * evidence cannot be written, the claim must not survive either, or the row
+ * would assert a decision that nothing accounts for.
+ *
+ * Both writes therefore share one transaction, using the same BEGIN / COMMIT /
+ * ROLLBACK shape as createGrievance. On any failure - a rejected audit record
+ * or a database error - nothing at all is written and the error is rethrown.
+ * The caller is never told the assessment was recorded when it was not.
+ *
+ * SCOPE OF THE GUARANTEE. This covers the assessment and its audit only. The
+ * grievance itself is committed earlier, by createGrievance, and is a
+ * citizen's submission rather than an AI action: it is deliberately NOT rolled
+ * back here, because discarding a filed complaint because an audit row failed
+ * would lose the citizen's reference number.
+ *
+ * @throws {AuditValidationError|AuditPersistenceError|Error}
+ */
+export function saveAssessmentWithAudit(id, fields, auditContext, refs = {}) {
+  db.exec('BEGIN')
+  try {
+    updateGrievance(id, fields)
+    const record = appendAuditRecord(db, auditContext, refs)
+    db.exec('COMMIT')
+    return record
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 export function recordAgentRun(run) {
