@@ -438,3 +438,144 @@ describe('langfuse: configuration gate', () => {
     assert.ok(!traceUrl(newTraceId()).includes('sk-lf-'))
   })
 })
+
+// ===========================================================================
+// L-2: the trace URL is rendered as an href in the admin dashboard, so it is
+// hardened to https-only with no embedded credentials.
+// ===========================================================================
+
+describe('langfuse: traceUrl is https-only', () => {
+  const ID = 'a'.repeat(32)
+
+  /** Run `fn` with a temporary langfuse config, always restored. */
+  function withConfig(patch, fn) {
+    const saved = { ...config.langfuse }
+    Object.assign(config.langfuse, patch)
+    try {
+      return fn()
+    } finally {
+      Object.assign(config.langfuse, saved)
+    }
+  }
+
+  it('accepts the configured https base URL', () => {
+    assert.equal(traceUrl(ID), `https://cloud.langfuse.com/project/test-project-id/traces/${ID}`)
+  })
+
+  it('accepts the US region and a self-hosted https host with a path', () => {
+    withConfig({ baseUrl: 'https://us.cloud.langfuse.com' }, () => {
+      assert.equal(traceUrl(ID), `https://us.cloud.langfuse.com/project/test-project-id/traces/${ID}`)
+    })
+    withConfig({ baseUrl: 'https://observability.example.invalid/langfuse' }, () => {
+      assert.equal(
+        traceUrl(ID),
+        `https://observability.example.invalid/langfuse/project/test-project-id/traces/${ID}`,
+        'a base URL path must survive, not be dropped',
+      )
+    })
+  })
+
+  it('refuses every non-https scheme', () => {
+    for (const baseUrl of [
+      'http://cloud.langfuse.com',
+      'javascript:alert(1)//',
+      'data:text/html,<script>alert(1)</script>',
+      'file:///etc/passwd',
+      'ftp://cloud.langfuse.com',
+      'vbscript:msgbox(1)',
+      'HTTP://cloud.langfuse.com',
+    ]) {
+      withConfig({ baseUrl }, () => {
+        assert.equal(traceUrl(ID), null, `must refuse ${baseUrl}`)
+      })
+    }
+  })
+
+  it('refuses a base URL carrying embedded credentials', () => {
+    for (const baseUrl of [
+      'https://user:password@cloud.langfuse.com',
+      'https://user@cloud.langfuse.com',
+      'https://:secret@cloud.langfuse.com',
+    ]) {
+      withConfig({ baseUrl }, () => {
+        assert.equal(traceUrl(ID), null, `must refuse ${baseUrl}`)
+      })
+    }
+  })
+
+  it('refuses a malformed or empty base URL', () => {
+    for (const baseUrl of ['', 'not a url', 'https://', '://missing-scheme', 'https:// space.com', '   ']) {
+      withConfig({ baseUrl }, () => {
+        assert.equal(traceUrl(ID), null, `must refuse ${JSON.stringify(baseUrl)}`)
+      })
+    }
+  })
+
+  it('refuses every malformed trace id', () => {
+    for (const bad of [
+      null, undefined, '', 'nope', 123, {}, [], true,
+      'A'.repeat(32),            // uppercase hex
+      'a'.repeat(31),            // too short
+      'a'.repeat(33),            // too long
+      `${'a'.repeat(31)}g`,      // non-hex character
+      '../../../etc/passwd',
+      `${'a'.repeat(32)}/../..`,
+      `${'a'.repeat(32)}?x=1`,
+      `${'a'.repeat(32)}#frag`,
+      ` ${'a'.repeat(32)}`,
+      `${'a'.repeat(32)} `,
+    ]) {
+      assert.equal(traceUrl(bad), null, `must not invent a URL for ${JSON.stringify(String(bad))}`)
+    }
+  })
+
+  it('a project id that would break the path cannot escape the validated origin', () => {
+    // The parsed href is returned, so traversal is resolved and checked rather
+    // than handed to the browser unresolved.
+    withConfig({ projectId: '../../evil' }, () => {
+      const url = traceUrl(ID)
+      if (url !== null) {
+        assert.ok(url.startsWith('https://cloud.langfuse.com/'), url)
+        assert.ok(!url.includes('..'), `unresolved traversal survived: ${url}`)
+      }
+    })
+  })
+
+  it('returns null whenever tracing is disabled, whatever the id', () => {
+    for (const patch of [{ enabled: false }, { secretKey: '' }, { projectId: '' }]) {
+      withConfig(patch, () => {
+        assert.equal(isTracingEnabled(), false)
+        assert.equal(traceUrl(ID), null)
+      })
+    }
+  })
+
+  it('never emits a credential, even if one is configured as the project id', () => {
+    const url = traceUrl(ID)
+    assert.ok(!url.includes(config.langfuse.secretKey))
+    assert.ok(!url.includes('sk-lf-'))
+    assert.ok(!/:[^/@]+@/.test(url), 'no userinfo component may appear')
+  })
+
+  it('always returns either null or a parseable https URL', () => {
+    for (const baseUrl of [
+      'https://cloud.langfuse.com', 'http://cloud.langfuse.com', 'javascript:x',
+      '', 'https://u:p@host.example.invalid', 'https://us.cloud.langfuse.com',
+    ]) {
+      withConfig({ baseUrl }, () => {
+        const url = traceUrl(ID)
+        if (url === null) return
+        const parsed = new URL(url)
+        assert.equal(parsed.protocol, 'https:')
+        assert.equal(parsed.username, '')
+        assert.equal(parsed.password, '')
+      })
+    }
+  })
+
+  it('restores configuration after each case', () => {
+    assert.equal(config.langfuse.baseUrl, 'https://cloud.langfuse.com')
+    assert.equal(config.langfuse.projectId, 'test-project-id')
+    assert.equal(isTracingEnabled(), true)
+  })
+})

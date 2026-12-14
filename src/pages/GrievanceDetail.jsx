@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
   Bot,
   CheckCircle2,
   Clock3,
+  ExternalLink,
   Mail,
   MapPin,
   MessageSquare,
@@ -35,6 +36,23 @@ const TIMELINE_ICONS = {
   system: Clock3,
 }
 
+/**
+ * Only an https URL with no embedded credentials is ever turned into an href.
+ *
+ * The server already enforces this in traceUrl(); repeating the check at the
+ * render boundary means a link is never clickable on the strength of a value
+ * that merely arrived in a response. Anything else renders as plain text.
+ */
+function isSafeTraceUrl(value) {
+  if (typeof value !== 'string' || value === '') return false
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && url.username === '' && url.password === ''
+  } catch {
+    return false
+  }
+}
+
 export default function GrievanceDetail() {
   const { id } = useParams()
   const { grievances, loading, updateStatus, addNote, runTriage } = useGrievances()
@@ -43,8 +61,41 @@ export default function GrievanceDetail() {
   const [actionError, setActionError] = useState('')
   const [draft, setDraft] = useState('')
   const [draftLoading, setDraftLoading] = useState(false)
+  // Keyed by case id so the result is matched to the case it was fetched for.
+  const [trace, setTrace] = useState({ id: null, url: null })
 
   const grievance = grievances.find((item) => item.id === id)
+
+  // The newest audit record that carries a usable trace location. Admin-only
+  // by mount on the server. Failures are swallowed on purpose: observability
+  // is never allowed to break the case view, and the card simply reports the
+  // trace as unavailable.
+  useEffect(() => {
+    let cancelled = false
+    if (!id) return undefined
+
+    api
+      .getAuditRecords(id)
+      .then((response) => {
+        if (cancelled) return
+        const records = Array.isArray(response?.data) ? response.data : []
+        const latest = [...records]
+          .reverse()
+          .find((record) => isSafeTraceUrl(record?.traceUrl))
+        setTrace({ id, url: latest ? latest.traceUrl : null })
+      })
+      .catch(() => {
+        if (!cancelled) setTrace({ id, url: null })
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [id])
+
+  // Derived during render rather than reset inside the effect, so navigating
+  // between cases can never show the previous case's trace for a frame.
+  const traceLink = trace.id === id ? trace.url : null
 
   if (loading) {
     return (
@@ -219,6 +270,23 @@ export default function GrievanceDetail() {
                     {grievance.categoryId
                       ? `${grievance.categoryId}${grievance.slaDays ? ` · ${grievance.slaDays}-day SLA` : ''}`
                       : 'Unresolved'}
+                  </div>
+                </div>
+                <div>
+                  <span className="meta-label">Observability</span>
+                  <div className="meta-value">
+                    {traceLink ? (
+                      <a
+                        className="trace-link"
+                        href={traceLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <ExternalLink size={12} aria-hidden="true" /> View Langfuse trace
+                      </a>
+                    ) : (
+                      'Trace unavailable'
+                    )}
                   </div>
                 </div>
               </div>

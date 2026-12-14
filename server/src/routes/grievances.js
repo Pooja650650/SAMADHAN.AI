@@ -3,6 +3,7 @@ import { runIntake, runReTriage } from '../agents/pipeline.js'
 import { draftResolution } from '../agents/resolution.js'
 import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
+import { traceUrl } from '../observability/langfuse.js'
 import {
   addTimelineEvent,
   createNotification,
@@ -139,11 +140,31 @@ grievancesRouter.post('/:id/notes', (req, res) => {
 // Route order is not a hazard: Express matches '/:id' against a single path
 // segment, so '/:id/audit' is never shadowed by it. The existing '/:id/status'
 // route, registered after '/:id', relies on the same property.
+// `traceUrl` is derived HERE, at the HTTP edge, and deliberately NOT inside
+// mapAuditRow(). The persistence layer imports only policy/audit.js today, and
+// keeping observability out of it preserves that one-way dependency. Deriving
+// at read time also means the stored audit row never changes: the append-only
+// table, its schema and the write path are untouched, and rotating
+// LANGFUSE_BASE_URL or LANGFUSE_PROJECT_ID is reflected immediately instead of
+// being frozen into history.
+//
+// The field is a LOCATION, not proof of delivery. Export is fire-and-forget
+// (pipeline.js) with no flush on shutdown, so a URL can legitimately 404 if
+// the asynchronous export never reached Langfuse. It is null whenever tracing
+// is disabled, the record predates tracing, or the stored id is not a valid
+// 32-hex trace id - traceUrl() never invents one.
+//
+// Records from mapAuditRow are frozen, so this spreads into new objects rather
+// than mutating them. Every existing key and type is preserved.
 grievancesRouter.get('/:id/audit', (req, res) => {
   const grievance = getGrievance(req.params.id)
   if (!grievance) throw new HttpError(404, 'Grievance not found')
 
-  res.json({ data: getAuditRecords(grievance.id) })
+  const data = getAuditRecords(grievance.id).map((record) => ({
+    ...record,
+    traceUrl: traceUrl(record.traceId),
+  }))
+  res.json({ data })
 })
 
 // POST /api/grievances/:id/triage — ask the agents to re-analyse the case.

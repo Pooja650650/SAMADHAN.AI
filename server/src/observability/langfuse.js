@@ -62,13 +62,59 @@ export function isTracingEnabled() {
  * Where a reviewer can open this trace.
  *
  * Built from the configured base URL and project id, never from a response, so
- * it is a location rather than a claim that anything arrived. Returns null when
- * tracing is not configured, so no URL is ever invented.
+ * it is a LOCATION, not a receipt. Export is fire-and-forget and there is no
+ * flush on shutdown, so a well-formed URL can still return 404 in Langfuse if
+ * the asynchronous export never landed. Returns null when tracing is not
+ * configured, so no URL is ever invented.
+ *
+ * SIX GATES, all fail-closed:
+ *   1. tracing configured
+ *   2. trace id is exactly 32 lowercase hex characters
+ *   3. the CONFIGURED BASE URL parses on its own - checking only the assembled
+ *      string is not enough, because a base of 'https://' leaves the assembled
+ *      URL with no authority and the parser then promotes the first path
+ *      segment to the hostname: 'https://' + '/project/x/...' resolves to
+ *      https://project/x/..., an entirely different host
+ *   4. the scheme is exactly https: - http:, javascript:, data: and every
+ *      other scheme are refused, because this value is rendered as an href in
+ *      the admin dashboard and a link is only as safe as its scheme
+ *   5. no embedded username or password, which would put a credential in the
+ *      browser's address bar and the Referer chain
+ *   6. the assembled URL keeps the base URL's ORIGIN, so neither a project id
+ *      nor a trace id can steer the link to another host
+ *
+ * The parsed href is returned rather than the raw template, so path traversal
+ * is resolved and re-checked instead of being handed to the browser
+ * unresolved. For every well-formed configuration the two are identical,
+ * including a self-hosted base URL that carries a path.
  */
 export function traceUrl(traceId) {
   if (!isTracingEnabled()) return null
   if (!TRACE_ID_PATTERN.test(String(traceId ?? ''))) return null
-  return `${config.langfuse.baseUrl}/project/${config.langfuse.projectId}/traces/${traceId}`
+
+  let base
+  try {
+    base = new URL(config.langfuse.baseUrl)
+  } catch {
+    return null
+  }
+  if (base.protocol !== 'https:') return null
+  if (base.username !== '' || base.password !== '') return null
+
+  const candidate = `${config.langfuse.baseUrl}/project/${config.langfuse.projectId}/traces/${traceId}`
+
+  let url
+  try {
+    url = new URL(candidate)
+  } catch {
+    return null
+  }
+
+  if (url.protocol !== 'https:') return null
+  if (url.username !== '' || url.password !== '') return null
+  if (url.origin !== base.origin) return null
+
+  return url.href
 }
 
 // ---------------------------------------------------------------------------

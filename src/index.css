@@ -1442,6 +1442,17 @@ svg {
   font-weight: 600;
 }
 
+.trace-link {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  color: var(--primary);
+}
+
+.trace-link:hover {
+  text-decoration: underline;
+}
+
 .sentiment-value {
   text-transform: capitalize;
 }

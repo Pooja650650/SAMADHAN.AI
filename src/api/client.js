@@ -139,6 +139,10 @@ export const api = {
   draftResolution: (id) =>
     request(`/grievances/${encodeURIComponent(id)}/resolution-draft`, { method: 'POST' }),
 
+  // Admin-only. The server mounts this behind requireAuth + requireAdmin, and
+  // there is no equivalent under /api/my, so a citizen session cannot read it.
+  getAuditRecords: (id) => request(`/grievances/${encodeURIComponent(id)}/audit`),
+
   listAgentRuns: (limit = 25) => request(`/agents/runs?limit=${limit}`),
 
   runSlaSweep: () => request('/agents/sla-sweep', { method: 'POST' }),
