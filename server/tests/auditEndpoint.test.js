@@ -228,14 +228,24 @@ describe('auditEndpoint: behaviour', () => {
 
 describe('auditEndpoint: privacy', () => {
   it('exposes only the safe projection keys', async () => {
+    // 16 keys: the original 15, plus `traceId` added in Phase 2 so an officer
+    // can open the external trace for the same execution. It is an opaque
+    // 32-hex identifier carrying no personal data, and it is NULL on every
+    // record written before tracing existed.
+    const ORIGINAL_15 = [
+      'action', 'actor', 'agent', 'agentRunId', 'anonymiseIdentity', 'at', 'categoryId',
+      'confidence', 'decision', 'grievanceId', 'id', 'model', 'reasoning',
+      'requiresHumanReview', 'ruleId',
+    ]
     await withServer(async (base) => {
       const body = await (await get(base, `/api/grievances/${GRIEVANCE_ID}/audit`, adminToken)).json()
       for (const record of body.data) {
-        assert.deepEqual(Object.keys(record).sort(), [
-          'action', 'actor', 'agent', 'agentRunId', 'anonymiseIdentity', 'at', 'categoryId',
-          'confidence', 'decision', 'grievanceId', 'id', 'model', 'reasoning',
-          'requiresHumanReview', 'ruleId',
-        ])
+        for (const key of ORIGINAL_15) {
+          assert.ok(key in record, `${key} must still be present`)
+        }
+        assert.deepEqual(Object.keys(record).sort(), [...ORIGINAL_15, 'traceId'].sort())
+        // These records predate tracing, so the id must be null, not invented.
+        assert.equal(record.traceId, null)
       }
     })
   })

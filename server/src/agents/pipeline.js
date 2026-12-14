@@ -1,3 +1,4 @@
+import { config } from '../config.js'
 import { SLA_BY_PRIORITY } from '../constants.js'
 import { getLookups } from '../data/lookupStore.js'
 import { isLlmEnabled, triageWithLlm } from '../llm.js'
@@ -13,6 +14,8 @@ import {
   updateGrievance,
   workloadByOfficer,
 } from '../repository.js'
+import { classifyError } from '../observability/redact.js'
+import { startTrace } from '../observability/langfuse.js'
 import { assessGrievance, toAuditContext } from './assessment.js'
 import { buildEscalationEvent } from './escalation.js'
 import { routeGrievance } from './routing.js'
@@ -21,89 +24,189 @@ import { buildTriageEvent, triageWithRules } from './triage.js'
 // The orchestration layer. Each step records an agent run and a timeline event,
 // so the UI can show exactly what the AI did and when.
 
-async function classify(input, options) {
+/**
+ * Classify a complaint, recording what actually ran.
+ *
+ * Only real work is traced. The generation observation is emitted solely when
+ * the model is configured AND the call actually happened; a run that used the
+ * rule engine produces a plain span saying so, never a fabricated generation.
+ *
+ * `trace` is optional. When tracing is disabled it is null and every call here
+ * is a no-op, so classification behaviour is byte-for-byte unchanged.
+ */
+async function classify(input, options, trace = null, parentSpanId = null) {
   if (isLlmEnabled()) {
+    const startedAt = Date.now()
     try {
       const result = await triageWithLlm(input)
-      if (result) return result
+      if (result) {
+        trace?.record({
+          name: 'llm-triage',
+          type: 'generation',
+          parentSpanId,
+          startMs: startedAt,
+          endMs: Date.now(),
+          // telemetry holds only the model name, measured latency and
+          // provider-reported token counts. No prompt, no completion.
+          attributes: { ...(result.telemetry ?? {}), classificationSource: 'llm' },
+        })
+        return result
+      }
     } catch (error) {
       console.warn(`[llm] triage failed, using rules: ${error.message}`)
+      trace?.record({
+        name: 'llm-triage',
+        type: 'generation',
+        parentSpanId,
+        startMs: startedAt,
+        endMs: Date.now(),
+        // A category, never the provider's message.
+        attributes: {
+          model: config.llm.model,
+          errorCategory: classifyError(error),
+          ...(Number.isInteger(error?.latencyMs) ? { latencyMs: error.latencyMs } : {}),
+        },
+        failed: true,
+      })
     }
   }
 
-  return triageWithRules(input, options)
+  const rulesStartedAt = Date.now()
+  const result = triageWithRules(input, options)
+  trace?.record({
+    name: 'rule-engine-triage',
+    type: 'span',
+    parentSpanId,
+    startMs: rulesStartedAt,
+    endMs: Date.now(),
+    attributes: { classificationSource: 'rules', confidence: result.aiConfidence },
+  })
+  return result
 }
 
 export async function runIntake(payload, { userId = null } = {}) {
-  const triage = await classify(payload, { respectExplicit: true })
-  const createdAt = new Date().toISOString()
-  const slaHours = SLA_BY_PRIORITY[triage.priority] ?? 48
-  const id = `GRV-${new Date().getFullYear()}-${nextSequence()}`
+  // One trace for one real intake. startTrace does no I/O and makes no network
+  // call; when Langfuse is unconfigured every record() is dropped on export.
+  const trace = startTrace('grievance-intake')
 
-  const grievance = createGrievance({
-    ...payload,
-    id,
-    userId,
-    status: 'open',
-    category: triage.category,
-    department: triage.department,
-    priority: triage.priority,
-    sentiment: triage.sentiment,
-    aiSummary: triage.aiSummary,
-    aiConfidence: triage.aiConfidence,
-    tags: triage.tags,
-    assignedAgent: 'Triage Agent',
-    assignedTo: 'Unassigned',
-    createdAt,
-    updatedAt: createdAt,
-    slaHours,
-    dueAt: new Date(Date.now() + slaHours * 3_600_000).toISOString(),
-    timeline: [
-      {
-        at: createdAt,
-        actor: 'Citizen',
-        action: 'Grievance submitted',
-        note: `Received through the ${payload.channel ?? 'Web'} channel.`,
-        type: 'citizen',
-      },
-      buildTriageEvent(
-        triage,
-        `${triage.aiSummary}${triage.source === 'llm' ? ' Classified by the language model.' : ''}`,
-      ),
-    ],
-  })
+  // THE ROOT OBSERVATION.
+  //
+  // Langfuse v4 reconstructs the observation tree from OTel parent context and
+  // needs a root span to create the trace correctly. Its id is reserved now,
+  // before any child runs, so every child can name it as their parent; the
+  // span itself is recorded at the end with the real elapsed duration of the
+  // whole intake. Reserving an id exports nothing on its own.
+  const rootSpanId = trace.reserveSpanId()
+  const intakeStartedAt = Date.now()
 
-  recordAgentRun({
-    agent: 'Triage Agent',
-    grievanceId: id,
-    action: 'classified',
-    detail: `${triage.priority} priority · ${triage.category} · ${triage.aiConfidence}% confidence`,
-    createdAt,
-  })
+  // Guarantees the root is recorded and the trace flushed exactly once, on
+  // every exit path including a thrown error, so a failed intake still
+  // produces a complete, well-formed trace rather than orphaned children.
+  let finished = false
+  const finishTrace = (failed) => {
+    if (finished) return
+    finished = true
+    trace.record({
+      name: 'grievance-intake',
+      type: 'span',
+      spanId: rootSpanId,
+      parentSpanId: null, // the root, by definition
+      startMs: intakeStartedAt,
+      endMs: Date.now(),
+      attributes: rootAttributes,
+      failed,
+    })
+    // Fire and forget: never awaited, so delivery latency never reaches a
+    // citizen and a failure here cannot affect the grievance.
+    trace.end()
+  }
+  // Filled in as the intake progresses; redacted at export like any other.
+  const rootAttributes = {}
 
-  const routing = routeGrievance(grievance, workloadByOfficer())
-  updateGrievance(id, {
-    assignedTo: routing.assignedTo,
-    assignedAgent: routing.assignedAgent,
-    updatedAt: routing.event.at,
-  })
-  const routed = addTimelineEvent(id, routing.event)
+  try {
+    const triage = await classify(payload, { respectExplicit: true }, trace, rootSpanId)
+    const createdAt = new Date().toISOString()
+    const slaHours = SLA_BY_PRIORITY[triage.priority] ?? 48
+    const id = `GRV-${new Date().getFullYear()}-${nextSequence()}`
 
-  // Official-policy assessment. Additive: it records what policy says and
-  // stores the official fields, but changes no status, priority, department or
-  // assignment. When the official lookups are unavailable this is observe-only
-  // (D1) and nothing is enforced.
-  recordAssessment(routed, createdAt)
+    const grievance = createGrievance({
+      ...payload,
+      id,
+      userId,
+      status: 'open',
+      category: triage.category,
+      department: triage.department,
+      priority: triage.priority,
+      sentiment: triage.sentiment,
+      aiSummary: triage.aiSummary,
+      aiConfidence: triage.aiConfidence,
+      tags: triage.tags,
+      assignedAgent: 'Triage Agent',
+      assignedTo: 'Unassigned',
+      createdAt,
+      updatedAt: createdAt,
+      slaHours,
+      dueAt: new Date(Date.now() + slaHours * 3_600_000).toISOString(),
+      timeline: [
+        {
+          at: createdAt,
+          actor: 'Citizen',
+          action: 'Grievance submitted',
+          note: `Received through the ${payload.channel ?? 'Web'} channel.`,
+          type: 'citizen',
+        },
+        buildTriageEvent(
+          triage,
+          `${triage.aiSummary}${triage.source === 'llm' ? ' Classified by the language model.' : ''}`,
+        ),
+      ],
+    })
 
-  recordAgentRun({
-    agent: 'Routing Agent',
-    grievanceId: id,
-    action: 'assigned',
-    detail: `to ${routing.assignedTo} in ${grievance.department}`,
-    createdAt: routing.event.at,
-  })
+    // The reference number now exists, so the root can carry it. Redaction
+    // still applies at export, and it is dropped under identity hiding.
+    rootAttributes.grievanceId = id
+    rootAttributes.classificationSource = triage.source === 'llm' ? 'llm' : 'rules'
 
-  return routed
+    recordAgentRun({
+      agent: 'Triage Agent',
+      grievanceId: id,
+      action: 'classified',
+      detail: `${triage.priority} priority · ${triage.category} · ${triage.aiConfidence}% confidence`,
+      createdAt,
+    })
+
+    const routing = routeGrievance(grievance, workloadByOfficer())
+    updateGrievance(id, {
+      assignedTo: routing.assignedTo,
+      assignedAgent: routing.assignedAgent,
+      updatedAt: routing.event.at,
+    })
+    const routed = addTimelineEvent(id, routing.event)
+
+    // Official-policy assessment. Additive: it records what policy says and
+    // stores the official fields, but changes no status, priority, department or
+    // assignment. When the official lookups are unavailable this is observe-only
+    // (D1) and nothing is enforced.
+    recordAssessment(routed, createdAt, 'triage-agent', trace, rootSpanId)
+
+    recordAgentRun({
+      agent: 'Routing Agent',
+      grievanceId: id,
+      action: 'assigned',
+      detail: `to ${routing.assignedTo} in ${grievance.department}`,
+      createdAt: routing.event.at,
+    })
+
+    finishTrace(false)
+    return routed
+  } catch (error) {
+    // The intake itself failed. Close the trace so the root and whatever
+    // children did run are still exported as a complete, well-formed trace -
+    // a failed execution is exactly the kind an operator needs to see. The
+    // error is then rethrown unchanged, so caller behaviour is untouched.
+    finishTrace(true)
+    throw error
+  }
 }
 
 export async function runReTriage(id) {
@@ -189,7 +292,8 @@ export async function runReTriage(id) {
  * the assessment columns are still stored, but the problem is logged loudly
  * rather than being passed off as a successful audit.
  */
-function recordAssessment(grievance, at, agent = 'triage-agent') {
+function recordAssessment(grievance, at, agent = 'triage-agent', trace = null, parentSpanId = null) {
+  const assessmentStartedAt = Date.now()
   const assessment = assessGrievance(
     {
       title: grievance.title,
@@ -207,7 +311,38 @@ function recordAssessment(grievance, at, agent = 'triage-agent') {
     { now: at },
   )
 
-  return persistAssessment(grievance.id, assessment, at, agent)
+  // The policy gate ran and produced a decision. Recorded AFTER the fact: the
+  // gate is a pure function that knows nothing about tracing, and nothing here
+  // can alter what it decided.
+  trace?.record({
+    name: 'policy-gate',
+    type: 'span',
+    parentSpanId,
+    startMs: assessmentStartedAt,
+    endMs: Date.now(),
+    attributes: {
+      grievanceId: grievance.id,
+      decision: assessment.decision,
+      ruleId: assessment.ruleId,
+      requestedAction: assessment.requestedAction,
+      requiresHumanReview: assessment.requiresHumanReview,
+      anonymiseIdentity: assessment.anonymiseIdentity,
+      categoryId: assessment.categoryId,
+      categoryMatchedOn: assessment.categoryMatchedOn,
+      confidence: assessment.confidence,
+      observeOnly: assessment.observeOnly,
+      enforceable: assessment.enforceable,
+      lookupsReady: assessment.lookupsReady,
+      slaDays: assessment.slaDays,
+      escalationLevel: assessment.escalationLevel,
+      shouldEscalate: assessment.shouldEscalate,
+    },
+  })
+
+  // An identity-hidden case must not carry its reference number off-site.
+  if (trace && assessment.anonymiseIdentity === true) trace.identityHidden = true
+
+  return persistAssessment(grievance.id, assessment, at, agent, trace, parentSpanId)
 }
 
 /**
@@ -225,7 +360,8 @@ function recordAssessment(grievance, at, agent = 'triage-agent') {
  *
  * @returns {{ok: boolean, assessment: object, error?: Error}}
  */
-function persistAssessment(grievanceId, assessment, at, agent) {
+function persistAssessment(grievanceId, assessment, at, agent, trace = null, parentSpanId = null) {
+  const persistStartedAt = Date.now()
   const fields = {
     categoryId: assessment.categoryId,
     subcategory: assessment.subcategory,
@@ -244,11 +380,39 @@ function persistAssessment(grievanceId, assessment, at, agent) {
         agent,
         model: null, // never invented; the rule engine is not a model
         recordId: grievanceId,
+        // Correlates this audit row with the external trace. Audit
+        // persistence and trace export remain entirely separate operations:
+        // this is a string, not a dependency on Langfuse being reachable.
+        //
+        // correlationId() returns null when tracing is unconfigured, so the
+        // audit never points at a trace that was never created.
+        traceId: trace?.correlationId() ?? null,
       }),
       { grievanceId },
     )
+    trace?.record({
+      name: 'audit-persist',
+      type: 'span',
+      parentSpanId,
+      startMs: persistStartedAt,
+      endMs: Date.now(),
+      attributes: { grievanceId, auditPersisted: true },
+    })
     return { ok: true, assessment }
   } catch (error) {
+    trace?.record({
+      name: 'audit-persist',
+      type: 'span',
+      parentSpanId,
+      startMs: persistStartedAt,
+      endMs: Date.now(),
+      attributes: {
+        grievanceId,
+        auditPersisted: false,
+        errorCategory: classifyError(error),
+      },
+      failed: true,
+    })
     console.error(`[audit] assessment NOT recorded for ${grievanceId}: ${error.message}`)
     try {
       recordAgentRun({

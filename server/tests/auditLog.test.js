@@ -332,14 +332,28 @@ describe('auditLog: projection carries no personal data', () => {
   })
 
   it('the read projection exposes only non-personal fields', () => {
-    const db = freshDb()
-    appendAuditRecord(db, baseContext({ categoryId: 'C018' }), { grievanceId: 'G1' })
-    const [row] = listAuditRecords(db, 'G1')
-    assert.deepEqual(Object.keys(row).sort(), [
+    // Phase 2 added `traceId`: an opaque 32-hex pointer to the external trace
+    // for the same execution. It carries no personal data and is NULL unless a
+    // trace was genuinely created, so the projection stays non-personal.
+    const ORIGINAL_15 = [
       'action', 'actor', 'agent', 'agentRunId', 'anonymiseIdentity', 'at', 'categoryId',
       'confidence', 'decision', 'grievanceId', 'id', 'model', 'reasoning',
       'requiresHumanReview', 'ruleId',
-    ])
+    ]
+    const db = freshDb()
+    appendAuditRecord(db, baseContext({ categoryId: 'C018' }), { grievanceId: 'G1' })
+    const [row] = listAuditRecords(db, 'G1')
+
+    for (const key of ORIGINAL_15) assert.ok(key in row, `${key} must still be present`)
+    assert.deepEqual(Object.keys(row).sort(), [...ORIGINAL_15, 'traceId'].sort())
+    assert.equal(row.traceId, null, 'absent unless a trace was actually created')
     assert.equal(Object.isFrozen(row), true)
+  })
+
+  it('a stored traceId round-trips through the projection', () => {
+    const db = freshDb()
+    const traceId = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'
+    appendAuditRecord(db, baseContext({ traceId }), { grievanceId: 'G2' })
+    assert.equal(listAuditRecords(db, 'G2')[0].traceId, traceId)
   })
 })

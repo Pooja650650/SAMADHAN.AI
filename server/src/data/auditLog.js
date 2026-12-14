@@ -203,6 +203,17 @@ function mapAuditRow(row) {
     model: row.model,
     confidence: row.confidence,
     categoryId: row.category_id,
+    // The external trace for the same execution, when one was created.
+    //
+    // ADMIN-ONLY BY MOUNT, not by this projection: the only route that returns
+    // these records is GET /api/grievances/:id/audit, behind requireAuth +
+    // requireAdmin. No citizen projection reads audit rows at all.
+    //
+    // NULL for every record written before tracing existed, and whenever
+    // tracing is disabled - which keeps older rows fully compatible. It is an
+    // opaque 32-character hex identifier: it carries no personal data, and it
+    // is validated by policy/audit.js before it is ever stored.
+    traceId: row.trace_id ?? null,
   })
 }
 

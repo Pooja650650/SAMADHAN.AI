@@ -4,11 +4,64 @@ import { parseThreshold } from './policy/threshold.js'
 
 const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
+/**
+ * Is this process running under the Node test runner?
+ *
+ * NODE_TEST_CONTEXT alone is NOT sufficient: Node sets it only when the runner
+ * uses process isolation, so `node --test --test-isolation=none` leaves it
+ * undefined. The `--test*` flag in execArgv is present in BOTH modes and in
+ * neither production path, so the signals are combined. Verified empirically
+ * across plain node, `node --test`, and `--test-isolation=none`.
+ */
+const isAutomatedTest =
+  typeof process.env.NODE_TEST_CONTEXT === 'string' ||
+  process.env.NODE_ENV === 'test' ||
+  process.execArgv.some((arg) => arg === '--test' || arg.startsWith('--test-')) ||
+  process.argv.some((arg) => arg === '--test' || arg.startsWith('--test-'))
+
+/**
+ * A credential a test is allowed to use. Nothing else survives into a test.
+ *
+ * Checking the VALUE rather than its source is what makes this complete: a
+ * real key cannot be used by a test however it arrives - from server/.env, an
+ * exported shell variable, a Windows user-scope variable or an injected CI
+ * secret. Only a string that announces itself as a fixture is honoured.
+ */
+const TEST_FAKE_SECRET_PREFIX = 'sk-lf-fake'
+
+/** Settings that must never be live during an automated test. */
+const TEST_ISOLATED_LANGFUSE = ['LANGFUSE_SECRET_KEY', 'LANGFUSE_PROJECT_ID', 'LANGFUSE_BASE_URL']
+
 // .env is optional. If it does not exist, the defaults below are used.
-try {
-  process.loadEnvFile(path.join(serverRoot, '.env'))
-} catch {
-  // No .env file yet — that is fine.
+if (!isAutomatedTest) {
+  try {
+    process.loadEnvFile(path.join(serverRoot, '.env'))
+  } catch {
+    // No .env file yet — that is fine.
+  }
+} else {
+  // TEST ISOLATION, IN TWO PARTS.
+  //
+  // Skipping the .env load is not enough on its own: a child process inherits
+  // the parent shell's environment, so an exported credential - or a CI secret
+  // injected as an environment variable, which is the normal way CI does it -
+  // reaches config.js without ever touching the file. That was demonstrated to
+  // arm a real POST to the Langfuse ingestion endpoint from a test that merely
+  // ran the intake pipeline.
+  //
+  // So the file is not loaded AND anything inherited is cleared here.
+
+  // A live model key would turn rule-engine tests into billed API calls.
+  delete process.env.LLM_API_KEY
+
+  // Langfuse credentials survive only when the secret announces itself as a
+  // fixture. The tests that genuinely exercise tracing set exactly that, and
+  // pair it with a mocked fetch; every other test gets no credentials at all
+  // and therefore cannot export anything.
+  const secret = process.env.LANGFUSE_SECRET_KEY
+  if (typeof secret !== 'string' || !secret.startsWith(TEST_FAKE_SECRET_PREFIX)) {
+    for (const key of TEST_ISOLATED_LANGFUSE) delete process.env[key]
+  }
 }
 
 const rawDatabasePath = process.env.DATABASE_PATH ?? 'data/samadhan.db'
@@ -17,6 +70,32 @@ const rawDatabasePath = process.env.DATABASE_PATH ?? 'data/samadhan.db'
 // rather than failing the boot, but it is never silent.
 const threshold = parseThreshold(process.env.POLICY_AUTO_RESOLUTION_THRESHOLD)
 if (threshold.warning) console.warn(`[config] ${threshold.warning}`)
+
+/**
+ * Read a positive millisecond duration, falling back when it is unusable.
+ *
+ * WHY THIS EXISTS. `Number('banana')` is NaN, and AbortSignal.timeout(NaN)
+ * throws a RangeError. The exporter catches it, so nothing crashes - but every
+ * export then fails with a vague "UNKNOWN" and tracing is silently off. A
+ * typo in one environment variable should not disable observability in
+ * silence, so an unusable value falls back to the default and says so, the
+ * same way parseThreshold already reports a bad policy threshold.
+ *
+ * Only the NAME of the variable is printed, never its value: this helper is
+ * shared with settings whose values may be sensitive.
+ */
+function readPositiveMs(name, raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
+
+  const value = Number(raw)
+  if (Number.isFinite(value) && value > 0) return value
+
+  console.warn(
+    `[config] ${name} must be a positive number of milliseconds. ` +
+      `The configured value was rejected; using the default of ${fallback}.`,
+  )
+  return fallback
+}
 
 export const config = {
   port: Number(process.env.PORT ?? 4000),
@@ -64,6 +143,28 @@ export const config = {
     autoLoad: String(process.env.DATASET_AUTOLOAD ?? 'false').trim().toLowerCase() === 'true',
   },
   slaSweepMs: Number(process.env.SLA_SWEEP_MS ?? 60_000),
+  // Langfuse observability, over OTLP/HTTP. Entirely optional.
+  //
+  // DISABLED UNLESS BOTH CREDENTIALS ARE PRESENT. With no keys the exporter
+  // makes no network call at all, so the API behaves exactly as it does today
+  // and the test suite never touches the network. LANGFUSE_ENABLED=false turns
+  // it off even when keys exist, for a demo that must stay offline.
+  //
+  // The secret key is read here and used only as an Authorization header. It is
+  // never logged, never returned by an API, and never reaches the frontend.
+  langfuse: {
+    secretKey: process.env.LANGFUSE_SECRET_KEY ?? '',
+    projectId: process.env.LANGFUSE_PROJECT_ID ?? '',
+    // EU data region by default. US is https://us.cloud.langfuse.com
+    baseUrl: (process.env.LANGFUSE_BASE_URL ?? 'https://cloud.langfuse.com').replace(/\/$/, ''),
+    environment: process.env.LANGFUSE_ENVIRONMENT ?? 'development',
+    release: process.env.LANGFUSE_RELEASE ?? '',
+    enabled: String(process.env.LANGFUSE_ENABLED ?? 'true').trim().toLowerCase() !== 'false',
+    // Bounded, and short: tracing must never hold a request open. An invalid
+    // value falls back to 5000 ms with one warning, rather than silently
+    // disabling every export.
+    timeoutMs: readPositiveMs('LANGFUSE_TIMEOUT_MS', process.env.LANGFUSE_TIMEOUT_MS, 5_000),
+  },
   // Policy gate. The threshold is an ENGINEERING choice, not official policy,
   // and it is necessary but never sufficient for automated resolution: rules
   // P1 and P2 are evaluated before it, so no value here can auto-resolve a

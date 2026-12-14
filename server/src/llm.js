@@ -4,6 +4,7 @@ import {
   PRIORITY_VALUES,
   SLA_BY_PRIORITY,
 } from './constants.js'
+import { readTokenUsage } from './observability/redact.js'
 
 // Optional bridge to any OpenAI-compatible chat-completions endpoint.
 // Set LLM_API_KEY (and optionally LLM_BASE_URL / LLM_MODEL) in server/.env.
@@ -25,6 +26,20 @@ function extractJson(content) {
   return JSON.parse(cleaned.slice(start, end + 1))
 }
 
+/**
+ * Call the model and report what happened, for observability.
+ *
+ * Returns the triage result plus a `telemetry` object describing the call:
+ * real elapsed milliseconds, the model name, and whatever token counts the
+ * provider actually reported. Nothing is estimated and nothing is invented -
+ * a provider that reports no usage yields no usage.
+ *
+ * The prompt and the model's response are deliberately NOT returned here and
+ * are never traced: they contain the citizen's complaint text and location.
+ *
+ * @returns {Promise<object|null>} triage result with a non-enumerated
+ *          `telemetry` property, or null when no model is configured
+ */
 export async function triageWithLlm(input) {
   if (!isLlmEnabled()) return null
 
@@ -42,30 +57,55 @@ export async function triageWithLlm(input) {
     `Citizen-selected priority: ${input.priority || 'not specified'}`,
   ].join('\n')
 
-  const response = await fetch(`${config.llm.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${config.llm.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: config.llm.model,
-      temperature: 0.2,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-    }),
-    signal: AbortSignal.timeout(15_000),
-  })
+  // Measured around the real network call, so the latency reported later is
+  // the time the model actually took - not a guess.
+  const startedAt = Date.now()
+
+  let response
+  try {
+    response = await fetch(`${config.llm.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.llm.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.llm.model,
+        temperature: 0.2,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+      signal: AbortSignal.timeout(15_000),
+    })
+  } catch (error) {
+    // Annotated for the error CATEGORY only; the message itself is never
+    // traced, because a provider error can quote the request body back.
+    error.latencyMs = Date.now() - startedAt
+    throw error
+  }
 
   if (!response.ok) {
-    throw new Error(`LLM request failed with status ${response.status}`)
+    const error = new Error(`LLM request failed with status ${response.status}`)
+    error.status = response.status
+    error.latencyMs = Date.now() - startedAt
+    throw error
   }
 
   const data = await response.json()
+  const latencyMs = Date.now() - startedAt
+
   const parsed = extractJson(data.choices?.[0]?.message?.content ?? '')
-  if (!parsed) throw new Error('LLM returned no usable JSON')
+  if (!parsed) {
+    const error = new Error('LLM returned no usable JSON')
+    error.latencyMs = latencyMs
+    throw error
+  }
+
+  // Provider-reported counts only. readTokenUsage returns {} when the provider
+  // sent nothing usable, and never substitutes a zero.
+  const usage = readTokenUsage(data.usage)
 
   const category = DEPARTMENT_BY_CATEGORY[parsed.category] ? parsed.category : input.category
   const priority = PRIORITY_VALUES.includes(parsed.priority) ? parsed.priority : input.priority ?? 'medium'
@@ -84,5 +124,12 @@ export async function triageWithLlm(input) {
     aiConfidence: confidence,
     source: 'llm',
     slaHours: SLA_BY_PRIORITY[priority] ?? 48,
+    // Observability only. Carries no prompt, no completion and no citizen
+    // data; every field here is already shaped for the trace allowlist.
+    telemetry: Object.freeze({
+      model: config.llm.model,
+      latencyMs,
+      ...usage,
+    }),
   }
 }

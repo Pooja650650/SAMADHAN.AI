@@ -175,7 +175,10 @@ export function assessGrievance(input, deps, options = {}) {
  * anything else, and confidence stays on the internal 0-100 scale here - the
  * conversion to 0-1 happens in data/auditLog.js.
  */
-export function toAuditContext(assessment, { at, agent = null, model = null, recordId = null }) {
+export function toAuditContext(
+  assessment,
+  { at, agent = null, model = null, recordId = null, traceId = null },
+) {
   return {
     actor: 'AI_SYSTEM',
     at,
@@ -189,6 +192,11 @@ export function toAuditContext(assessment, { at, agent = null, model = null, rec
     confidence: assessment.confidence,
     categoryId: assessment.categoryId,
     recordId,
+    // Correlates this audit row with the external trace for the same
+    // execution. Optional, and validated by policy/audit.js like every other
+    // field: an unusable value is dropped there rather than stored. The audit
+    // record remains the system of record; the trace is supporting evidence.
+    traceId,
   }
 }
 
