@@ -211,9 +211,51 @@ export async function runIntake(payload, { userId = null } = {}) {
 
 export async function runReTriage(id) {
   const grievance = getGrievance(id)
+  // Nothing ran, so nothing is traced. Starting a trace for a 404 would
+  // export an empty observation for a case that does not exist.
   if (!grievance) return null
 
-  const triage = await classify(grievance, { respectExplicit: false })
+  // Same root/child shape as runIntake. startTrace does no I/O and makes no
+  // network call; with Langfuse unconfigured every record() is dropped at
+  // export and correlationId() stays null, so no trace id is invented.
+  const trace = startTrace('grievance-retriage')
+  const rootSpanId = trace.reserveSpanId()
+  const retriageStartedAt = Date.now()
+  const rootAttributes = { grievanceId: id }
+
+  let finished = false
+  const finishTrace = (failed) => {
+    if (finished) return
+    finished = true
+    trace.record({
+      name: 'grievance-retriage',
+      type: 'span',
+      spanId: rootSpanId,
+      parentSpanId: null, // the root, by definition
+      startMs: retriageStartedAt,
+      endMs: Date.now(),
+      attributes: rootAttributes,
+      failed,
+    })
+    // Fire and forget, exactly as intake does: delivery never adds latency to
+    // an officer's request and can never fail the re-triage.
+    trace.end()
+  }
+
+  try {
+    return await retriage(id, grievance, trace, rootSpanId, rootAttributes, finishTrace)
+  } catch (error) {
+    // Export the root and whatever children ran, then rethrow unchanged so
+    // caller behaviour is identical to before tracing existed.
+    finishTrace(true)
+    throw error
+  }
+}
+
+/** The re-triage body. Unchanged behaviour; the trace is passed through. */
+async function retriage(id, grievance, trace, rootSpanId, rootAttributes, finishTrace) {
+  const triage = await classify(grievance, { respectExplicit: false }, trace, rootSpanId)
+  rootAttributes.classificationSource = triage.source === 'llm' ? 'llm' : 'rules'
   const now = new Date().toISOString()
   const slaHours = SLA_BY_PRIORITY[triage.priority] ?? grievance.slaHours
   const dueAt = new Date(new Date(grievance.createdAt).getTime() + slaHours * 3_600_000).toISOString()
@@ -275,9 +317,15 @@ export async function runReTriage(id) {
   // dueAt, slaHours and priority behaviour above is untouched: this records
   // what official policy says about the re-triaged case, it does not
   // reinterpret the deadline.
-  recordAssessment(updated ?? getGrievance(id), now, 'triage-agent')
+  //
+  // Passing the trace also sets trace.identityHidden when the case requires
+  // anonymisation, which drops the reference number from every span in this
+  // trace at export - the same guarantee intake has.
+  recordAssessment(updated ?? getGrievance(id), now, 'triage-agent', trace, rootSpanId)
 
-  return getGrievance(id)
+  const result = getGrievance(id)
+  finishTrace(false)
+  return result
 }
 
 /**
@@ -458,6 +506,64 @@ export function runEscalationSweep(now = Date.now()) {
   const lookups = getLookups()
   const escalated = []
 
+  // TRACING NOTES, both deliberate.
+  //
+  // 1. AN IDLE SWEEP EXPORTS NOTHING. This runs every 60 seconds, so recording
+  //    a root unconditionally would publish ~1440 empty traces a day and bury
+  //    the ones that matter. The root is recorded only when the sweep actually
+  //    escalated something, or when it failed. Trace.end() is already a no-op
+  //    with no observations.
+  //
+  // 2. NO REFERENCE NUMBER ON THE PER-CASE SPANS this function writes. One
+  //    sweep covers many citizens, while identity hiding is a per-TRACE flag,
+  //    so a single trace cannot hide one case's reference number and show
+  //    another's. The spans below therefore carry policy metadata only.
+  //    persistAssessment's own audit-persist span does include the id, so if
+  //    ANY escalated case requires anonymisation the whole trace is marked
+  //    hidden BEFORE that call, and every id in it is dropped at export.
+  //    Correlation still works in the useful direction: each audit row stores
+  //    this sweep's trace id.
+  const trace = startTrace('escalation-sweep')
+  const rootSpanId = trace.reserveSpanId()
+  const sweepStartedAt = Date.now()
+
+  let finished = false
+  const finishTrace = (failed) => {
+    if (finished) return
+    finished = true
+    if (escalated.length > 0 || failed) {
+      trace.record({
+        name: 'escalation-sweep',
+        type: 'span',
+        spanId: rootSpanId,
+        parentSpanId: null, // the root, by definition
+        startMs: sweepStartedAt,
+        endMs: Date.now(),
+        // No attribute is added for the count: the allowlist has no entry for
+        // one, and widening it merely to make tracing nicer is not allowed.
+        attributes: {},
+        failed,
+      })
+    }
+    // Fire and forget. A sweep must complete whether or not Langfuse is
+    // reachable, so delivery is never awaited and never checked here.
+    trace.end()
+  }
+
+  try {
+    sweep({ nowIso, now, lookups, escalated, trace, rootSpanId })
+    finishTrace(false)
+    return escalated
+  } catch (error) {
+    // Escalation is the safety net of the whole system. The trace is closed so
+    // the failure is visible, and the error is rethrown unchanged.
+    finishTrace(true)
+    throw error
+  }
+}
+
+/** The sweep body. Behaviour is unchanged; the trace is observation only. */
+function sweep({ nowIso, now, lookups, escalated, trace, rootSpanId }) {
   for (const grievance of listGrievances()) {
     const assessment = assessGrievance(
       {
@@ -478,6 +584,16 @@ export function runEscalationSweep(now = Date.now()) {
 
     if (!assessment.shouldEscalate) continue
 
+    // An identity-hidden case must not carry its reference number off-site,
+    // and identity hiding is per TRACE, so one such case hides the ids for
+    // the whole sweep. Set BEFORE persistAssessment, whose audit-persist span
+    // includes the id; redaction runs at export, so earlier spans are covered
+    // too.
+    if (assessment.anonymiseIdentity === true) trace.identityHidden = true
+
+    const caseStartedAt = Date.now()
+    const caseSpanId = trace.reserveSpanId()
+
     const event = buildEscalationEvent(grievance, now)
     // DECISION D3: the grievance's own status is preserved. Escalation is
     // recorded as its own timeline event and audit record, not by overwriting
@@ -490,7 +606,33 @@ export function runEscalationSweep(now = Date.now()) {
     // This event is what makes the level idempotent on the next sweep.
     addTimelineEvent(grievance.id, event)
 
-    persistAssessment(grievance.id, assessment, event.at, 'escalation-agent')
+    // One child per case that actually escalated, carrying the escalation
+    // decision only. Every attribute here is already on the 33-entry
+    // allowlist and none of them can identify a complainant.
+    trace.record({
+      name: 'escalation-decision',
+      type: 'span',
+      spanId: caseSpanId,
+      parentSpanId: rootSpanId,
+      startMs: caseStartedAt,
+      endMs: Date.now(),
+      attributes: {
+        escalationLevel: assessment.escalationLevel,
+        escalationReason: assessment.escalationReason,
+        shouldEscalate: assessment.shouldEscalate,
+        priority: assessment.priority,
+        slaSource: assessment.slaSource,
+        slaAssessable: assessment.slaAssessable,
+        slaDays: assessment.slaDays,
+        decision: assessment.decision,
+        ruleId: assessment.ruleId,
+        requiresHumanReview: assessment.requiresHumanReview,
+        observeOnly: assessment.observeOnly,
+        enforceable: assessment.enforceable,
+      },
+    })
+
+    persistAssessment(grievance.id, assessment, event.at, 'escalation-agent', trace, caseSpanId)
     recordAgentRun({
       agent: 'Escalation Agent',
       grievanceId: grievance.id,
