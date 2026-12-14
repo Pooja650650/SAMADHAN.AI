@@ -3,10 +3,10 @@ import { runIntake, runReTriage } from '../agents/pipeline.js'
 import { draftResolution } from '../agents/resolution.js'
 import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
+import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import { traceUrl } from '../observability/langfuse.js'
 import {
   addTimelineEvent,
-  createNotification,
   getAuditRecords,
   getGrievance,
   listGrievances,
@@ -117,15 +117,28 @@ grievancesRouter.patch('/:id/status', (req, res) => {
   })
 
   // Citizen notification only when the case belongs to a registered user.
+  //
+  // The recipient is the stored owner of the grievance record, resolved
+  // server-side and never from a request body, so the provenance is the
+  // recipient directory. An officer caused this notification by changing the
+  // status through the admin-only route, so the actor is HUMAN_OFFICER.
   if (grievance.userId) {
-    createNotification({
-      userId: grievance.userId,
-      grievanceId: grievance.id,
-      title: `Complaint ${STATUS_LABELS[status].toLowerCase()}`,
-      message: `Your complaint ${grievance.id} is now ${STATUS_LABELS[status]}. ${updateNote}`,
-      type: 'status',
-      createdAt: at,
-    })
+    notifyWithPolicy(
+      {
+        userId: grievance.userId,
+        grievanceId: grievance.id,
+        title: `Complaint ${STATUS_LABELS[status].toLowerCase()}`,
+        message: `Your complaint ${grievance.id} is now ${STATUS_LABELS[status]}. ${updateNote}`,
+        type: 'status',
+        createdAt: at,
+      },
+      {
+        actor: 'HUMAN_OFFICER',
+        provenance: NOTIFY_PROVENANCE.DIRECTORY,
+        categoryId: grievance.categoryId ?? null,
+        grievanceId: grievance.id,
+      },
+    )
   }
 
   res.json({ data: updated })

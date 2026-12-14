@@ -162,8 +162,12 @@ describe('escalationSweep: repeated sweeps are idempotent', () => {
       const escalated = runEscalationSweep(hoursAfter(50))
       assert.ok(escalated.includes(id))
     })
+    // audit = 2: the escalation assessment, plus the Phase 3D NOTIFY decision
+    // recorded for the citizen notification. timeline, notifications and
+    // agentRuns are unchanged - observing a notification never adds or
+    // removes one.
     assert.deepEqual(counts(id), { status: 'open', timeline: 1, notifications: 1,
-      agentRuns: 1, audit: 1 })
+      agentRuns: 1, audit: 2 })
   })
 
   it('a second sweep at the same timestamp does nothing', () => {
@@ -182,8 +186,9 @@ describe('escalationSweep: repeated sweeps are idempotent', () => {
     withLookups(() => {
       for (let i = 0; i < 5; i += 1) runEscalationSweep(hoursAfter(50 + i * 0.1))
     })
+    // One escalation: 1 assessment audit + 1 NOTIFY audit (Phase 3D).
     assert.deepEqual(counts(id), { status: 'open', timeline: 1, notifications: 1,
-      agentRuns: 1, audit: 1 })
+      agentRuns: 1, audit: 2 })
   })
 
   it('PRE_BREACH then BREACHED are each recorded at most once', () => {
@@ -203,9 +208,12 @@ describe('escalationSweep: repeated sweeps are idempotent', () => {
       assert.equal(counts(id).timeline, 2, 'and never again')
     })
 
+    // Two escalations: 2 assessment audits + 2 NOTIFY audits (Phase 3D), one
+    // per notification. Idempotency is unaffected - the notification count is
+    // still exactly 2, so nothing was duplicated or suppressed.
     const final = counts(id)
     assert.deepEqual(final, { status: 'open', timeline: 2, notifications: 2,
-      agentRuns: 2, audit: 2 })
+      agentRuns: 2, audit: 4 })
   })
 
   it('records the level in the activity feed', () => {
@@ -350,12 +358,34 @@ describe('escalationSweep: safety', () => {
     withLookups(() => runEscalationSweep(hoursAfter(50)))
     const rows = db.prepare('SELECT * FROM audit_log WHERE grievance_id=?').all(id)
     assert.ok(rows.length > 0)
-    for (const row of rows) {
+    // Scoped to the assessment rows. The Phase 3D NOTIFY row is written by the
+    // notification path, not by the escalation agent, so claiming
+    // agent='escalation-agent' for it would be an invented attribution. Its
+    // own shape is asserted in the next test rather than left uncovered.
+    const assessmentRows = rows.filter((row) => row.action !== 'NOTIFY')
+    assert.ok(assessmentRows.length > 0)
+    for (const row of assessmentRows) {
       assert.equal(row.actor, 'AI_SYSTEM')
       assert.equal(row.model, null)
       assert.equal(row.agent, 'escalation-agent')
       if (row.confidence !== null) assert.ok(row.confidence >= 0 && row.confidence <= 1)
     }
+  })
+
+  it('the NOTIFY audit row records provenance without inventing an agent', () => {
+    const id = makeGrievance()
+    withLookups(() => runEscalationSweep(hoursAfter(50)))
+    const rows = db
+      .prepare("SELECT * FROM audit_log WHERE grievance_id=? AND action='NOTIFY'")
+      .all(id)
+    assert.equal(rows.length, 1, 'exactly one decision per notification')
+    const [row] = rows
+    assert.equal(row.actor, 'AI_SYSTEM', 'the sweep is automatic')
+    assert.equal(row.recipient_verification_source, 'SERVER_RECIPIENT_DIRECTORY')
+    assert.equal(row.recipient_verified_asserted, 1)
+    assert.equal(row.agent, null, 'no agent is invented for a notification')
+    assert.equal(row.model, null)
+    assert.ok(['ALLOW', 'HUMAN_REVIEW', 'BLOCK'].includes(row.decision))
   })
 
   it('leaks no complainant identity into the audit log', () => {

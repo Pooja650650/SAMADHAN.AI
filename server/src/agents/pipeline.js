@@ -2,10 +2,10 @@ import { config } from '../config.js'
 import { SLA_BY_PRIORITY } from '../constants.js'
 import { getLookups } from '../data/lookupStore.js'
 import { isLlmEnabled, triageWithLlm } from '../llm.js'
+import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import {
   addTimelineEvent,
   createGrievance,
-  createNotification,
   getGrievance,
   listGrievances,
   nextSequence,
@@ -498,15 +498,29 @@ export function runEscalationSweep(now = Date.now()) {
       detail: `${assessment.escalationLevel}: ${event.note}`,
       createdAt: event.at,
     })
+    // Stored owner of the record, and a fully automatic sweep, so the
+    // provenance is the recipient directory and the actor is the system.
     if (grievance.userId) {
-      createNotification({
-        userId: grievance.userId,
-        grievanceId: grievance.id,
-        title: 'Complaint escalated',
-        message: `Your complaint ${grievance.id} has been escalated for priority review.`,
-        type: 'escalated',
-        createdAt: event.at,
-      })
+      notifyWithPolicy(
+        {
+          userId: grievance.userId,
+          grievanceId: grievance.id,
+          title: 'Complaint escalated',
+          message: `Your complaint ${grievance.id} has been escalated for priority review.`,
+          type: 'escalated',
+          createdAt: event.at,
+        },
+        {
+          actor: 'AI_SYSTEM',
+          provenance: NOTIFY_PROVENANCE.DIRECTORY,
+          // The category resolved by THIS assessment, not the one on the row
+          // that was loaded before the sweep ran. The row's value is stale on
+          // a first escalation - still null - which would skip evaluation at
+          // the very moment policy genuinely was available.
+          categoryId: assessment.categoryId ?? null,
+          grievanceId: grievance.id,
+        },
+      )
     }
     escalated.push(grievance.id)
   }

@@ -6,9 +6,9 @@ import {
 } from '../citizen.js'
 import { PRIORITY_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
+import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import {
   addTimelineEvent,
-  createNotification,
   getGrievance,
   listGrievances,
   listNotifications,
@@ -87,14 +87,25 @@ myRouter.post('/grievances', async (req, res) => {
 
   const grievance = await runIntake(payload, { userId: req.user.id })
 
-  createNotification({
-    userId: req.user.id,
-    grievanceId: grievance.id,
-    title: 'Complaint registered',
-    message: `Your complaint ${grievance.id} has been registered and routed to ${grievance.department}.`,
-    type: 'submitted',
-    createdAt: grievance.createdAt,
-  })
+  // The recipient is the authenticated caller, so the provenance is the
+  // session. The actor is the pipeline: the citizen asked for a grievance, not
+  // for a notification, and the system issues the acknowledgement itself.
+  notifyWithPolicy(
+    {
+      userId: req.user.id,
+      grievanceId: grievance.id,
+      title: 'Complaint registered',
+      message: `Your complaint ${grievance.id} has been registered and routed to ${grievance.department}.`,
+      type: 'submitted',
+      createdAt: grievance.createdAt,
+    },
+    {
+      actor: 'AI_SYSTEM',
+      provenance: NOTIFY_PROVENANCE.SESSION,
+      categoryId: grievance.categoryId ?? null,
+      grievanceId: grievance.id,
+    },
+  )
 
   res.status(201).json({ data: toCitizenGrievance(grievance) })
 })
@@ -118,14 +129,23 @@ myRouter.post('/grievances/:id/reopen', (req, res) => {
     type: 'human',
   })
 
-  createNotification({
-    userId: req.user.id,
-    grievanceId: grievance.id,
-    title: 'Complaint reopened',
-    message: `Your complaint ${grievance.id} has been reopened for review.`,
-    type: 'reopened',
-    createdAt: now,
-  })
+  // Same shape: authenticated caller, system-issued acknowledgement.
+  notifyWithPolicy(
+    {
+      userId: req.user.id,
+      grievanceId: grievance.id,
+      title: 'Complaint reopened',
+      message: `Your complaint ${grievance.id} has been reopened for review.`,
+      type: 'reopened',
+      createdAt: now,
+    },
+    {
+      actor: 'AI_SYSTEM',
+      provenance: NOTIFY_PROVENANCE.SESSION,
+      categoryId: grievance.categoryId ?? null,
+      grievanceId: grievance.id,
+    },
+  )
 
   res.json({ data: toCitizenGrievance(updated) })
 })
