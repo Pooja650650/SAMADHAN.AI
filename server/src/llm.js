@@ -14,6 +14,15 @@ export function isLlmEnabled() {
   return Boolean(config.llm.apiKey)
 }
 
+// Own-property lookup only. A plain DEPARTMENT_BY_CATEGORY[value] read also
+// reaches INHERITED members of Object.prototype, so a model persuaded to answer
+// with a category of 'constructor' or '__proto__' both passed the validity test
+// below and produced a function as the department. See the same fix in
+// agents/triage.js and repository.js.
+function isKnownCategory(value) {
+  return Object.hasOwn(DEPARTMENT_BY_CATEGORY, value)
+}
+
 function extractJson(content) {
   const cleaned = content
     .trim()
@@ -107,7 +116,7 @@ export async function triageWithLlm(input) {
   // sent nothing usable, and never substitutes a zero.
   const usage = readTokenUsage(data.usage)
 
-  const category = DEPARTMENT_BY_CATEGORY[parsed.category] ? parsed.category : input.category
+  const category = isKnownCategory(parsed.category) ? parsed.category : input.category
   const priority = PRIORITY_VALUES.includes(parsed.priority) ? parsed.priority : input.priority ?? 'medium'
   const sentiment = ['angry', 'frustrated', 'neutral'].includes(parsed.sentiment)
     ? parsed.sentiment
@@ -116,7 +125,7 @@ export async function triageWithLlm(input) {
 
   return {
     category,
-    department: DEPARTMENT_BY_CATEGORY[category] ?? 'Unassigned',
+    department: isKnownCategory(category) ? DEPARTMENT_BY_CATEGORY[category] : 'Unassigned',
     priority,
     sentiment,
     tags: Array.isArray(parsed.tags) ? parsed.tags.slice(0, 5).map(String) : [category],

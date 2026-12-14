@@ -122,6 +122,23 @@ function countMatches(text, words) {
   return words.reduce((count, word) => (text.includes(word) ? count + 1 : count), 0)
 }
 
+// Own-property lookup only.
+//
+// A plain DEPARTMENT_BY_CATEGORY[category] read also reaches INHERITED members
+// of Object.prototype, so a citizen-supplied category of 'constructor',
+// '__proto__', 'toString', 'valueOf' or 'hasOwnProperty' returned a function or
+// an object instead of a department name. `??` never fired, because the value
+// was not nullish, and the non-string was then bound straight into SQLite.
+//
+// This mirrors the own-property fix already applied to the update allowlist in
+// repository.js: an own-property check is the only thing that makes a lookup
+// table an actual allowlist.
+function departmentForCategory(category) {
+  return Object.hasOwn(DEPARTMENT_BY_CATEGORY, category)
+    ? DEPARTMENT_BY_CATEGORY[category]
+    : undefined
+}
+
 export function detectCategory(text, fallback = 'Infrastructure') {
   let best = { category: fallback, score: 0 }
 
@@ -176,7 +193,7 @@ export function triageWithRules(input, { respectExplicit = true } = {}) {
 
   const detected = detectCategory(text, input.category || 'Infrastructure')
   const category = respectExplicit ? input.category || detected : detected
-  const department = DEPARTMENT_BY_CATEGORY[category] ?? input.department ?? 'Unassigned'
+  const department = departmentForCategory(category) ?? input.department ?? 'Unassigned'
   const priority = respectExplicit ? input.priority || detectPriority(text) : detectPriority(text)
   const sentiment = detectSentiment(text)
   const tags = buildTags(text, category, priority)

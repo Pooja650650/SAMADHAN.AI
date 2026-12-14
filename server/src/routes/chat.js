@@ -71,7 +71,10 @@ function normalizeHistory(history) {
 
 function normalizeDraft(value) {
   if (!value || typeof value !== 'object') return null
-  const category = DEPARTMENT_BY_CATEGORY[value.category] ? value.category : null
+  // Own-property check: a plain DEPARTMENT_BY_CATEGORY[value.category] test
+  // also accepts inherited Object.prototype keys such as 'constructor' and
+  // '__proto__' as valid categories. See agents/triage.js and llm.js.
+  const category = Object.hasOwn(DEPARTMENT_BY_CATEGORY, value.category) ? value.category : null
   const priority = PRIORITY_VALUES.includes(value.priority) ? value.priority : null
   const draft = {
     title: clean(value.title, 160),
