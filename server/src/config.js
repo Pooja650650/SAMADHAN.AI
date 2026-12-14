@@ -97,6 +97,57 @@ function readPositiveMs(name, raw, fallback) {
   return fallback
 }
 
+/**
+ * Lower and upper bounds for a setInterval delay this process will honour.
+ *
+ * MAX is 2^31-1, the largest value that fits a 32-bit signed integer. MIN is
+ * a deliberate floor, not a technical limit: a sweep more often than once a
+ * second is a misconfiguration, never an intention.
+ */
+const MIN_SWEEP_INTERVAL_MS = 1_000
+const MAX_SWEEP_INTERVAL_MS = 2_147_483_647
+
+/**
+ * Read a millisecond interval that setInterval can actually honour.
+ *
+ * WHY THIS EXISTS ALONGSIDE readPositiveMs. That helper rejects NaN, zero,
+ * negatives and Infinity, which is the right range for a request timeout, and
+ * it is shared with LANGFUSE_TIMEOUT_MS - so it must not be narrowed. But
+ * setInterval does NOT honour every finite positive number. A delay above
+ * 2^31-1 overflows a 32-bit signed integer and Node silently coerces it to
+ * 1 ms, and any fraction below 1 rounds to 1 ms as well. Both produce exactly
+ * the event-loop-monopolising hot loop the validation exists to prevent, so a
+ * value that survives readPositiveMs is additionally clamped HERE, at the one
+ * call site that feeds setInterval.
+ *
+ * Out-of-range values are clamped rather than rejected: an operator who asked
+ * for a very long interval wants the longest one available, not a silent
+ * reversion to the 60-second default.
+ *
+ * Only the NAME of the variable is printed, never its value.
+ */
+function readSweepIntervalMs(name, raw, fallback) {
+  const value = readPositiveMs(name, raw, fallback)
+
+  if (value < MIN_SWEEP_INTERVAL_MS) {
+    console.warn(
+      `[config] ${name} is below the ${MIN_SWEEP_INTERVAL_MS} ms minimum sweep interval; ` +
+        `using ${MIN_SWEEP_INTERVAL_MS}.`,
+    )
+    return MIN_SWEEP_INTERVAL_MS
+  }
+
+  if (value > MAX_SWEEP_INTERVAL_MS) {
+    console.warn(
+      `[config] ${name} exceeds the ${MAX_SWEEP_INTERVAL_MS} ms maximum a timer can honour; ` +
+        `using ${MAX_SWEEP_INTERVAL_MS}.`,
+    )
+    return MAX_SWEEP_INTERVAL_MS
+  }
+
+  return value
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 4000),
   dbPath: path.isAbsolute(rawDatabasePath)
@@ -142,7 +193,13 @@ export const config = {
       : path.resolve(serverRoot, '..'),
     autoLoad: String(process.env.DATASET_AUTOLOAD ?? 'false').trim().toLowerCase() === 'true',
   },
-  slaSweepMs: Number(process.env.SLA_SWEEP_MS ?? 60_000),
+  // Validated AND bounded, not just coerced. Node does not reject a bad
+  // timer delay: it coerces NaN, negatives, sub-millisecond fractions and
+  // anything above 2^31-1 to a 1 ms delay (all verified), which would turn
+  // the 60-second SLA monitor into a loop that monopolises the event loop
+  // and hammers the database. A typo in one environment variable must not do
+  // that silently, so the result is clamped to [1000, 2147483647] ms.
+  slaSweepMs: readSweepIntervalMs('SLA_SWEEP_MS', process.env.SLA_SWEEP_MS, 60_000),
   // Langfuse observability, over OTLP/HTTP. Entirely optional.
   //
   // DISABLED UNLESS BOTH CREDENTIALS ARE PRESENT. With no keys the exporter

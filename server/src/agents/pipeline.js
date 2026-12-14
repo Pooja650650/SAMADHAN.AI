@@ -479,6 +479,18 @@ function persistAssessment(grievanceId, assessment, at, agent, trace = null, par
 }
 
 /**
+ * True while a sweep is executing. Module-level and PROCESS-LOCAL: it says
+ * nothing about a second application instance sharing the same database,
+ * which has no coordination of any kind. Single-instance is the supported
+ * configuration.
+ *
+ * Declared BEFORE its reader: `let` is hoisted but sits in the temporal dead
+ * zone until this line runs, so a sweep triggered during module evaluation
+ * would throw a ReferenceError if this appeared further down.
+ */
+let sweepInFlight = false
+
+/**
  * Escalate the cases the Step 9D dual clock says are due.
  *
  * ELIGIBILITY comes from assessGrievance().shouldEscalate, which is the
@@ -502,6 +514,36 @@ function persistAssessment(grievanceId, assessment, at, agent, trace = null, par
  * STATUS (D3) is never written here.
  */
 export function runEscalationSweep(now = Date.now()) {
+  // RE-ENTRANCY GUARD.
+  //
+  // Today this is belt and braces: the sweep is fully synchronous, so the
+  // 60-second timer in index.js and the admin POST /api/agents/sla-sweep
+  // route cannot interleave - each runs to completion on the event loop.
+  // That property is what currently prevents a case being escalated twice,
+  // and nothing in the code says so, which makes it easy to lose: the moment
+  // any part of this function becomes `async`, two sweeps CAN overlap and
+  // both can pass the timeline idempotency check before either writes its
+  // event.
+  //
+  // So the guard is written now, while it is provably a no-op, rather than
+  // after someone has introduced the bug. An overlapping call declines and
+  // returns no escalations; it never double-escalates and never throws.
+  if (sweepInFlight) {
+    console.warn('[sla] a sweep is already running; this overlapping call was skipped')
+    return []
+  }
+  sweepInFlight = true
+  try {
+    return runEscalationSweepInner(now)
+  } finally {
+    // finally, not a trailing assignment: a throw from the sweep must not
+    // leave the guard stuck on and silently disable every future sweep.
+    sweepInFlight = false
+  }
+}
+
+/** The sweep itself. Unchanged behaviour; synchronous, exactly as before. */
+function runEscalationSweepInner(now) {
   const nowIso = new Date(now).toISOString()
   const lookups = getLookups()
   const escalated = []
