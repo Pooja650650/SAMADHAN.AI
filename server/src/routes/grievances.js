@@ -10,6 +10,7 @@ import {
   getAuditRecords,
   getGrievance,
   listGrievances,
+  listReviewQueue,
   recordAgentRun,
   updateGrievance,
 } from '../repository.js'
@@ -38,6 +39,32 @@ grievancesRouter.get('/', (req, res) => {
     q: req.query.q,
   })
   res.json({ data, total: data.length })
+})
+
+// GET /api/grievances/review-queue — the "Needs Attention" queue.
+//
+// MUST BE REGISTERED BEFORE '/:id'. Express matches in registration order and
+// '/review-queue' is a single path segment, so a later registration would be
+// swallowed by '/:id' and answered with "Grievance not found". The existing
+// '/:id/audit' route is safe only because it has two segments; that reasoning
+// does not extend to this one. reviewQueueRoute.test.js pins the order.
+//
+// Admin-only by the existing mount in index.js (requireAuth + requireAdmin).
+// No authorization is re-implemented here.
+//
+// The entry is the ordinary admin grievance projection plus `review`. It adds
+// no new data class: every field is already visible to an admin through
+// GET /api/grievances, and the review metadata comes from the same safe audit
+// projection the audit endpoint already serves. traceId and traceUrl are
+// deliberately NOT included - a queue is for triage, not for debugging.
+//
+// `review.pending` is derived, never stored. See policy/reviewState.js for why
+// "the latest audit row wins" would be unsafe. The grievance's own status is
+// read and never written, so a case keeps its real open/in-progress/resolved
+// state (decision D3) and its reference number.
+grievancesRouter.get('/review-queue', (req, res) => {
+  const data = listReviewQueue()
+  res.json({ data, meta: { count: data.length } })
 })
 
 // GET /api/grievances/:id

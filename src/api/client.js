@@ -143,6 +143,9 @@ export const api = {
   // there is no equivalent under /api/my, so a citizen session cannot read it.
   getAuditRecords: (id) => request(`/grievances/${encodeURIComponent(id)}/audit`),
 
+  // Admin-only "Needs Attention" queue. Same mount, same guarantee.
+  getReviewQueue: () => request('/grievances/review-queue'),
+
   listAgentRuns: (limit = 25) => request(`/agents/runs?limit=${limit}`),
 
   runSlaSweep: () => request('/agents/sla-sweep', { method: 'POST' }),

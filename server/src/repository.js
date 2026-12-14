@@ -1,6 +1,7 @@
 import { AGENT_NAMES } from './constants.js'
 import { appendAuditRecord, listAuditRecords } from './data/auditLog.js'
 import { db } from './db.js'
+import { deriveReviewState } from './policy/reviewState.js'
 
 // All SQL lives here. Routes and agents call these functions instead of
 // writing queries themselves, which keeps the data access in one place.
@@ -170,10 +171,15 @@ const insertTimeline = db.prepare(`
  * `escalatedAt` comes only from a real 'Escalation Agent' event. A case that
  * an officer escalated by hand has no such event, so the timestamp stays null
  * rather than being guessed from the status change.
+ *
+ * `timeline` may be supplied by a caller that has already loaded it in bulk
+ * (see listReviewQueue). The default keeps every existing caller unchanged and
+ * means the escalation rule still lives in exactly one place rather than being
+ * re-implemented by whoever happens to have the events to hand.
  */
-function attachTimeline(grievance) {
+function attachTimeline(grievance, timeline = null) {
   if (!grievance) return null
-  grievance.timeline = selectTimeline.all(grievance.id)
+  grievance.timeline = timeline ?? selectTimeline.all(grievance.id)
 
   // selectTimeline orders by (at ASC, id ASC), so the last match is the latest.
   const escalations = grievance.timeline.filter(
@@ -317,6 +323,100 @@ export function appendAudit(context, refs = {}) {
 /** Audit history for one grievance, oldest first. Read-only. */
 export function getAuditRecords(grievanceId, limit = 100) {
   return listAuditRecords(db, grievanceId, limit)
+}
+
+// ---------------------------------------------------------------------------
+// The human-review queue.
+//
+// Read-only throughout: three SELECTs and a pure derivation. Nothing here
+// writes, and no audit row is touched - the append-only history is the
+// evidence this reads, never something it edits.
+//
+// NOT N+1. The naive shape is "list grievances, then per grievance fetch
+// audit rows and the timeline", which is 2N+1 queries. Instead the demands
+// are narrowed in ONE grouped query, and only the few cases that have ever
+// demanded review have their history loaded - two further queries in total,
+// regardless of how many grievances exist.
+//
+// The 100-row cap on listAuditRecords is deliberately NOT inherited: the
+// derivation has to see the complete demand history for a case, and a cap
+// could hide the latest demand behind older rows.
+// ---------------------------------------------------------------------------
+
+/** Grievance ids that have ever carried a review demand. One grouped query. */
+const selectReviewCandidates = db.prepare(`
+  SELECT grievance_id AS id
+  FROM audit_log
+  WHERE requires_human_review = 1 AND grievance_id IS NOT NULL
+  GROUP BY grievance_id
+`)
+
+/**
+ * Grievances whose latest review demand is still outstanding.
+ *
+ * The derived filter is applied AFTER deriveReviewState, exactly as
+ * listGrievances does for escalation (see the note there): re-expressing the
+ * rule as SQL would create a second copy that could drift from the first.
+ *
+ * @returns {Array<object>} full admin grievance records, each with `review`
+ */
+export function listReviewQueue() {
+  const candidates = selectReviewCandidates.all().map((row) => row.id)
+  if (candidates.length === 0) return []
+
+  const placeholders = candidates.map(() => '?').join(', ')
+
+  // Complete audit history for the candidates only - no LIMIT, because a
+  // truncated history could hide the demand that is actually outstanding.
+  const auditByGrievance = new Map()
+  for (const row of db
+    .prepare(`SELECT * FROM audit_log WHERE grievance_id IN (${placeholders}) ORDER BY id ASC`)
+    .all(...candidates)) {
+    const bucket = auditByGrievance.get(row.grievance_id)
+    if (bucket) bucket.push(row)
+    else auditByGrievance.set(row.grievance_id, [row])
+  }
+
+  // Same column list and ordering as selectTimeline, so a grievance built here
+  // is indistinguishable from one built by any other read. grievance_id is
+  // selected only for bucketing and is dropped from the event itself.
+  const timelineByGrievance = new Map()
+  for (const row of db
+    .prepare(
+      `SELECT grievance_id, at, actor, action, note, type FROM timeline_events
+       WHERE grievance_id IN (${placeholders}) ORDER BY at ASC, id ASC`,
+    )
+    .all(...candidates)) {
+    const { grievance_id: owner, ...event } = row
+    const bucket = timelineByGrievance.get(owner)
+    if (bucket) bucket.push(event)
+    else timelineByGrievance.set(owner, [event])
+  }
+
+  const rows = db
+    .prepare(`SELECT * FROM grievances WHERE id IN (${placeholders}) ORDER BY created_at DESC`)
+    .all(...candidates)
+
+  const queue = []
+  for (const row of rows) {
+    const timeline = timelineByGrievance.get(row.id) ?? []
+    const review = deriveReviewState({
+      auditRecords: auditByGrievance.get(row.id) ?? [],
+      timeline,
+    })
+    if (!review || !review.pending) continue
+
+    // The already-loaded timeline is handed to attachTimeline rather than
+    // letting it re-query per row, which would reintroduce the N+1 this
+    // function exists to avoid. attachTimeline still owns the escalation rule,
+    // so the queue entry is the ordinary admin record plus `review`. The
+    // grievance's own status and id are read, never written.
+    const grievance = attachTimeline(mapRow(row), timeline)
+    grievance.review = review
+    queue.push(grievance)
+  }
+
+  return queue
 }
 
 /**

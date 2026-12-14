@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   LogOut,
   PlusCircle,
+  ShieldAlert,
   ShieldCheck,
   X,
 } from 'lucide-react'
@@ -59,6 +60,12 @@ export default function Sidebar({ open, onClose }) {
           to="/grievances/new"
           icon={PlusCircle}
           label="New Grievance"
+          onNavigate={onClose}
+        />
+        <SidebarLink
+          to="/review-queue"
+          icon={ShieldAlert}
+          label="Needs Attention"
           onNavigate={onClose}
         />
 

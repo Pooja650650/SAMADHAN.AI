@@ -9,6 +9,7 @@ import GrievanceDetail from './pages/GrievanceDetail'
 import NewGrievance from './pages/NewGrievance'
 import Agents from './pages/Agents'
 import Analytics from './pages/Analytics'
+import ReviewQueue from './pages/ReviewQueue'
 import Login from './pages/auth/Login'
 import Register from './pages/auth/Register'
 import UserLayout from './user/UserLayout'
@@ -49,6 +50,7 @@ export default function App() {
                 <Route path="grievances" element={<Grievances />} />
                 <Route path="grievances/new" element={<NewGrievance />} />
                 <Route path="grievances/:id" element={<GrievanceDetail />} />
+                <Route path="review-queue" element={<ReviewQueue />} />
                 <Route path="agents" element={<Agents />} />
                 <Route path="analytics" element={<Analytics />} />
               </Route>
