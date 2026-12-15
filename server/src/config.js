@@ -163,6 +163,12 @@ export const config = {
     apiKey: process.env.LLM_API_KEY ?? '',
     baseUrl: (process.env.LLM_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/$/, ''),
     model: process.env.LLM_MODEL ?? 'gpt-4o-mini',
+    // Timeout for ONE attempt. llm.js retries a transient failure at most
+    // once and caps the whole call - both attempts plus the backoff - at a
+    // fixed 20-second budget, so a generous value here cannot make a citizen
+    // wait indefinitely. The ceiling and the budget are intentionally not
+    // configurable; only this is.
+    timeoutMs: readPositiveMs('LLM_TIMEOUT_MS', process.env.LLM_TIMEOUT_MS, 15_000),
   },
   // Authentication. A demo admin is created on first boot when no admin exists.
   sessionTtlMs: Number(process.env.SESSION_TTL_MS ?? 7 * 24 * 60 * 60 * 1000),

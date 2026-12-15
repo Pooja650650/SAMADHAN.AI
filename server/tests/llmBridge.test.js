@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { after, afterEach, describe, it } from 'node:test'
+
+const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 // ---------------------------------------------------------------------------
 // Direct unit tests for the LLM bridge.
@@ -456,5 +461,834 @@ describe('llm: isolation', () => {
   it('fetch is still the recorder while tests run, and is restored in after()', () => {
     assert.notEqual(globalThis.fetch, realFetch, 'the recorder must stay installed for the suite')
     assert.equal(typeof realFetch, 'function', 'the original fetch was captured for restoration')
+  })
+})
+
+// ===========================================================================
+// Phase 3F Step 2D — bounded retry.
+//
+// NOTHING HERE WAITS. triageWithLlm takes an internal seam for sleep, random
+// and the clock. Every test injects all three, so backoff, the Retry-After
+// header and the 20-second total budget are exercised in microseconds and the
+// assertions are exact rather than timing-dependent. Production never passes
+// the seam - pipeline.js calls triageWithLlm(input).
+//
+// fetch remains the recorder installed at the top of this file, so no test
+// here can reach a provider, and the request log is asserted per test.
+// ===========================================================================
+
+/** Enable the bridge for one call and inject the timing seam. */
+async function callWithSeam(responderFn, seam = {}, input = {}) {
+  config.llm.apiKey = SYNTHETIC_KEY
+  responder = responderFn
+  const slept = []
+  const clock = { t: seam.start ?? 1_000_000 }
+  const options = {
+    sleep: async (ms) => {
+      slept.push(ms)
+      // Time passes while sleeping, exactly as it would in production.
+      clock.t += ms
+    },
+    random: seam.random ?? (() => 0.5),
+    now: seam.now ?? (() => clock.t),
+  }
+  try {
+    const result = await triageWithLlm(
+      {
+        title: 'Pothole on Lane 4',
+        description: 'A deep pothole has formed near the bus stop.',
+        location: 'Ward 7',
+        ...input,
+      },
+      options,
+    )
+    return { result, slept, clock }
+  } finally {
+    config.llm.apiKey = ''
+    responder = null
+  }
+}
+
+/** Collect the outcome of a call that is expected to throw. */
+async function failingCall(responderFn, seam = {}) {
+  try {
+    const { slept } = await callWithSeam(responderFn, seam)
+    return { threw: false, slept }
+  } catch (error) {
+    return { threw: true, error }
+  }
+}
+
+const ok = () => ({
+  ok: true,
+  status: 200,
+  json: async () => ({ choices: [{ message: { content: JSON.stringify(GOOD) } }] }),
+})
+
+const status = (code, headers = {}) => ({ ok: false, status: code, headers })
+
+const networkError = () => {
+  // What undici actually throws when a connection fails.
+  throw new TypeError('fetch failed')
+}
+
+const timeoutError = () => {
+  const error = new Error('The operation was aborted due to timeout')
+  error.name = 'TimeoutError'
+  throw error
+}
+
+/** Requests recorded during one test. */
+const since = (mark) => requests.slice(mark)
+
+describe('llm retry: when a second attempt is made', () => {
+  it('a first-attempt success issues exactly one request', async () => {
+    const mark = requests.length
+    const { result, slept } = await callWithSeam(ok)
+    assert.equal(result.category, 'Water Supply')
+    assert.equal(since(mark).length, 1, 'a successful call must not be repeated')
+    assert.deepEqual(slept, [], 'no backoff on success')
+  })
+
+  it('retries a 503 and succeeds on the second attempt', async () => {
+    const mark = requests.length
+    let n = 0
+    const { result, slept } = await callWithSeam(() => {
+      n += 1
+      return n === 1 ? status(503) : ok()
+    })
+    assert.equal(result.category, 'Water Supply')
+    assert.equal(since(mark).length, 2, 'exactly one retry')
+    assert.equal(slept.length, 1, 'exactly one backoff')
+  })
+
+  it('retries a transport failure and succeeds', async () => {
+    const mark = requests.length
+    let n = 0
+    const { result } = await callWithSeam(() => {
+      n += 1
+      if (n === 1) networkError()
+      return ok()
+    })
+    assert.equal(result.source, 'llm')
+    assert.equal(since(mark).length, 2)
+  })
+
+  it('retries a per-attempt timeout and succeeds', async () => {
+    const mark = requests.length
+    let n = 0
+    const { result } = await callWithSeam(() => {
+      n += 1
+      if (n === 1) timeoutError()
+      return ok()
+    })
+    assert.equal(result.source, 'llm')
+    assert.equal(since(mark).length, 2)
+  })
+
+  it('every retryable status is retried exactly once', async () => {
+    for (const code of [408, 429, 500, 502, 503, 504]) {
+      const mark = requests.length
+      let n = 0
+      await callWithSeam(() => {
+        n += 1
+        return n === 1 ? status(code) : ok()
+      })
+      assert.equal(since(mark).length, 2, `${code} must be retried`)
+    }
+  })
+
+  it('stops at two attempts however many transient failures occur', async () => {
+    const mark = requests.length
+    const { threw, error } = await failingCall(() => status(503))
+    assert.ok(threw)
+    assert.equal(error.status, 503)
+    assert.equal(since(mark).length, 2, 'the ceiling is two attempts, never three')
+  })
+})
+
+describe('llm retry: what is never retried', () => {
+  it('401 and 403 are attempted once', async () => {
+    for (const code of [401, 403]) {
+      const mark = requests.length
+      const { threw, error } = await failingCall(() => status(code))
+      assert.ok(threw)
+      assert.equal(error.status, code)
+      assert.equal(since(mark).length, 1, `${code} must never be retried`)
+    }
+  })
+
+  it('other non-retryable 4xx are attempted once', async () => {
+    for (const code of [400, 404, 409, 422, 418]) {
+      const mark = requests.length
+      const { threw } = await failingCall(() => status(code))
+      assert.ok(threw)
+      assert.equal(since(mark).length, 1, `${code} must never be retried`)
+    }
+  })
+
+  it('a malformed body is attempted once and still carries latency', async () => {
+    const mark = requests.length
+    const { threw, error } = await failingCall(() => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON')
+      },
+    }))
+    assert.ok(threw)
+    assert.ok(error instanceof SyntaxError, 'the original parse error is preserved')
+    assert.equal(typeof error.latencyMs, 'number', 'the parse phase must still report latency')
+    assert.equal(since(mark).length, 1, 'a 2xx with a bad body is not a transport failure')
+  })
+
+  it('an unusable model response is attempted once', async () => {
+    for (const body of [{}, { choices: [] }, { choices: [{ message: { content: 'no json' } }] }]) {
+      const mark = requests.length
+      const { threw } = await failingCall(() => ({ ok: true, status: 200, json: async () => body }))
+      assert.ok(threw, JSON.stringify(body))
+      assert.equal(since(mark).length, 1, 'the provider answered; asking again would not help')
+    }
+  })
+})
+
+describe('llm retry: budget, backoff and the request itself', () => {
+  it('a fresh, unaborted AbortSignal is created for each attempt', async () => {
+    const mark = requests.length
+    let n = 0
+    await callWithSeam(() => {
+      n += 1
+      return n === 1 ? status(503) : ok()
+    })
+    const [first, second] = since(mark)
+    assert.ok(first.init.signal, 'every attempt carries a signal')
+    assert.ok(second.init.signal)
+    assert.notEqual(first.init.signal, second.init.signal, 'a used signal must never be reused')
+    assert.equal(second.init.signal.aborted, false, 'the retry must not start pre-aborted')
+  })
+
+  it('the retried request is identical in url, headers and body', async () => {
+    const mark = requests.length
+    let n = 0
+    await callWithSeam(() => {
+      n += 1
+      return n === 1 ? status(503) : ok()
+    })
+    const [first, second] = since(mark)
+    assert.equal(first.url, second.url)
+    assert.equal(second.init.method, 'POST')
+    assert.deepEqual(first.init.headers, second.init.headers)
+    assert.equal(first.init.body, second.init.body, 'the payload must be byte-identical')
+  })
+
+  it('no second attempt is started once the total budget is spent', async () => {
+    const mark = requests.length
+    // The clock jumps past the 20 s deadline while the first attempt runs.
+    let t = 5_000_000
+    const { threw } = await failingCall(() => status(503), {
+      now: () => {
+        const value = t
+        t += 19_999 // first read starts the clock, the next is beyond the deadline
+        return value
+      },
+    })
+    assert.ok(threw)
+    assert.equal(since(mark).length, 1, 'the budget forbids a second attempt')
+  })
+
+  it('the jittered delay is finite and within [0, 250]', async () => {
+    for (const r of [0, 0.25, 0.5, 0.999, 1]) {
+      let n = 0
+      const { slept } = await callWithSeam(
+        () => {
+          n += 1
+          return n === 1 ? status(503) : ok()
+        },
+        { random: () => r },
+      )
+      assert.equal(slept.length, 1)
+      assert.ok(Number.isFinite(slept[0]), `random ${r} produced a non-finite delay`)
+      assert.ok(slept[0] >= 0 && slept[0] <= 250, `random ${r} produced ${slept[0]} ms`)
+    }
+  })
+
+  it('an out-of-range random is clamped to the 250 ms ceiling', async () => {
+    // random() is documented as [0,1). A seam - or a future replacement - that
+    // returns more must not be able to lengthen the backoff without bound.
+    for (const r of [1.5, 5, 1000]) {
+      let n = 0
+      const { slept } = await callWithSeam(
+        () => {
+          n += 1
+          return n === 1 ? status(503) : ok()
+        },
+        { random: () => r },
+      )
+      assert.equal(slept.length, 1)
+      assert.equal(slept[0], 250, `random ${r} must be clamped to the ceiling, got ${slept[0]}`)
+    }
+  })
+
+  it('an error from the fetch phase that is not transport or timeout is NOT retried', async () => {
+    // classifyError maps any TypeError to NETWORK, so the retry decision is
+    // deliberately made from the error's own category rather than from the
+    // fact that it escaped the outbound call. A RangeError thrown while
+    // dispatching is a programming fault: asking again cannot help.
+    const mark = requests.length
+    const { threw, error } = await failingCall(() => {
+      throw new RangeError('invalid request construction')
+    })
+    assert.ok(threw)
+    assert.ok(error instanceof RangeError, 'the original error is preserved')
+    assert.equal(since(mark).length, 1, 'a non-transport fetch-phase fault must not be retried')
+  })
+
+  it('a hostile random value cannot produce a negative or NaN delay', async () => {
+    for (const r of [-5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      let n = 0
+      const { slept } = await callWithSeam(
+        () => {
+          n += 1
+          return n === 1 ? status(503) : ok()
+        },
+        { random: () => r },
+      )
+      assert.ok(Number.isFinite(slept[0]) && slept[0] >= 0 && slept[0] <= 250, `random ${r}`)
+    }
+  })
+})
+
+describe('llm retry: HTTP 429 and Retry-After', () => {
+  it('honours delta-seconds', async () => {
+    const mark = requests.length
+    let n = 0
+    const { slept } = await callWithSeam(() => {
+      n += 1
+      return n === 1 ? status(429, { 'retry-after': '2' }) : ok()
+    })
+    assert.deepEqual(slept, [2000], 'two seconds, as asked')
+    assert.equal(since(mark).length, 2)
+  })
+
+  it('honours an HTTP-date', async () => {
+    const start = Date.now()
+    const when = new Date(start + 3000).toUTCString()
+    let n = 0
+    const { slept } = await callWithSeam(
+      () => {
+        n += 1
+        return n === 1 ? status(429, { 'retry-after': when }) : ok()
+      },
+      // The clock seam must agree with the date being compared against it.
+      { start, now: () => start },
+    )
+    assert.equal(slept.length, 1)
+    // toUTCString drops milliseconds, so allow the truncation.
+    assert.ok(slept[0] >= 2000 && slept[0] <= 3000, `expected ~3000 ms, got ${slept[0]}`)
+  })
+
+  it('F-1: rejects alphabetic strings that are not HTTP-dates, including "5 Jan"', async () => {
+    // '5 Jan' is the input the independent review found: Date.parse reads it
+    // as 4 January 2001, a date in the past, which made the delay
+    // Math.max(0, negative) = 0 - an immediate retry with the jitter silently
+    // removed, against a provider that had just reported it was overloaded.
+    // Every value here must now fall through to the normal jittered backoff.
+    for (const header of ['5 Jan', 'soon', 'later', 'GMT', 'Mon', 'Dec', '2 hours', 'Infinity', 'NaN', '6 Nov 1994', 'Sun, 06 Nov 1994', '1994-11-06T08:49:37Z']) {
+      let n = 0
+      const { slept } = await callWithSeam(
+        () => {
+          n += 1
+          return n === 1 ? status(429, { 'retry-after': header }) : ok()
+        },
+        { random: () => 0.6 },
+      )
+      assert.equal(slept.length, 1, `header ${JSON.stringify(header)}`)
+      assert.equal(
+        slept[0],
+        150,
+        `${JSON.stringify(header)} must use jitter, not a date-derived delay`,
+      )
+      assert.notEqual(slept[0], 0, 'a malformed header must never produce a zero-delay retry')
+    }
+  })
+
+  it('F-1: accepts the three RFC 9110 date forms, and only those', async () => {
+    // A fixed clock so each date has a known, exact distance from "now".
+    const base = Date.parse('2026-12-15T12:00:00.000Z')
+    const imf = new Date(base + 4000).toUTCString() // Tue, 15 Dec 2026 12:00:04 GMT
+
+    const cases = [
+      ['IMF-fixdate', imf, 4000],
+      ['RFC 850', 'Sunday, 06-Nov-94 08:49:37 GMT', 0], // valid, long past -> retry now
+      ['asctime', 'Sun Nov  6 08:49:37 1994', 0], // valid, long past -> retry now
+    ]
+
+    for (const [label, header, expected] of cases) {
+      let n = 0
+      const { slept } = await callWithSeam(
+        () => {
+          n += 1
+          return n === 1 ? status(429, { 'retry-after': header }) : ok()
+        },
+        { start: base, now: () => base },
+      )
+      assert.equal(slept.length, 1, label)
+      assert.equal(slept[0], expected, `${label}: ${header}`)
+    }
+  })
+
+  // -------------------------------------------------------------------------
+  // L-1: a date can be perfectly shaped and still not exist.
+  //
+  // Date.parse does not reject an impossible day, it rolls it over: '31 Feb
+  // 2026' becomes 3 March, '31 Apr' becomes 1 May, '29 Feb 2025' becomes
+  // 1 March. Each then looks like a valid past date and collapses the delay to
+  // zero - the retry-without-jitter this parser exists to prevent.
+  // -------------------------------------------------------------------------
+
+  /**
+   * A realistic "now" for date comparisons.
+   *
+   * callWithSeam otherwise starts its fake clock near the epoch, which would
+   * make a 1994 header read as a date decades in the FUTURE and be refused for
+   * exceeding the budget - a result that says nothing about calendar validity.
+   */
+  const CALENDAR_NOW = Date.parse('2026-12-15T12:00:00.000Z')
+
+  /** Drive one Retry-After header and report the backoff it produced. */
+  async function backoffFor(header, seam = {}) {
+    let n = 0
+    const { slept } = await callWithSeam(
+      () => {
+        n += 1
+        return n === 1 ? status(429, { 'retry-after': header }) : ok()
+      },
+      { random: () => 0.6, start: CALENDAR_NOW, ...seam }, // jitter = 150 ms
+    )
+    return slept
+  }
+
+  const JITTER = 150
+
+  it('L-1: impossible calendar days are rejected in IMF-fixdate form', async () => {
+    for (const header of [
+      'Sun, 31 Feb 2026 10:00:00 GMT',
+      'Sun, 30 Feb 2026 10:00:00 GMT',
+      'Sun, 31 Apr 2026 10:00:00 GMT',
+      'Sun, 31 Jun 2026 10:00:00 GMT',
+      'Sun, 31 Sep 2026 10:00:00 GMT',
+      'Sun, 31 Nov 2026 10:00:00 GMT',
+    ]) {
+      const slept = await backoffFor(header)
+      assert.deepEqual(slept, [JITTER], `${header} must fall back to jitter`)
+      assert.notEqual(slept[0], 0, 'an impossible date must never yield a zero-delay retry')
+    }
+  })
+
+  it('L-1: impossible calendar days are rejected in RFC 850 and asctime forms too', async () => {
+    for (const header of [
+      'Sunday, 31-Feb-26 08:49:37 GMT',
+      'Sunday, 31-Apr-26 08:49:37 GMT',
+      'Sunday, 29-Feb-25 08:49:37 GMT',
+      'Sun Feb 31 08:49:37 2026',
+      'Sun Apr 31 08:49:37 2026',
+      'Sun Feb 29 08:49:37 2025',
+    ]) {
+      const slept = await backoffFor(header)
+      assert.deepEqual(slept, [JITTER], `${header} must fall back to jitter`)
+    }
+  })
+
+  it('L-1: leap years are decided by the real calendar, in every format', async () => {
+    // 2024 and 2000 are leap years; 2025 is not, and nor is 1900 (century
+    // rule). All four dates are in the past, so an ACCEPTED one produces a
+    // zero delay and a REJECTED one produces jitter - the two are therefore
+    // trivially distinguishable.
+    const accepted = [
+      'Thu, 29 Feb 2024 10:00:00 GMT',
+      'Tue, 29 Feb 2000 10:00:00 GMT',
+      'Thursday, 29-Feb-24 08:49:37 GMT',
+      'Thu Feb 29 08:49:37 2024',
+    ]
+    for (const header of accepted) {
+      const slept = await backoffFor(header)
+      assert.deepEqual(slept, [0], `${header} is a real date and must be honoured`)
+    }
+
+    const rejected = [
+      'Sun, 29 Feb 2025 10:00:00 GMT',
+      'Thu, 29 Feb 1900 10:00:00 GMT',
+      'Sun, 29 Feb 2023 10:00:00 GMT',
+    ]
+    for (const header of rejected) {
+      const slept = await backoffFor(header)
+      assert.deepEqual(slept, [JITTER], `${header} is not a real date and must use jitter`)
+    }
+  })
+
+  // -------------------------------------------------------------------------
+  // M-1: all three formats must denote the SAME UTC instant.
+  //
+  // RFC 9110 requires an HTTP-date to represent UTC. asctime carries no zone
+  // token and Date.parse read it as LOCAL time, so the identical header
+  // resolved to 08:49:37Z under TZ=UTC, 03:19:37Z under Asia/Kolkata and
+  // 16:49:37Z under America/Los_Angeles - a retry delay that depended on where
+  // the server happened to be running.
+  //
+  // The instant is asserted rather than merely "a delay": the clock is pinned
+  // a known 5 s before the instant the three headers denote, so the observed
+  // backoff IS the instant, and any timezone drift changes it.
+  // -------------------------------------------------------------------------
+  it('M-1: IMF-fixdate, RFC 850 and asctime denote one identical UTC instant', async () => {
+    const INSTANT = Date.parse('1994-11-06T08:49:37.000Z')
+    const FIVE_SECONDS_EARLIER = INSTANT - 5000
+
+    const equivalent = [
+      ['IMF-fixdate', 'Sun, 06 Nov 1994 08:49:37 GMT'],
+      ['RFC 850', 'Sunday, 06-Nov-94 08:49:37 GMT'],
+      ['asctime', 'Sun Nov  6 08:49:37 1994'],
+    ]
+
+    for (const [label, header] of equivalent) {
+      const slept = await backoffFor(header, {
+        start: FIVE_SECONDS_EARLIER,
+        now: () => FIVE_SECONDS_EARLIER,
+      })
+      assert.equal(slept.length, 1, `${label} must have been honoured`)
+      assert.equal(slept[0], 5000, `${label} resolved to the wrong instant`)
+
+      // Restated as the instant itself, which is the property under test.
+      assert.equal(
+        FIVE_SECONDS_EARLIER + slept[0],
+        INSTANT,
+        `${label} must denote 1994-11-06T08:49:37.000Z regardless of the host timezone`,
+      )
+    }
+  })
+
+  it('M-1: a near-midnight asctime date is validated in UTC, not local time', async () => {
+    // The instant is built with Date.UTC, so the calendar round-trip must read
+    // it back with the UTC getters. A fixture at 00:30 UTC is the one that
+    // proves it: in a negative-offset zone the LOCAL day is the PREVIOUS one,
+    // so a local read would see day 5 against a source day of 6 and wrongly
+    // reject a perfectly valid date. Every other fixture in this file sits far
+    // enough from midnight that local and UTC agree, which is exactly why this
+    // case is needed.
+    const INSTANT = Date.parse('1994-11-06T00:30:00.000Z')
+    const slept = await backoffFor('Sun Nov  6 00:30:00 1994', {
+      start: INSTANT - 4000,
+      now: () => INSTANT - 4000,
+    })
+    assert.deepEqual(slept, [4000], 'a valid near-midnight asctime date must be honoured')
+    assert.equal(INSTANT - 4000 + slept[0], INSTANT, 'and must denote the UTC instant exactly')
+  })
+
+  it('M-1: an impossible asctime TIME is still rejected after the Date.UTC switch', async () => {
+    // Date.parse rejected '25:99:99' outright; Date.UTC rolls it forward
+    // instead, so the range checks must do that work now.
+    for (const header of [
+      'Sun Nov  6 25:99:99 1994',
+      'Sun Nov  6 24:00:00 1994',
+      'Sun Nov  6 08:60:00 1994',
+      'Sun Nov  6 08:49:61 1994',
+    ]) {
+      assert.deepEqual(await backoffFor(header), [JITTER], `${header} must fall back to jitter`)
+    }
+  })
+
+  it('L-1: a genuinely valid past date still produces zero delay', async () => {
+    // The behaviour the calendar check must NOT break: a real date that has
+    // already passed means "you may retry now".
+    for (const header of [
+      'Sun, 06 Nov 1994 08:49:37 GMT',
+      'Sunday, 06-Nov-94 08:49:37 GMT',
+      'Sun Nov  6 08:49:37 1994',
+    ]) {
+      assert.deepEqual(await backoffFor(header), [0], `${header} is valid and past`)
+    }
+  })
+
+  it('L-1: a wrong weekday token alone does not invalidate a real date', async () => {
+    // RFC 9110 directs recipients to ignore the weekday. 6 November 1994 was a
+    // Sunday; every one of these still names a real calendar date.
+    for (const header of [
+      'Mon, 06 Nov 1994 08:49:37 GMT',
+      'Fri, 06 Nov 1994 08:49:37 GMT',
+      'Monday, 06-Nov-94 08:49:37 GMT',
+      'Mon Nov  6 08:49:37 1994',
+    ]) {
+      assert.deepEqual(
+        await backoffFor(header),
+        [0],
+        `${header}: the weekday must be ignored, not used to reject the date`,
+      )
+    }
+  })
+
+  it('L-1: valid future dates are still honoured exactly', async () => {
+    // Proves the calendar gate does not reject ordinary valid dates.
+    const base = Date.parse('2026-12-15T12:00:00.000Z')
+    const header = new Date(base + 6000).toUTCString()
+    const slept = await backoffFor(header, { start: base, now: () => base })
+    assert.deepEqual(slept, [6000], `${header} must be honoured to the millisecond`)
+  })
+
+  it('F-1: a date-shaped string with impossible values is still rejected', async () => {
+    // Shape is checked here, values are left to Date.parse. This proves the
+    // second gate is real and the regex is not the only thing standing up.
+    for (const header of ['Xyz, 99 Qrs 2026 25:99:99 GMT', 'Abc, 32 Zzz 2026 10:00:00 GMT']) {
+      let n = 0
+      const { slept } = await callWithSeam(
+        () => {
+          n += 1
+          return n === 1 ? status(429, { 'retry-after': header }) : ok()
+        },
+        { random: () => 0.6 },
+      )
+      assert.equal(slept[0], 150, `${header} must fall through to jitter`)
+    }
+  })
+
+  it('falls back to jitter when the header is absent or unusable', async () => {
+    for (const header of [undefined, '', '   ', 'soon', '-5', '1.5', 'NaN']) {
+      let n = 0
+      const headers = header === undefined ? {} : { 'retry-after': header }
+      const { slept } = await callWithSeam(
+        () => {
+          n += 1
+          return n === 1 ? status(429, headers) : ok()
+        },
+        { random: () => 0.4 },
+      )
+      assert.equal(slept.length, 1, `header ${JSON.stringify(header)}`)
+      assert.equal(slept[0], 100, 'the normal jittered backoff is used instead')
+    }
+  })
+
+  it('does not retry, and does not sleep, when Retry-After exceeds the budget', async () => {
+    const mark = requests.length
+    const slept = []
+    let threw = false
+    let error = null
+    config.llm.apiKey = SYNTHETIC_KEY
+    responder = () => status(429, { 'retry-after': '60' })
+    const clock = { t: 1_000_000 }
+    try {
+      await triageWithLlm(
+        { title: 't', description: 'd', location: 'l' },
+        {
+          sleep: async (ms) => {
+            slept.push(ms)
+            clock.t += ms
+          },
+          random: () => 0.5,
+          now: () => clock.t,
+        },
+      )
+    } catch (e) {
+      threw = true
+      error = e
+    } finally {
+      config.llm.apiKey = ''
+      responder = null
+    }
+
+    assert.ok(threw)
+    assert.equal(error.status, 429)
+    assert.equal(since(mark).length, 1, '60 s does not fit in a 20 s budget, so no retry')
+    // The decisive part: the budget must be checked BEFORE sleeping. Waiting
+    // 60 s inside a citizen's HTTP request and only then abandoning the retry
+    // would be far worse than not retrying at all.
+    assert.deepEqual(slept, [], 'it must not sleep for a delay it cannot afford')
+  })
+
+  it('F-2: each attempt is given min(configured timeout, remaining budget)', async () => {
+    // AbortSignal does not expose the deadline it was constructed with, so the
+    // computed value is observed through a test-only seam. Without this, the
+    // Math.min clamp could be deleted and every test would still pass.
+    const seen = []
+    config.llm.apiKey = SYNTHETIC_KEY
+    let n = 0
+    responder = () => {
+      n += 1
+      // 19 s is affordable inside the 20 s budget, so the retry proceeds with
+      // only ~1 s of budget left - far less than the 15 s configured timeout.
+      return n === 1 ? status(429, { 'retry-after': '19' }) : ok()
+    }
+    const clock = { t: 4_000_000 }
+    try {
+      await triageWithLlm(
+        { title: 't', description: 'd', location: 'l' },
+        {
+          sleep: async (ms) => {
+            clock.t += ms
+          },
+          random: () => 0.5,
+          now: () => clock.t,
+          onAttempt: (info) => seen.push(info),
+        },
+      )
+    } finally {
+      config.llm.apiKey = ''
+      responder = null
+    }
+
+    assert.equal(seen.length, 2, 'both attempts must have been observed')
+
+    // Attempt 1: the full budget is available, so the configured timeout wins.
+    assert.equal(seen[0].remainingMs, 20_000)
+    assert.equal(seen[0].timeoutMs, config.llm.timeoutMs, 'attempt 1 uses the configured timeout')
+
+    // Attempt 2: only ~1 s of budget remains, so the budget wins.
+    assert.equal(seen[1].remainingMs, 1_000, '19 s of the 20 s budget was spent sleeping')
+    assert.equal(seen[1].timeoutMs, 1_000, 'attempt 2 must be clamped to the remaining budget')
+    assert.ok(
+      seen[1].timeoutMs < config.llm.timeoutMs,
+      'the clamp must bind - otherwise this test proves nothing',
+    )
+
+    for (const info of seen) {
+      assert.ok(
+        info.timeoutMs <= info.remainingMs,
+        `attempt ${info.attempt} was given ${info.timeoutMs} ms of a ${info.remainingMs} ms budget`,
+      )
+      assert.ok(info.timeoutMs > 0, 'an attempt must never be given a non-positive timeout')
+    }
+  })
+
+  it('F-2: the seam is observation only and absent in production use', async () => {
+    // The production call site is `triageWithLlm(input)` with no second
+    // argument; the result must be identical whether or not a seam is passed.
+    const plain = await call({}, ok)
+    const seamed = await callWithSeam(ok)
+    assert.deepEqual({ ...plain, telemetry: null }, { ...seamed.result, telemetry: null })
+  })
+
+  it('never sleeps longer than the budget remaining', async () => {
+    // Every affordable Retry-After must still leave the deadline intact.
+    for (const seconds of ['1', '5', '19']) {
+      let n = 0
+      const { slept } = await callWithSeam(() => {
+        n += 1
+        return n === 1 ? status(429, { 'retry-after': seconds }) : ok()
+      })
+      const total = slept.reduce((sum, ms) => sum + ms, 0)
+      assert.ok(total < 20_000, `${seconds}s backoff must stay inside the 20 s budget`)
+    }
+  })
+
+  it('a Retry-After the budget can afford is honoured', async () => {
+    const mark = requests.length
+    let n = 0
+    const { slept } = await callWithSeam(() => {
+      n += 1
+      return n === 1 ? status(429, { 'retry-after': '5' }) : ok()
+    })
+    assert.deepEqual(slept, [5000])
+    assert.equal(since(mark).length, 2)
+  })
+
+  it('reads the header from a real Headers object too', async () => {
+    const mark = requests.length
+    let n = 0
+    const { slept } = await callWithSeam(() => {
+      n += 1
+      return n === 1 ? { ok: false, status: 429, headers: new Headers({ 'retry-after': '3' }) } : ok()
+    })
+    assert.deepEqual(slept, [3000])
+    assert.equal(since(mark).length, 2)
+  })
+})
+
+describe('llm retry: the error that finally escapes', () => {
+  it('is the original object, with name, message and status intact', async () => {
+    const { threw, error } = await failingCall(() => status(503))
+    assert.ok(threw)
+    assert.equal(error.name, 'Error')
+    assert.match(error.message, /status 503/)
+    assert.equal(error.status, 503)
+    assert.ok(!(error instanceof RangeError), 'never re-wrapped in a new class')
+  })
+
+  it('stays classifiable by classifyError, and carries total latency', async () => {
+    const { classifyError } = await import('../src/observability/redact.js')
+
+    const http = await failingCall(() => status(503))
+    assert.equal(classifyError(http.error), 'HTTP_ERROR')
+    assert.equal(typeof http.error.latencyMs, 'number')
+
+    const auth = await failingCall(() => status(401))
+    assert.equal(classifyError(auth.error), 'AUTH', 'an auth failure must still read as AUTH')
+
+    const net = await failingCall(networkError)
+    assert.equal(classifyError(net.error), 'NETWORK')
+    assert.ok(net.error instanceof TypeError, 'the transport error object is preserved')
+  })
+
+  it('records the attempt count without changing the error’s visible shape', async () => {
+    const { error } = await failingCall(() => status(503))
+    assert.equal(error.attempts, 2, 'two attempts were made')
+    assert.ok(
+      !Object.keys(error).includes('attempts'),
+      'attempts must be non-enumerable so it cannot leak into a log or a trace',
+    )
+    assert.ok(!JSON.stringify(error).includes('attempts'))
+  })
+
+  it('LLM_TIMEOUT_MS: default, valid and unusable values', () => {
+    // config.js is read once per process, so each value is checked in its own
+    // child process - the pattern already used by langfuseTimeoutConfig and
+    // sweepSchedulerSafety. No value is ever printed.
+    const read = (value) => {
+      const env = { ...process.env, DATASET_AUTOLOAD: 'false' }
+      delete env.LLM_TIMEOUT_MS
+      if (value !== undefined) env.LLM_TIMEOUT_MS = value
+      const result = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '--eval',
+          "const { config } = await import('./src/config.js');" +
+            'process.stdout.write(String(config.llm.timeoutMs))',
+        ],
+        { cwd: SERVER_ROOT, env, encoding: 'utf8' },
+      )
+      assert.equal(result.status, 0, `config.js exited ${result.status}: ${result.stderr}`)
+      return { ms: Number(result.stdout), stderr: String(result.stderr ?? '') }
+    }
+
+    assert.equal(read(undefined).ms, 15_000, 'the documented default')
+    assert.ok(!read(undefined).stderr.includes('LLM_TIMEOUT_MS'), 'absent is normal, not a fault')
+
+    for (const good of ['1000', '15000', '30000']) {
+      const { ms, stderr } = read(good)
+      assert.equal(ms, Number(good), good)
+      assert.ok(!stderr.includes('LLM_TIMEOUT_MS'), 'a valid value must not warn')
+    }
+
+    for (const bad of ['banana', '0', '-1', 'Infinity', '']) {
+      const { ms, stderr } = read(bad)
+      assert.equal(ms, 15_000, `${bad} must fall back`)
+      if (bad !== '') {
+        assert.ok(stderr.includes('LLM_TIMEOUT_MS'), `${bad} must warn by name`)
+        assert.ok(!stderr.includes(bad) || bad.length < 3, 'the value itself must not be echoed')
+      }
+    }
+
+    const secretish = read('super-secret-looking-value')
+    assert.equal(secretish.ms, 15_000)
+    assert.ok(!secretish.stderr.includes('super-secret-looking-value'), 'never echo the value')
+  })
+
+  it('leaks no provider body, header or credential', async () => {
+    const { error } = await failingCall(() => ({
+      ok: false,
+      status: 500,
+      headers: { 'x-trace': 'provider-internal' },
+      json: async () => ({ secret: 'provider-internal-detail' }),
+    }))
+    const serialised = `${error.message} ${JSON.stringify(Object.getOwnPropertyNames(error))}`
+    assert.ok(!serialised.includes('provider-internal'))
+    assert.ok(!serialised.includes(SYNTHETIC_KEY), 'the key must never reach an error')
   })
 })
