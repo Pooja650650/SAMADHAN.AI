@@ -148,6 +148,29 @@ function readSweepIntervalMs(name, raw, fallback) {
   return value
 }
 
+/**
+ * Read a strict positive integer, falling back when it is unusable.
+ *
+ * WHY NOT readPositiveMs. That helper accepts any positive finite number,
+ * which is right for a duration but wrong for a count of slots: 2.5 parallel
+ * requests is not a thing, and silently flooring it would honour a value the
+ * operator did not write. A count must be a whole number or be rejected.
+ *
+ * Only the NAME of the variable is printed, never its value.
+ */
+function readPositiveInt(name, raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
+
+  const value = Number(raw)
+  if (Number.isInteger(value) && value > 0) return value
+
+  console.warn(
+    `[config] ${name} must be a positive whole number. ` +
+      `The configured value was rejected; using the default of ${fallback}.`,
+  )
+  return fallback
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 4000),
   dbPath: path.isAbsolute(rawDatabasePath)
@@ -169,6 +192,16 @@ export const config = {
     // wait indefinitely. The ceiling and the budget are intentionally not
     // configurable; only this is.
     timeoutMs: readPositiveMs('LLM_TIMEOUT_MS', process.env.LLM_TIMEOUT_MS, 15_000),
+    // How many model classifications may be in flight at once, PER NODE
+    // PROCESS. Express serves requests concurrently, so without a ceiling a
+    // burst of intakes opens one outbound connection per citizen - and since
+    // a single call may now make two attempts across a 20-second budget, each
+    // of those slots is held far longer than it used to be.
+    //
+    // Reaching the limit is never an error for the citizen: the request falls
+    // straight through to the rule engine, which is the same path any model
+    // failure already takes. Nothing is queued, so nobody waits longer.
+    maxConcurrent: readPositiveInt('LLM_MAX_CONCURRENT', process.env.LLM_MAX_CONCURRENT, 4),
   },
   // Authentication. A demo admin is created on first boot when no admin exists.
   sessionTtlMs: Number(process.env.SESSION_TTL_MS ?? 7 * 24 * 60 * 60 * 1000),

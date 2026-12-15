@@ -366,6 +366,21 @@ function extractJson(content) {
 }
 
 /**
+ * Model classifications currently in flight.
+ *
+ * PER NODE PROCESS, and deliberately nothing more. This is a counter in one
+ * module, so it says nothing about a second application instance sharing the
+ * same database and the same provider account - exactly like the escalation
+ * sweep's re-entrancy guard. Single-instance remains the supported
+ * configuration; a cross-instance ceiling would need coordination this
+ * project has no need for and no dependency to provide.
+ */
+let inFlight = 0
+
+/** True while at capacity, so saturation is reported on transition, not per request. */
+let saturated = false
+
+/**
  * Call the model and report what happened, for observability.
  *
  * Returns the triage result plus a `telemetry` object describing the call:
@@ -385,15 +400,69 @@ function extractJson(content) {
  * production - pipeline.js calls `triageWithLlm(input)`. It exists so retry
  * timing can be verified without any test waiting on a real clock.
  *
+ * ---------------------------------------------------------------------------
+ * BOUNDING: how many of these may run at once, and what happens at the limit.
+ *
+ * WHY A CEILING AT ALL. Express serves requests concurrently and runIntake is
+ * awaited inside the handler, so N simultaneous citizens previously meant N
+ * simultaneous outbound calls with no limit. The retry added in Step 2D made
+ * that worse in two ways: a call may now make two attempts, and it may hold
+ * its place for the whole 20-second budget rather than a single timeout.
+ *
+ * WHY FALL BACK INSTEAD OF QUEUEING. A queue would make a citizen wait for
+ * someone else's model call to finish, inside their own request, to get a
+ * result the rule engine could already have produced. Declining the slot
+ * costs that citizen nothing: classify() treats a null exactly as it treats
+ * any model failure and classifies with rules, which is the documented and
+ * always-available path. No queue, no worker, no timer, no dependency.
+ *
+ * The slot is taken BEFORE the retry loop and released in a finally, so one
+ * call holds one slot across both attempts and the backoff between them, and
+ * releases it on success, on failure, on timeout, on a parse error and on any
+ * other throw.
+ *
  * @returns {Promise<object|null>} triage result with a non-enumerated
- *          `telemetry` property, or null when no model is configured
+ *          `telemetry` property, or null in EITHER of two cases, which the
+ *          caller handles identically by classifying with the rule engine:
+ *            1. no model is configured (isLlmEnabled() is false); or
+ *            2. the concurrency ceiling is saturated, so this call declined
+ *               its slot rather than queue behind someone else's request.
+ *          A null therefore never means the model was asked and failed - a
+ *          failure throws, carrying its original error.
  */
-export async function triageWithLlm(
+export async function triageWithLlm(input, options = {}) {
+  if (!isLlmEnabled()) return null
+
+  if (inFlight >= config.llm.maxConcurrent) {
+    if (!saturated) {
+      saturated = true
+      // A count and a limit only: no prompt, no complaint text, no citizen,
+      // no credential. Logged on the transition into saturation rather than
+      // for every declined request, so a burst cannot flood the log.
+      console.warn(
+        `[llm] ${inFlight} classifications in flight reached the limit of ` +
+          `${config.llm.maxConcurrent}; further requests use the rule engine until a slot frees`,
+      )
+    }
+    return null
+  }
+
+  inFlight += 1
+  try {
+    // `return await`, not `return`: the finally must run when the work has
+    // actually settled, not when the promise is handed back.
+    return await triageWithLlmInner(input, options)
+  } finally {
+    inFlight -= 1
+    if (inFlight < config.llm.maxConcurrent) saturated = false
+  }
+}
+
+/** The call itself. Unchanged behaviour; one slot is already held. */
+async function triageWithLlmInner(
   input,
   { sleep = realSleep, random = Math.random, now = Date.now, onAttempt = null } = {},
 ) {
-  if (!isLlmEnabled()) return null
-
   const systemPrompt =
     'You triage municipal civic grievances. Reply with a single JSON object and no prose. ' +
     'Keys: category (Infrastructure, Water Supply, Sanitation, Electricity, Public Safety), ' +

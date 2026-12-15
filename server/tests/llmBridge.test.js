@@ -1200,6 +1200,328 @@ describe('llm retry: HTTP 429 and Retry-After', () => {
   })
 })
 
+// ===========================================================================
+// Phase 3F Step 2E — bounded concurrency.
+//
+// DETERMINISTIC, NOT TIMED. The responder hands back a promise this file
+// resolves by hand, so a call can be parked in flight for as long as a test
+// needs without any waiting. Concurrency is therefore exercised exactly, and
+// nothing here depends on how fast the machine is.
+//
+// The limiter counts slots in module state, so every test releases what it
+// parks - a leaked slot would shrink capacity for later tests in this file.
+// ===========================================================================
+
+/** A promise plus the handles to settle it later. */
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+/** Start a call without awaiting it, so it can be parked mid-flight. */
+function startCall(responderFn) {
+  config.llm.apiKey = SYNTHETIC_KEY
+  responder = responderFn
+  return triageWithLlm({ title: 't', description: 'd', location: 'l' })
+}
+
+/**
+ * A call that is expected to be DECLINED by the limiter.
+ *
+ * The responder throws, so the test fails fast and loudly if the call ever
+ * reaches the provider. An earlier version parked such a call on the same
+ * gate as the in-flight ones, which deadlocked the whole file when the
+ * limiter was removed - a broken limiter should fail a test, not hang CI.
+ */
+function callExpectingNoFetch() {
+  config.llm.apiKey = SYNTHETIC_KEY
+  responder = () => {
+    throw new Error('a declined call must never reach the provider')
+  }
+  return triageWithLlm({ title: 't', description: 'd', location: 'l' })
+}
+
+describe('llm concurrency: the ceiling', () => {
+  it('runs up to the configured limit concurrently', async () => {
+    const limit = config.llm.maxConcurrent
+    assert.equal(limit, 4, 'the default ceiling is 4')
+
+    const mark = requests.length
+    const gate = deferred()
+    const inFlight = []
+    try {
+      for (let i = 0; i < limit; i += 1) {
+        inFlight.push(startCall(async () => gate.promise))
+      }
+      // Let each call reach its fetch.
+      await Promise.resolve()
+      await Promise.resolve()
+      assert.equal(since(mark).length, limit, 'every slot up to the limit issued a request')
+
+      gate.resolve(ok())
+      await Promise.all(inFlight)
+    } finally {
+      gate.resolve(ok())
+      await Promise.allSettled(inFlight)
+      config.llm.apiKey = ''
+      responder = null
+    }
+  })
+
+  it('at capacity the next call makes NO request and falls back to rules', async () => {
+    const limit = config.llm.maxConcurrent
+    const gate = deferred()
+    const parked = []
+    try {
+      for (let i = 0; i < limit; i += 1) parked.push(startCall(async () => gate.promise))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      const mark = requests.length
+      const overflow = await callExpectingNoFetch()
+
+      assert.equal(overflow, null, 'the caller is told to use the rule engine')
+      assert.equal(since(mark).length, 0, 'a declined call must not reach the provider at all')
+    } finally {
+      gate.resolve(ok())
+      await Promise.allSettled(parked)
+      config.llm.apiKey = ''
+      responder = null
+    }
+  })
+
+  it('never exceeds the limit however many callers arrive at once', async () => {
+    const limit = config.llm.maxConcurrent
+    const mark = requests.length
+    const gate = deferred()
+    const callers = []
+    try {
+      // Three times the ceiling, all started before any of them can finish.
+      for (let i = 0; i < limit * 3; i += 1) callers.push(startCall(async () => gate.promise))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      assert.equal(
+        since(mark).length,
+        limit,
+        `expected at most ${limit} concurrent requests, saw ${since(mark).length}`,
+      )
+
+      gate.resolve(ok())
+      const results = await Promise.all(callers)
+      const served = results.filter((r) => r !== null).length
+      assert.equal(served, limit, 'exactly the ceiling was served by the model')
+      assert.equal(results.length - served, limit * 2, 'the rest fell back to rules')
+    } finally {
+      gate.resolve(ok())
+      await Promise.allSettled(callers)
+      config.llm.apiKey = ''
+      responder = null
+    }
+  })
+
+  it('capacity is available again once a call completes', async () => {
+    const limit = config.llm.maxConcurrent
+    const gate = deferred()
+    const parked = []
+    try {
+      for (let i = 0; i < limit; i += 1) parked.push(startCall(async () => gate.promise))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // Full: declined.
+      assert.equal(await callExpectingNoFetch(), null)
+
+      // Drain, then the very next caller is served again.
+      gate.resolve(ok())
+      await Promise.all(parked)
+
+      const mark = requests.length
+      const after = await startCall(ok)
+      assert.ok(after, 'a slot freed, so the model is used again')
+      assert.equal(after.source, 'llm')
+      assert.equal(since(mark).length, 1)
+    } finally {
+      gate.resolve(ok())
+      await Promise.allSettled(parked)
+      config.llm.apiKey = ''
+      responder = null
+    }
+  })
+})
+
+describe('llm concurrency: the slot is always released', () => {
+  /** Fill, drain, and prove the ceiling is intact afterwards. */
+  async function assertCapacityIntact(label) {
+    const limit = config.llm.maxConcurrent
+    const mark = requests.length
+    const gate = deferred()
+    const parked = []
+    try {
+      for (let i = 0; i < limit; i += 1) parked.push(startCall(async () => gate.promise))
+      await Promise.resolve()
+      await Promise.resolve()
+      assert.equal(since(mark).length, limit, `${label}: a slot leaked - capacity has shrunk`)
+    } finally {
+      gate.resolve(ok())
+      await Promise.allSettled(parked)
+      config.llm.apiKey = ''
+      responder = null
+    }
+  }
+
+  it('after a successful call', async () => {
+    await callWithSeam(ok)
+    await assertCapacityIntact('success')
+  })
+
+  it('after an exhausted retry', async () => {
+    await failingCall(() => status(503))
+    await assertCapacityIntact('retry exhaustion')
+  })
+
+  it('after a non-retryable status', async () => {
+    await failingCall(() => status(401))
+    await assertCapacityIntact('auth failure')
+  })
+
+  it('after a transport failure and after a timeout', async () => {
+    await failingCall(networkError)
+    await assertCapacityIntact('transport failure')
+    await failingCall(timeoutError)
+    await assertCapacityIntact('timeout')
+  })
+
+  it('after a malformed body and an unusable response', async () => {
+    await failingCall(() => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('bad json')
+      },
+    }))
+    await assertCapacityIntact('parse failure')
+
+    await failingCall(() => ({ ok: true, status: 200, json: async () => ({ choices: [] }) }))
+    await assertCapacityIntact('unusable response')
+  })
+
+  it('after a throw from inside the seam, mid-flight', async () => {
+    // The seam runs inside the try that holds the slot, so this is the
+    // nastiest exit available from outside the module.
+    config.llm.apiKey = SYNTHETIC_KEY
+    responder = ok
+    try {
+      await triageWithLlm(
+        { title: 't', description: 'd', location: 'l' },
+        {
+          onAttempt: () => {
+            throw new Error('seam exploded mid-flight')
+          },
+        },
+      )
+    } catch {
+      // expected
+    } finally {
+      config.llm.apiKey = ''
+      responder = null
+    }
+    await assertCapacityIntact('seam throw')
+  })
+
+  it('a declined call does not consume a slot', async () => {
+    const limit = config.llm.maxConcurrent
+    const gate = deferred()
+    const parked = []
+    try {
+      for (let i = 0; i < limit; i += 1) parked.push(startCall(async () => gate.promise))
+      await Promise.resolve()
+      await Promise.resolve()
+      // Ten refusals must not take, or leak, anything.
+      for (let i = 0; i < 10; i += 1) {
+        assert.equal(await callExpectingNoFetch(), null)
+      }
+    } finally {
+      gate.resolve(ok())
+      await Promise.allSettled(parked)
+      config.llm.apiKey = ''
+      responder = null
+    }
+    await assertCapacityIntact('after refusals')
+  })
+})
+
+describe('llm concurrency: the slot spans the whole retry lifecycle', () => {
+  it('one slot covers both attempts and the backoff between them', async () => {
+    const limit = config.llm.maxConcurrent
+    const mark = requests.length
+
+    // ONE responder for the whole test. An earlier version gave each caller
+    // its own, but `responder` is a single shared slot in this file, so the
+    // parallel callers overwrote the retrying call's stub and its second
+    // attempt was served by the wrong one.
+    const gate = deferred()
+    const released = deferred()
+    let served = 0
+    config.llm.apiKey = SYNTHETIC_KEY
+    responder = () => {
+      served += 1
+      // Only the very first request fails, which is the retrying call's first
+      // attempt; everything after it parks on the gate.
+      return served === 1 ? status(503) : gate.promise
+    }
+
+    const retrying = triageWithLlm(
+      { title: 't', description: 'd', location: 'l' },
+      {
+        // The backoff parks here until the test releases it, so the retry is
+        // demonstrably still in flight while the assertions below run.
+        sleep: async () => released.promise,
+        random: () => 0.5,
+      },
+    )
+
+    const others = []
+    try {
+      await Promise.resolve()
+      await Promise.resolve()
+      assert.equal(served, 1, 'the first attempt happened and the backoff is in progress')
+
+      // While that call sits in its backoff it still holds its slot, so only
+      // `limit - 1` further callers can be served.
+      for (let i = 0; i < limit; i += 1) {
+        others.push(triageWithLlm({ title: 't', description: 'd', location: 'l' }))
+      }
+      await Promise.resolve()
+      await Promise.resolve()
+
+      const concurrent = since(mark).length - 1 // minus the retrying call's first attempt
+      assert.equal(
+        concurrent,
+        limit - 1,
+        'the retrying call holds its slot across the sleep, so one fewer caller is served',
+      )
+    } finally {
+      released.resolve()
+      gate.resolve(ok())
+      await Promise.allSettled([retrying, ...others])
+      config.llm.apiKey = ''
+      responder = null
+    }
+
+    assert.equal(
+      since(mark).length,
+      limit + 1,
+      'the parked call went on to make its second attempt after the backoff',
+    )
+  })
+})
+
 describe('llm retry: the error that finally escapes', () => {
   it('is the original object, with name, message and status intact', async () => {
     const { threw, error } = await failingCall(() => status(503))
@@ -1277,6 +1599,48 @@ describe('llm retry: the error that finally escapes', () => {
 
     const secretish = read('super-secret-looking-value')
     assert.equal(secretish.ms, 15_000)
+    assert.ok(!secretish.stderr.includes('super-secret-looking-value'), 'never echo the value')
+  })
+
+  it('LLM_MAX_CONCURRENT: default, valid and unusable values', () => {
+    const read = (value) => {
+      const env = { ...process.env, DATASET_AUTOLOAD: 'false' }
+      delete env.LLM_MAX_CONCURRENT
+      if (value !== undefined) env.LLM_MAX_CONCURRENT = value
+      const result = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '--eval',
+          "const { config } = await import('./src/config.js');" +
+            'process.stdout.write(String(config.llm.maxConcurrent))',
+        ],
+        { cwd: SERVER_ROOT, env, encoding: 'utf8' },
+      )
+      assert.equal(result.status, 0, `config.js exited ${result.status}: ${result.stderr}`)
+      return { value: Number(result.stdout), stderr: String(result.stderr ?? '') }
+    }
+
+    assert.equal(read(undefined).value, 4, 'the documented default')
+    assert.ok(!read(undefined).stderr.includes('LLM_MAX_CONCURRENT'), 'absent is not a fault')
+
+    for (const good of ['1', '2', '8', '64']) {
+      const { value, stderr } = read(good)
+      assert.equal(value, Number(good), good)
+      assert.ok(!stderr.includes('LLM_MAX_CONCURRENT'), 'a valid value must not warn')
+    }
+
+    // A count must be a WHOLE number: 2.5 slots is not a thing, and flooring
+    // it would honour a value the operator never wrote.
+    for (const bad of ['0', '-1', '2.5', '0.5', 'banana', 'Infinity', 'NaN', '1e3.5']) {
+      const { value, stderr } = read(bad)
+      assert.equal(value, 4, `${bad} must fall back to the default`)
+      assert.ok(stderr.includes('LLM_MAX_CONCURRENT'), `${bad} must warn by name`)
+      assert.ok(stderr.includes('positive whole number'), bad)
+    }
+
+    const secretish = read('super-secret-looking-value')
+    assert.equal(secretish.value, 4)
     assert.ok(!secretish.stderr.includes('super-secret-looking-value'), 'never echo the value')
   })
 
