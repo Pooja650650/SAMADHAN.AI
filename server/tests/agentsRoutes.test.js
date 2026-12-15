@@ -37,6 +37,7 @@ const { createGrievance, recordAgentRun } = await import('../src/repository.js')
 const { AGENT_NAMES } = await import('../src/constants.js')
 const { getLookups } = await import('../src/data/lookupStore.js')
 const { HttpError } = await import('../src/errors.js')
+const { AGENT_REGISTRY } = await import('../src/agents/registry.js')
 
 const openServers = new Set()
 
@@ -187,19 +188,102 @@ describe('agents routes: authorization', () => {
 // ===========================================================================
 
 describe('agents routes: roster', () => {
-  it('lists every declared agent with its real run count', async () => {
+  it('lists every registry agent with compatible fields and real run counts', async () => {
     await withServer(async (base) => {
       const body = await (await request(base, '/api/agents', { token: admin.token })).json()
-      assert.deepEqual(body.data.map((a) => a.id).sort(), Object.keys(AGENT_NAMES).sort())
+
+      // Envelope preserved.
+      assert.deepEqual(Object.keys(body).sort(), ['data', 'llmEnabled', 'recentRuns'])
+      assert.ok(Array.isArray(body.data))
+
+      // L-2. The approved roster order, pinned independently of the registry.
+      // The registry-derived check below cannot catch a reorder on its own,
+      // because both sides of that comparison move together.
+      assert.deepEqual(
+        body.data.map((agent) => agent.id),
+        ['triage', 'routing', 'escalation', 'resolution', 'policy-gate', 'insights'],
+        'the roster order is approved, not merely whatever the registry happens to say',
+      )
+
+      assert.deepEqual(
+        body.data.map((a) => a.id),
+        AGENT_REGISTRY.map((a) => a.id),
+        'roster order and membership come from the registry (single source of truth)',
+      )
+
       for (const agent of body.data) {
-        assert.deepEqual(Object.keys(agent).sort(), ['id', 'name', 'runs'])
-        assert.equal(agent.name, AGENT_NAMES[agent.id])
+        // Existing field names preserved (plus descriptive metadata).
+        assert.equal(typeof agent.id, 'string')
+        assert.equal(typeof agent.name, 'string')
         assert.ok(Number.isInteger(agent.runs) && agent.runs >= 0)
+        assert.equal(typeof agent.description, 'string')
+        assert.ok(['executable', 'planned'].includes(agent.status))
+        assert.ok(Array.isArray(agent.triggers))
+        assert.ok(Array.isArray(agent.executionPaths))
+        for (const key of ['id', 'name', 'runs', 'status', 'triggers', 'executionPaths', 'description']) {
+          assert.ok(Object.hasOwn(agent, key), `missing ${key}`)
+        }
       }
+
       const triage = body.data.find((a) => a.id === 'triage')
       assert.equal(triage.runs, 15, 'counts come from agent_runs, not a placeholder')
+      assert.equal(triage.name, AGENT_NAMES.triage)
       const resolution = body.data.find((a) => a.id === 'resolution')
       assert.equal(resolution.runs, 0, 'an agent with no runs reports 0, never undefined')
+    })
+  })
+
+  it('exposes registry metadata accurately without internal implementation details', async () => {
+    await withServer(async (base) => {
+      const body = await (await request(base, '/api/agents', { token: admin.token })).json()
+      const byId = new Map(body.data.map((agent) => [agent.id, agent]))
+
+      // All 6 entries present: 5 executable + planned Insights.
+      assert.equal(body.data.length, AGENT_REGISTRY.length)
+      assert.deepEqual(
+        body.data.map((a) => ({ id: a.id, status: a.status })),
+        AGENT_REGISTRY.map((a) => ({ id: a.id, status: a.status })),
+      )
+
+      // Triage is one logical agent with two execution paths.
+      const triage = byId.get('triage')
+      assert.equal(triage.name, 'Triage Agent')
+      assert.equal(triage.status, 'executable')
+      assert.deepEqual(triage.executionPaths.map((p) => p.id), ['rules', 'llm'])
+      assert.equal(triage.executionPaths.find((p) => p.id === 'rules').default, true)
+      assert.equal(triage.executionPaths.find((p) => p.id === 'llm').externalIo, true)
+
+      // Insights is planned, not executable, and inert.
+      const insights = byId.get('insights')
+      assert.equal(insights.name, 'Insights Agent')
+      assert.equal(insights.status, 'planned')
+      assert.deepEqual(insights.executionPaths, [])
+      assert.deepEqual(insights.triggers, [])
+
+      // Policy Gate and exact names preserved.
+      assert.equal(byId.get('policy-gate').name, 'Policy Gate')
+      assert.equal(byId.get('escalation').name, 'Escalation Agent')
+      assert.equal(byId.get('routing').name, 'Routing Agent')
+      assert.equal(byId.get('resolution').name, 'Resolution Agent')
+
+      // No internal filesystem/implementation details leaked.
+      const forbidden = ['module', 'entryPoint', 'invokedFrom', 'handler', 'code', 'function']
+      for (const agent of body.data) {
+        for (const key of forbidden) {
+          assert.equal(Object.hasOwn(agent, key), false, `agent ${agent.id} must not expose ${key}`)
+        }
+        for (const p of agent.executionPaths) {
+          for (const key of forbidden) {
+            assert.equal(Object.hasOwn(p, key), false, `path ${agent.id}/${p.id} must not expose ${key}`)
+          }
+        }
+      }
+
+      // Runs are still derived per agent name from agent_runs (not hardcoded metadata).
+      for (const agent of body.data) {
+        const registryAgent = AGENT_REGISTRY.find((a) => a.id === agent.id)
+        assert.equal(agent.name, registryAgent.name)
+      }
     })
   })
 
@@ -216,6 +300,244 @@ describe('agents routes: roster', () => {
       const body = await (await request(base, '/api/agents', { token: admin.token })).json()
       const times = body.recentRuns.map((r) => Date.parse(r.createdAt))
       assert.deepEqual(times, [...times].sort((a, b) => b - a))
+    })
+  })
+})
+
+// ===========================================================================
+// GET /api/agents - L-1: API-facing text carries no internal implementation
+// detail, while the registry keeps its maintainer-facing prose untouched.
+// ===========================================================================
+
+// The SHAPES a code reference takes, so a new leak is caught without having to
+// be enumerated first. Deliberately excludes plain snake_case domain nouns
+// such as agent_runs, which name data this endpoint already surfaces.
+const CODE_REFERENCE_SHAPES = [
+  [/\.(?:js|mjs|cjs|jsx|ts|tsx|json|sql|db)\b/, 'a source filename or path'],
+  [/`/, 'a quoted code span'],
+  [/\(\s*\)/, 'a call expression'],
+  [/\b[A-Z][A-Z0-9_]{2,}\.[A-Za-z_$]/, 'a dotted code constant'],
+  [/\b[a-z][a-z0-9]*(?:[A-Z][A-Za-z0-9]*)+\b/, 'a camelCase identifier'],
+]
+
+// The specific references the Step 2C review found, plus their neighbours.
+const KNOWN_INTERNAL_STRINGS = [
+  'src/llm.js',
+  'llm.js',
+  'escalationClock.js',
+  'escalationClock',
+  'repository.js',
+  'src/agents/insights.js',
+  'insights.js',
+  'src/agents/',
+  'src/policy/',
+  'src/routes/',
+  'AGENT_NAMES.escalation',
+  'AGENT_NAMES',
+  'assessGrievance',
+  'isLlmEnabled',
+  'buildEscalationEvent',
+  'triageWithRules',
+  'evaluatePolicy',
+  'draftResolution',
+  'routeGrievance',
+  '`now`',
+]
+
+const WITHHELD_DESCRIPTION = 'Description withheld: it referenced internal implementation details.'
+const WITHHELD_CONDITION = 'Condition withheld: it referenced internal implementation details.'
+
+// Every free-text value the endpoint can emit, each labelled so a failure
+// names the exact field rather than just "somewhere in the response".
+function apiTexts(body) {
+  const out = []
+  for (const agent of body.data) {
+    out.push([`${agent.id}.description`, agent.description])
+    out.push([`${agent.id}.deterministicWhen`, agent.deterministicWhen])
+    agent.triggers.forEach((value, i) => out.push([`${agent.id}.triggers[${i}]`, value]))
+    for (const p of agent.executionPaths) {
+      out.push([`${agent.id}/${p.id}.conditional`, p.conditional])
+      out.push([`${agent.id}/${p.id}.deterministicWhen`, p.deterministicWhen])
+    }
+  }
+  return out.filter(([, value]) => typeof value === 'string')
+}
+
+function everyKey(value, found = new Set()) {
+  if (Array.isArray(value)) {
+    for (const item of value) everyKey(item, found)
+  } else if (value && typeof value === 'object') {
+    for (const [key, child] of Object.entries(value)) {
+      found.add(key)
+      everyKey(child, found)
+    }
+  }
+  return found
+}
+
+describe('agents routes: roster text carries no internal detail (L-1)', () => {
+  it('no API-facing text matches the shape of a code reference', async () => {
+    await withServer(async (base) => {
+      const body = await (await request(base, '/api/agents', { token: admin.token })).json()
+      const texts = apiTexts(body)
+      assert.ok(texts.length >= 10, 'this check is worthless if the roster carries no text')
+
+      for (const [field, value] of texts) {
+        for (const [shape, label] of CODE_REFERENCE_SHAPES) {
+          assert.equal(
+            shape.test(value),
+            false,
+            `${field} exposes ${label}: ${JSON.stringify(value)}`,
+          )
+        }
+      }
+    })
+  })
+
+  it('the exact internal references the review found are absent from the response', async () => {
+    await withServer(async (base) => {
+      const body = await (await request(base, '/api/agents', { token: admin.token })).json()
+      const serialised = JSON.stringify(body)
+      for (const needle of KNOWN_INTERNAL_STRINGS) {
+        assert.equal(serialised.includes(needle), false, `the response still contains ${needle}`)
+      }
+    })
+  })
+
+  it('the registry itself still holds those references: filtering is at the API boundary', () => {
+    // If this ever fails the registry was edited for presentation, which is
+    // exactly what the fix was required NOT to do.
+    const llmPath = AGENT_REGISTRY.find((a) => a.id === 'triage').executionPaths.find(
+      (p) => p.id === 'llm',
+    )
+    assert.ok(llmPath.conditional.includes('src/llm.js'))
+    assert.ok(
+      AGENT_REGISTRY.find((a) => a.id === 'escalation').description.includes(
+        'AGENT_NAMES.escalation',
+      ),
+    )
+    assert.ok(
+      AGENT_REGISTRY.find((a) => a.id === 'insights').description.includes(
+        'src/agents/insights.js',
+      ),
+    )
+    assert.equal(Object.isFrozen(AGENT_REGISTRY), true)
+    assert.ok(AGENT_REGISTRY.every((a) => Object.isFrozen(a)))
+  })
+
+  it('public descriptions survive redaction and stay meaningful', async () => {
+    await withServer(async (base) => {
+      const body = await (await request(base, '/api/agents', { token: admin.token })).json()
+      const byId = new Map(body.data.map((agent) => [agent.id, agent]))
+
+      // Nothing was withheld wholesale: the fallback is the fail-closed path,
+      // not the normal one.
+      for (const [field, value] of apiTexts(body)) {
+        assert.notEqual(value, WITHHELD_DESCRIPTION, `${field} fell back instead of redacting`)
+        assert.notEqual(value, WITHHELD_CONDITION, `${field} fell back instead of redacting`)
+      }
+
+      for (const agent of body.data) {
+        assert.ok(
+          agent.description.length >= 80,
+          `${agent.id} lost its description: ${JSON.stringify(agent.description)}`,
+        )
+      }
+
+      // The public meaning of each description is still there.
+      assert.ok(byId.get('triage').description.includes('category'))
+      assert.ok(byId.get('triage').description.includes('priority'))
+      assert.ok(byId.get('routing').description.includes('officer'))
+      assert.ok(byId.get('escalation').description.includes('timeline event'))
+      assert.ok(byId.get('escalation').description.includes('idempotency'))
+      assert.ok(byId.get('resolution').description.includes('draft'))
+      assert.ok(byId.get('policy-gate').description.includes('human review'))
+      assert.ok(byId.get('policy-gate').description.includes('ALLOW / REVIEW / BLOCK'))
+      assert.ok(byId.get('insights').description.startsWith('PLANNED.'))
+
+      // Text that never referenced code is passed through untouched, so the
+      // redactor cannot be accused of quietly rewriting the roster.
+      for (const id of ['triage', 'routing', 'resolution']) {
+        assert.equal(
+          byId.get(id).description,
+          AGENT_REGISTRY.find((a) => a.id === id).description,
+          `${id} has no code reference and must be forwarded verbatim`,
+        )
+      }
+    })
+  })
+
+  it('determinism and conditional metadata keep their values and their meaning', async () => {
+    await withServer(async (base) => {
+      const body = await (await request(base, '/api/agents', { token: admin.token })).json()
+      const byId = new Map(body.data.map((agent) => [agent.id, agent]))
+
+      for (const entry of AGENT_REGISTRY) {
+        const agent = byId.get(entry.id)
+        assert.equal(agent.status, entry.status, `${entry.id}.status`)
+        assert.equal(agent.mode, entry.mode, `${entry.id}.mode`)
+        assert.equal(agent.externalIo, entry.externalIo, `${entry.id}.externalIo`)
+        assert.equal(agent.deterministic, entry.deterministic, `${entry.id}.deterministic`)
+        // A qualified claim must stay qualified: redaction may change the
+        // wording of the condition, never whether there is one.
+        assert.equal(
+          agent.deterministicWhen === null,
+          entry.deterministicWhen === null,
+          `${entry.id}.deterministicWhen changed from qualified to unqualified or back`,
+        )
+
+        assert.equal(agent.executionPaths.length, entry.executionPaths.length)
+        for (const [i, path] of entry.executionPaths.entries()) {
+          const served = agent.executionPaths[i]
+          assert.equal(served.id, path.id)
+          assert.equal(served.mode, path.mode)
+          assert.equal(served.externalIo, path.externalIo)
+          assert.equal(served.default, path.default)
+          assert.equal(served.deterministic, path.deterministic)
+          assert.equal(served.conditional === null, path.conditional === null)
+          assert.equal(served.deterministicWhen === null, path.deterministicWhen === null)
+        }
+      }
+
+      // The two conditions that carry real meaning still carry it.
+      const escalation = byId.get('escalation')
+      assert.ok(escalation.deterministicWhen.includes('explicitly'))
+      assert.ok(escalation.deterministicWhen.includes('wall clock'))
+      assert.ok(escalation.executionPaths[0].deterministicWhen.includes('wall clock'))
+
+      const llm = byId.get('triage').executionPaths.find((p) => p.id === 'llm')
+      assert.ok(llm.conditional.includes('credentials'))
+      assert.equal(llm.externalIo, true)
+      assert.equal(llm.deterministic, false)
+    })
+  })
+
+  it('no internal structural field appears anywhere in the roster payload', async () => {
+    await withServer(async (base) => {
+      const body = await (await request(base, '/api/agents', { token: admin.token })).json()
+      const keys = everyKey(body.data)
+      for (const forbidden of ['module', 'entryPoint', 'invokedFrom', 'handler', 'code', 'fn']) {
+        assert.equal(keys.has(forbidden), false, `the payload exposes the key ${forbidden}`)
+      }
+      assert.deepEqual(
+        [...keys].sort(),
+        [
+          'conditional',
+          'default',
+          'description',
+          'deterministic',
+          'deterministicWhen',
+          'executionPaths',
+          'externalIo',
+          'id',
+          'mode',
+          'name',
+          'runs',
+          'status',
+          'triggers',
+        ],
+        'the roster key set is an allowlist and must change deliberately',
+      )
     })
   })
 })
