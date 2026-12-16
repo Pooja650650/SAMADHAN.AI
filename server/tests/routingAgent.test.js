@@ -204,3 +204,87 @@ describe('routing: routeGrievance', () => {
     }
   })
 })
+
+// ---------------------------------------------------------------------------
+// L-1 (Phase 3 final audit): the department lookup must be own-property only.
+//
+// A plain OFFICERS_BY_DEPARTMENT[department] read also reaches INHERITED
+// members of Object.prototype. 'constructor' and '__proto__' therefore
+// returned a FUNCTION, which is truthy and has a `length`, so it survived the
+// `!pool || pool.length === 0` guard and then threw
+//   TypeError: pool.reduce is not a function
+// - a 500 where the Duty Officer fallback was intended.
+//
+// The audit confirmed no request can supply a department today: both intake
+// payloads whitelist their fields and no route writes one, so this was a
+// latent defensive gap rather than a live vulnerability. These tests pin the
+// fix so it cannot regress if a department ever does become caller-supplied.
+// ---------------------------------------------------------------------------
+describe('routing: L-1 prototype-chain department keys', () => {
+  const INHERITED = [
+    'constructor',
+    '__proto__',
+    'toString',
+    'valueOf',
+    'hasOwnProperty',
+    'isPrototypeOf',
+    'propertyIsEnumerable',
+    'toLocaleString',
+    '__defineGetter__',
+  ]
+
+  it('chooseOfficer falls back to Duty Officer instead of throwing', () => {
+    for (const department of INHERITED) {
+      // 'constructor' and '__proto__' are the two the audit reproduced as throws.
+      assert.doesNotThrow(() => chooseOfficer(department), `chooseOfficer(${department})`)
+      assert.equal(chooseOfficer(department), 'Duty Officer', department)
+    }
+  })
+
+  it('the same holds with a workload map present', () => {
+    for (const department of INHERITED) {
+      assert.equal(chooseOfficer(department, { 'Ravi Kumar': 1 }), 'Duty Officer', department)
+    }
+  })
+
+  it('routeGrievance survives a prototype-chain department end to end', () => {
+    for (const department of INHERITED) {
+      const routed = routeGrievance({ department })
+      assert.equal(routed.assignedTo, 'Duty Officer', department)
+      assert.equal(routed.assignedAgent, 'Routing Agent')
+      assert.equal(routed.event.actor, 'Routing Agent')
+      assert.equal(typeof routed.event.at, 'string')
+    }
+  })
+
+  it('non-string department values are handled the same way', () => {
+    for (const department of [undefined, null, 0, 1, true, '', '   ']) {
+      assert.doesNotThrow(() => chooseOfficer(department), String(department))
+      assert.equal(chooseOfficer(department), 'Duty Officer', String(department))
+    }
+  })
+
+  it('REGRESSION CONTROL: a real department is completely unaffected', () => {
+    // A guard that was too strict would break ordinary routing, which is a
+    // far worse outcome than the bug it fixes.
+    const departments = Object.keys(OFFICERS_BY_DEPARTMENT)
+    assert.ok(departments.length > 0, 'there must be real departments to check')
+
+    for (const department of departments) {
+      const pool = OFFICERS_BY_DEPARTMENT[department]
+      assert.equal(chooseOfficer(department), pool[0], `${department} with no workload`)
+      assert.ok(pool.includes(chooseOfficer(department, {})), department)
+      // Least-loaded selection still works: with the first officer carrying a
+      // load of 5 and everyone else at zero, the SECOND officer must be
+      // chosen. Asserting only that the result is somewhere in the pool would
+      // also pass if the first officer were returned - which is precisely the
+      // broken behaviour this line exists to detect.
+      assert.equal(chooseOfficer(department, { [pool[0]]: 5 }), pool[1], department)
+    }
+  })
+
+  it('an unknown department still falls back, exactly as before', () => {
+    assert.equal(chooseOfficer('Department of Nothing'), 'Duty Officer')
+    assert.equal(chooseOfficer('Unassigned'), 'Duty Officer')
+  })
+})
