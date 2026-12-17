@@ -8,6 +8,7 @@ import { traceUrl } from '../observability/langfuse.js'
 import {
   addTimelineEvent,
   getAuditRecords,
+  getDuplicateSuggestions,
   getGrievance,
   listGrievances,
   listReviewQueue,
@@ -205,6 +206,54 @@ grievancesRouter.get('/:id/audit', (req, res) => {
     traceUrl: traceUrl(record.traceId),
   }))
   res.json({ data })
+})
+
+// GET /api/grievances/:id/duplicates — possible duplicates, for an officer to READ.
+//
+// ADMIN ONLY, by mount. This router sits behind requireAuth + requireAdmin in
+// index.js, and no equivalent route exists under /api/my, so a citizen cannot
+// reach it. That is the whole of the authorization story: there is no
+// per-route check to get wrong, and no citizen projection carries any of this.
+//
+// READ-ONLY AND INFORMATIONAL. There is no confirm, dismiss, link or merge
+// here, and none exists anywhere yet. A row in this response means "the
+// detector thought these two complaints might describe the same problem", not
+// that anything has been decided. Rule P5 still refuses MERGE_DUPLICATE
+// unconditionally, for every actor.
+//
+// THE PROJECTION IS NARROWER THAN THE STORED ROW. `relevance` is a BM25-derived
+// internal ranking artefact: it is unbounded, corpus-dependent and meaningless
+// to a reader, so it is deliberately dropped here rather than displayed as if
+// it were a score anyone could act on. What remains is two reference numbers,
+// a 0-1 similarity, a count of shared words, the official category and a
+// timestamp. There is nothing else in the table - no complaint text, no name,
+// no e-mail, no telephone number and no location are stored in the first
+// place, so none can leak through this route.
+grievancesRouter.get('/:id/duplicates', (req, res) => {
+  const grievance = getGrievance(req.params.id)
+  if (!grievance) throw new HttpError(404, 'Grievance not found')
+
+  let rows
+  try {
+    rows = getDuplicateSuggestions(grievance.id)
+  } catch {
+    // A missing table or an unreadable database is an operator problem. The
+    // caller is told plainly that the panel is unavailable; the underlying
+    // message is NOT forwarded, so SQL text and schema details stay server-side.
+    throw new HttpError(503, 'Duplicate suggestions are currently unavailable.')
+  }
+
+  const data = rows.map((row) => ({
+    id: row.id,
+    grievanceId: row.grievanceId,
+    candidateId: row.candidateId,
+    similarity: row.similarity,
+    sharedTerms: row.sharedTerms,
+    categoryId: row.categoryId,
+    createdAt: row.createdAt,
+  }))
+
+  res.json({ data, meta: { count: data.length } })
 })
 
 // POST /api/grievances/:id/triage — ask the agents to re-analyse the case.

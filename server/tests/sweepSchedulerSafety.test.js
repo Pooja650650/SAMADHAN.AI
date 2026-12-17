@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { after, describe, it } from 'node:test'
+import { SERVER_ROOT, spawnIsolatedNode } from '../testing/childProcess.js'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // Phase 3F Step 1 — scheduler safety.
@@ -27,10 +26,9 @@ import { after, describe, it } from 'node:test'
 //    reads it inside the loop, so the getter can call the sweep again.
 //
 // index.js is never imported and no timer is ever started. Temporary database
-// only, guarded below.
+// only: the child processes get their own disposable DATABASE_PATH from
+// spawnIsolatedNode, and section 2 uses createTemporaryDatabase.
 // ---------------------------------------------------------------------------
-
-const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 // ===========================================================================
 // 1. SLA_SWEEP_MS validation — one child process per value
@@ -41,14 +39,12 @@ function loadConfigWith(value) {
     const { config } = await import('./src/config.js')
     process.stdout.write(JSON.stringify({ slaSweepMs: config.slaSweepMs }))
   `
-  const env = { ...process.env, DATASET_AUTOLOAD: 'false' }
-  delete env.SLA_SWEEP_MS
-  if (value !== undefined) env.SLA_SWEEP_MS = value
-
-  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
-    cwd: SERVER_ROOT,
-    env,
-    encoding: 'utf8',
+  // An undefined value deletes the variable, which is the "unset" case.
+  const result = spawnIsolatedNode({
+    script,
+    label: 'sweepsla',
+    unsetEnv: ['SLA_SWEEP_MS'],
+    env: { SLA_SWEEP_MS: value },
   })
   assert.equal(result.status, 0, `config.js exited ${result.status}: ${result.stderr}`)
   return { ...JSON.parse(result.stdout), stderr: String(result.stderr ?? '') }
@@ -260,21 +256,12 @@ describe('3F-1: SLA_SWEEP_MS validation', () => {
 // 2. Re-entrancy guard — against a real temporary database
 // ===========================================================================
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-sweepguard-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'sweep-guard.db')
+const { openDatabase } = await createTemporaryDatabase({
+  label: 'sweepguard',
+  unsetEnv: ['LANGFUSE_SECRET_KEY', 'LLM_API_KEY'],
+})
 
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-delete process.env.LANGFUSE_SECRET_KEY
-delete process.env.LLM_API_KEY
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
-
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { createGrievance, getAuditRecords } = await import('../src/repository.js')
 const { runEscalationSweep } = await import('../src/agents/pipeline.js')
 const { setLookups, resetLookups } = await import('../src/data/lookupStore.js')
@@ -282,8 +269,6 @@ const { buildLookupsFromRows } = await import('../src/data/lookup.js')
 
 after(() => {
   resetLookups()
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 const cat = (id, name, sub) => ({

@@ -18,6 +18,14 @@
 // ---------------------------------------------------------------------------
 
 import { AUDIT_LOG_INDEXES, AUDIT_LOG_TABLE } from './auditLog.js'
+import {
+  DUPLICATE_DECISIONS_INDEXES,
+  DUPLICATE_DECISIONS_TABLE,
+} from './duplicateDecisions.js'
+import {
+  DUPLICATE_SUGGESTIONS_INDEXES,
+  DUPLICATE_SUGGESTIONS_TABLE,
+} from './duplicateSuggestions.js'
 
 /** Tables created by this migration, in creation order. */
 export const NEW_TABLES = [
@@ -105,7 +113,44 @@ export const NEW_TABLES = [
   // which holds the canonical DDL; it is repeated here only so the standard
   // additive migration creates it alongside the other Phase 1 tables.
   AUDIT_LOG_TABLE,
+  // Append-only record of AI-generated duplicate SUGGESTIONS. Owned by
+  // data/duplicateSuggestions.js, listed here for the same reason as the
+  // audit log.
+  //
+  // LAST ON PURPOSE. It is the only table in this list with real foreign keys,
+  // and they point at `grievances`, which db.js creates before this migration
+  // runs. Creating it last keeps that dependency obvious.
+  //
+  // The no-foreign-key note at the top of this file is about the three
+  // reloadable DATASET tables, whose files may legitimately arrive partial.
+  // This table describes a relationship between two live application records,
+  // so the constraint is appropriate here. See the module for why NO ACTION
+  // was chosen over CASCADE.
+  DUPLICATE_SUGGESTIONS_TABLE,
+  // Append-only history of HUMAN duplicate decisions. Owned by
+  // data/duplicateDecisions.js.
+  //
+  // AFTER duplicate_suggestions, which it references, and after `users`, which
+  // db.js creates before this migration runs.
+  DUPLICATE_DECISIONS_TABLE,
 ]
+
+/**
+ * Columns added to the existing `users` table.
+ *
+ * NULLABLE with no DEFAULT, so every existing citizen and admin keeps NULL.
+ * NULL means "belongs to no department", which is the honest value for them -
+ * and for an officer it would mean "cannot decide anything", because the
+ * authorization guard requires a non-null match on both sides.
+ *
+ * DELIBERATELY NOT a foreign key into department_directory. That table is
+ * RELOADABLE from a judging-day CSV: a hard constraint would make reloading a
+ * partial directory fail, or would block the load entirely. The department id
+ * is instead validated against the authoritative lookups at the moment an
+ * officer is created, which is the same approach validate.js takes for the
+ * other dataset relationships.
+ */
+export const NEW_USER_COLUMNS = [{ name: 'department_id', definition: 'TEXT' }]
 
 /**
  * Columns added to the existing `grievances` table.
@@ -153,6 +198,14 @@ export const NEW_INDEXES = [
     sql: 'CREATE INDEX IF NOT EXISTS idx_grievances_policy ON grievances (policy_decision)',
   },
   ...AUDIT_LOG_INDEXES,
+  ...DUPLICATE_SUGGESTIONS_INDEXES,
+  ...DUPLICATE_DECISIONS_INDEXES,
+  {
+    name: 'idx_users_department',
+    // Only when this database carries `users` at all - see applyPhase1Migration.
+    requiresTable: 'users',
+    sql: 'CREATE INDEX IF NOT EXISTS idx_users_department ON users (department_id, role)',
+  },
 ]
 
 /** The 23 columns `grievances` had before this migration, in their original order. */
@@ -174,41 +227,121 @@ function hasTable(db, name) {
 }
 
 /**
- * Applies the Phase 1 schema changes. Idempotent: safe to run on every boot.
- * Runs inside a single transaction; any failure rolls the whole thing back.
+ * The schema version this code expects, recorded in PRAGMA user_version.
  *
- * @returns {{ tablesCreated: string[], columnsAdded: string[], indexesCreated: string[] }}
+ * 0 means "never migrated by this mechanism" - which includes a brand-new file
+ * AND a database created before the version marker existed. Both are brought
+ * to 1 by the same idempotent migration, so treating them alike is safe.
  */
-export function applyPhase1Migration(db) {
-  const applied = { tablesCreated: [], columnsAdded: [], indexesCreated: [] }
+export const SCHEMA_VERSION = 1
 
-  db.exec('BEGIN')
-  try {
-    for (const table of NEW_TABLES) {
-      if (!hasTable(db, table.name)) applied.tablesCreated.push(table.name)
-      db.exec(table.sql)
+/** Reads PRAGMA user_version. Returns 0 when it has never been set. */
+export function readSchemaVersion(db) {
+  const row = db.prepare('PRAGMA user_version').get()
+  const value = row?.user_version
+  return Number.isInteger(value) ? value : 0
+}
+
+/**
+ * Records the schema version. MUST be called inside the migration transaction
+ * so the marker and the schema it describes commit or roll back together.
+ *
+ * The value is interpolated because SQLite does not accept a bound parameter
+ * in a PRAGMA; it is an integer constant from this module, never user input.
+ */
+export function writeSchemaVersion(db, version = SCHEMA_VERSION) {
+  if (!Number.isInteger(version) || version < 0) {
+    throw new Error(`[migrations] refusing to write a non-integer schema version: ${version}`)
+  }
+  db.exec(`PRAGMA user_version = ${version}`)
+}
+
+/**
+ * The migration body, WITHOUT a transaction of its own.
+ *
+ * Separated so a caller that already holds a transaction - db.js, which runs
+ * the base schema and this migration atomically together - can include it
+ * without nesting BEGIN inside BEGIN, which SQLite does not support.
+ *
+ * @returns {{ tablesCreated: string[], columnsAdded: string[], userColumnsAdded: string[], indexesCreated: string[] }}
+ */
+export function applyPhase1MigrationBody(db) {
+  const applied = {
+    tablesCreated: [],
+    columnsAdded: [],
+    userColumnsAdded: [],
+    indexesCreated: [],
+  }
+
+  for (const table of NEW_TABLES) {
+    if (!hasTable(db, table.name)) applied.tablesCreated.push(table.name)
+    db.exec(table.sql)
+  }
+
+  for (const column of NEW_GRIEVANCE_COLUMNS) {
+    if (!hasColumn(db, 'grievances', column.name)) {
+      db.exec(`ALTER TABLE grievances ADD COLUMN ${column.name} ${column.definition}`)
+      applied.columnsAdded.push(column.name)
     }
+  }
 
-    for (const column of NEW_GRIEVANCE_COLUMNS) {
-      if (!hasColumn(db, 'grievances', column.name)) {
-        db.exec(`ALTER TABLE grievances ADD COLUMN ${column.name} ${column.definition}`)
-        applied.columnsAdded.push(column.name)
+  // Tracked separately from the grievance columns so a caller can tell the
+  // two apart, and so the existing shape of `columnsAdded` is unchanged.
+  //
+  // SKIPPED ENTIRELY WHEN `users` DOES NOT EXIST. This migration is applied
+  // to narrow fixture databases that contain only the tables a given test
+  // needs - historyQuery and csv build one with `grievances` alone - and it
+  // has always tolerated that. An unconditional ALTER TABLE users would make
+  // the migration demand a table it never previously required, which breaks
+  // those fixtures at import time.
+  if (hasTable(db, 'users')) {
+    for (const column of NEW_USER_COLUMNS) {
+      if (!hasColumn(db, 'users', column.name)) {
+        db.exec(`ALTER TABLE users ADD COLUMN ${column.name} ${column.definition}`)
+        applied.userColumnsAdded.push(column.name)
       }
     }
+  }
 
-    for (const index of NEW_INDEXES) {
-      const existed = db
-        .prepare(`SELECT name FROM sqlite_master WHERE type='index' AND name = ?`)
-        .get(index.name)
-      if (!existed) applied.indexesCreated.push(index.name)
-      db.exec(index.sql)
-    }
-
-    db.exec('COMMIT')
-  } catch (error) {
-    db.exec('ROLLBACK')
-    throw error
+  for (const index of NEW_INDEXES) {
+    // An index may name a table this database does not carry; skipping is
+    // the same tolerance the column loop above applies.
+    if (index.requiresTable && !hasTable(db, index.requiresTable)) continue
+    const existed = db
+      .prepare(`SELECT name FROM sqlite_master WHERE type='index' AND name = ?`)
+      .get(index.name)
+    if (!existed) applied.indexesCreated.push(index.name)
+    db.exec(index.sql)
   }
 
   return applied
+}
+
+/**
+ * Applies the Phase 1 schema changes in a transaction of its own. Idempotent.
+ *
+ * THE PUBLIC API, unchanged: existing direct callers - loader, historyQuery,
+ * master and auditLog fixtures, and the suites that assert idempotency - keep
+ * working exactly as before. db.js does NOT use this entry point; it calls
+ * applyPhase1MigrationBody inside its own BEGIN IMMEDIATE so the base schema
+ * and this migration commit together.
+ *
+ * @returns {{ tablesCreated: string[], columnsAdded: string[], userColumnsAdded: string[], indexesCreated: string[] }}
+ */
+export function applyPhase1Migration(db) {
+  db.exec('BEGIN')
+  try {
+    const applied = applyPhase1MigrationBody(db)
+    db.exec('COMMIT')
+    return applied
+  } catch (error) {
+    // Best-effort: if the rollback itself fails, the ORIGINAL error is what
+    // explains the problem and must not be replaced.
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* transaction already resolved */
+    }
+    throw error
+  }
 }

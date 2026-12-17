@@ -76,7 +76,7 @@ function tempDb({ withLegacyRows = false } = {}) {
   `)
   if (withLegacyRows) {
     db.exec(`
-      INSERT INTO users VALUES ('USR-1','A','a@x.test',NULL,'salt:hash','admin','2026-01-01','2026-01-01');
+      INSERT INTO users (id, name, email, phone, password_hash, role, created_at, updated_at) VALUES ('USR-1','A','a@x.test',NULL,'salt:hash','admin','2026-01-01','2026-01-01');
       INSERT INTO grievances (id,title,description,citizen,category,department,location,created_at,updated_at,sla_hours,due_at)
         VALUES ('GRV-1','Legacy','Existing case','Citizen A','Infrastructure','Public Works','Ward 4','2026-01-01','2026-01-01',48,'2026-01-03');
       INSERT INTO timeline_events (grievance_id,at,actor,action,type)

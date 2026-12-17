@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
+import { spawnIsolatedNode } from '../testing/childProcess.js'
 
 // ---------------------------------------------------------------------------
 // Phase 3F Step 2B — agent registry completeness.
@@ -378,28 +379,29 @@ describe('3F-2B: registry integrity', () => {
     // Empirical control: import it alone, in a clean process, with DATABASE_PATH
     // pointed at a path that does not exist. If anything pulled in db.js, the
     // import would create or open a database; nothing must appear.
-    const probeDb = path.join(SERVER_ROOT, 'tests', '.registry-probe-must-not-exist.db')
-    assert.ok(!fs.existsSync(probeDb), 'the probe path must start clean')
+    //
+    // The probe lives under the OS temp directory, never in the repository, so
+    // a regression leaves nothing behind in the working tree.
+    const probeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-registryprobe-'))
+    const probeDb = path.join(probeRoot, 'registry-probe-must-not-exist.db')
 
-    const result = spawnSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '--eval',
-        "const m = await import('./src/agents/registry.js');" +
+    try {
+      assert.ok(!fs.existsSync(probeDb), 'the probe path must start clean')
+
+      const result = spawnIsolatedNode({
+        script:
+          "const m = await import('./src/agents/registry.js');" +
           'process.stdout.write(String(m.AGENT_REGISTRY.length))',
-      ],
-      {
-        cwd: SERVER_ROOT,
-        env: { ...process.env, DATABASE_PATH: probeDb, DATASET_AUTOLOAD: 'false' },
-        encoding: 'utf8',
-      },
-    )
+        databasePath: probeDb,
+      })
 
-    assert.equal(result.status, 0, `importing the registry alone failed: ${result.stderr}`)
-    assert.equal(Number(result.stdout), AGENT_REGISTRY.length)
-    assert.equal(result.stderr.trim(), '', 'a bare import must produce no warnings or output')
-    assert.ok(!fs.existsSync(probeDb), 'importing the registry must not create a database')
+      assert.equal(result.status, 0, `importing the registry alone failed: ${result.stderr}`)
+      assert.equal(Number(result.stdout), AGENT_REGISTRY.length)
+      assert.equal(result.stderr.trim(), '', 'a bare import must produce no warnings or output')
+      assert.ok(!fs.existsSync(probeDb), 'importing the registry must not create a database')
+    } finally {
+      fs.rmSync(probeRoot, { recursive: true, force: true })
+    }
   })
 
   // -------------------------------------------------------------------------

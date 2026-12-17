@@ -4,8 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node --watch src/index.js",
-    "start": "node src/index.js",
+    "dev": "node --watch src/boot.js",
+    "start": "node src/boot.js",
+    "migrate": "node src/migrate.js",
     "test": "node --test"
   },
   "dependencies": {

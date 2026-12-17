@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // H-1: the exported trace must be a real tree, not a flat list.
@@ -15,21 +13,15 @@ import { after, describe, it } from 'node:test'
 // Offline: fake credentials, fake fetch, temporary database.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-lfhier-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'hierarchy.db')
-
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-process.env.LANGFUSE_SECRET_KEY = 'sk-lf-fake-key-for-tests-only'
-process.env.LANGFUSE_PROJECT_ID = 'test-project-id'
-process.env.LANGFUSE_BASE_URL = 'https://cloud.langfuse.com'
-delete process.env.LLM_API_KEY
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
+const { openDatabase } = await createTemporaryDatabase({
+  label: 'lfhier',
+  env: {
+    LANGFUSE_SECRET_KEY: 'sk-lf-fake-key-for-tests-only',
+    LANGFUSE_PROJECT_ID: 'test-project-id',
+    LANGFUSE_BASE_URL: 'https://cloud.langfuse.com',
+    LLM_API_KEY: undefined,
+  },
+})
 
 const sent = []
 const realFetch = globalThis.fetch
@@ -38,15 +30,13 @@ globalThis.fetch = async (url, init) => {
   return { ok: true, status: 207 }
 }
 
-const { closeDatabase } = await import('../src/db.js')
+await openDatabase()
 const { runIntake } = await import('../src/agents/pipeline.js')
 const { getAuditRecords } = await import('../src/repository.js')
 const { TRACE_ID_PATTERN, SPAN_ID_PATTERN } = await import('../src/observability/langfuse.js')
 
 after(() => {
   globalThis.fetch = realFetch
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 const settle = async () => {

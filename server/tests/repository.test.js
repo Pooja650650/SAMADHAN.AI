@@ -1,49 +1,36 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { after, describe, it } from 'node:test'
+import { describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // Repository tests against a TEMPORARY database.
 //
 // Every other suite in this project refuses to import repository.js, because
 // repository.js imports db.js, which opens config.dbPath at module load. This
-// suite is the approved exception: DATABASE_PATH is pointed at a fresh temp
-// directory BEFORE the first dynamic import, so db.js creates and migrates a
-// throwaway file and the live samadhan.db is never opened.
+// suite is the approved exception: createTemporaryDatabase points
+// DATABASE_PATH at a fresh temp directory BEFORE the first dynamic import, so
+// db.js creates and migrates a throwaway file and the live samadhan.db is
+// never opened.
 //
-// The guard below is not decoration. If the resolved path is not inside the
-// temp directory the suite throws before db.js is ever imported, so a stray
-// .env or an env-precedence change can never silently point these writes at
-// the real database.
+// The helper's refusals are not decoration. It aborts - having removed the
+// temp directory - unless the resolved path IS the temporary database and is
+// NOT the protected application database, so a stray .env or an env-precedence
+// change can never silently point these writes at the real database. It also
+// sets DATASET_AUTOLOAD=false, which this suite must never depend on changing.
 //
 // index.js is never imported and no server is started.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-repo-test-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'repository-test.db')
+const {
+  tempRoot: TEMP_ROOT,
+  dbPath: TEMP_DB,
+  config,
+  openDatabase,
+} = await createTemporaryDatabase({ label: 'repo-test' })
 
-process.env.DATABASE_PATH = TEMP_DB
-// Belt and braces: loading official datasets is off by default, and this suite
-// must never depend on or change that.
-process.env.DATASET_AUTOLOAD = 'false'
-
-const { config } = await import('../src/config.js')
-
-// ---- hard safety gate, before db.js is imported ---------------------------
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(
-    `ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory. ` +
-      'Refusing to run repository tests against a database that is not disposable.',
-  )
-}
-if (/samadhan\.db$/.test(config.dbPath) && !config.dbPath.startsWith(TEMP_ROOT)) {
-  throw new Error('ABORT: refusing to open the live database.')
-}
-
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const {
   countGrievances,
   createGrievance,
@@ -52,11 +39,6 @@ const {
   nextSequence,
   updateGrievance,
 } = await import('../src/repository.js')
-
-after(() => {
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-})
 
 // Raw reads: mapRow deliberately does not expose the new columns, so the only
 // honest way to assert persistence is to read the row directly.
@@ -600,7 +582,7 @@ describe('repository: the live database was never touched', () => {
 
   it('no live database path exists under the temp root', () => {
     const entries = fs.readdirSync(TEMP_ROOT)
-    assert.ok(entries.some((e) => e.startsWith('repository-test.db')))
+    assert.ok(entries.some((e) => e.startsWith(path.basename(TEMP_DB))))
     assert.ok(!entries.includes('samadhan.db'))
   })
 })

@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // Phase 3E with tracing DISABLED — the production default for this project.
@@ -17,20 +15,10 @@ import { after, describe, it } from 'node:test'
 // guarded below. index.js is never imported.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-3e-off-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'phase3e-off.db')
-
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-delete process.env.LANGFUSE_SECRET_KEY
-delete process.env.LANGFUSE_PROJECT_ID
-delete process.env.LLM_API_KEY
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
+const { cleanup, openDatabase } = await createTemporaryDatabase({
+  label: '3e-off',
+  unsetEnv: ['LANGFUSE_SECRET_KEY', 'LANGFUSE_PROJECT_ID', 'LLM_API_KEY'],
+})
 
 let outbound = 0
 const realFetch = globalThis.fetch
@@ -39,7 +27,7 @@ globalThis.fetch = async (url) => {
   throw new Error(`BLOCKED: tracing is disabled, nothing may be sent (${String(url)})`)
 }
 
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { createGrievance, getAuditRecords, listReviewQueue } = await import('../src/repository.js')
 const { runReTriage, runEscalationSweep } = await import('../src/agents/pipeline.js')
 const { setLookups, resetLookups } = await import('../src/data/lookupStore.js')
@@ -48,16 +36,13 @@ const { isTracingEnabled, traceUrl } = await import('../src/observability/langfu
 
 if (isTracingEnabled()) {
   globalThis.fetch = realFetch
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
+  cleanup()
   throw new Error('ABORT: this file requires tracing to be DISABLED.')
 }
 
 after(() => {
   globalThis.fetch = realFetch
   resetLookups()
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 const cat = (id, name, sub) => ({

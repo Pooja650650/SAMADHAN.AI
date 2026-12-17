@@ -1,39 +1,29 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // runEscalationSweep integration tests against a TEMPORARY database.
 //
 // Same approved harness as repository.test.js and pipelineAudit.test.js:
-// DATABASE_PATH is pointed at a fresh temp directory BEFORE the first dynamic
-// import, with a hard guard that aborts if the resolved path is not inside it.
-// index.js is never imported and no server is started.
+// createTemporaryDatabase points DATABASE_PATH at a fresh temp directory
+// BEFORE the first dynamic import and refuses to continue if the resolved
+// path is not that database. index.js is never imported and no server starts.
 //
 // Lookups are supplied in memory via setLookups() from CSVs parsed in this
 // process. No dataset is loaded into any database.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-sweep-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'sweep-test.db')
+const {
+  tempRoot: TEMP_ROOT,
+  dbPath: TEMP_DB,
+  config,
+  openDatabase,
+} = await createTemporaryDatabase({ label: 'sweep' })
 
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-
-const { config } = await import('../src/config.js')
-
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(
-    `ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory. ` +
-      'Refusing to run sweep tests against a database that is not disposable.',
-  )
-}
-
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { createGrievance } = await import('../src/repository.js')
 const { runEscalationSweep } = await import('../src/agents/pipeline.js')
 const { setLookups, resetLookups } = await import('../src/data/lookupStore.js')
@@ -62,8 +52,6 @@ const realLookups = buildLookupsFromRows({
 
 after(() => {
   resetLookups()
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 // ---------------------------------------------------------------------------

@@ -13,10 +13,9 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { useAuth } from '../../context/useAuth'
+import { homeFor } from '../../auth/roles'
 
-function homeFor(user) {
-  return user?.role === 'admin' ? '/' : '/user'
-}
+
 
 export default function Login() {
   const { user, login } = useAuth()

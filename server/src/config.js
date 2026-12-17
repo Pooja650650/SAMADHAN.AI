@@ -171,6 +171,34 @@ function readPositiveInt(name, raw, fallback) {
   return fallback
 }
 
+/**
+ * Read a similarity threshold on the half-open range (0, 1].
+ *
+ * WHY NOT readPositiveInt OR readPositiveMs. A similarity is a fraction, so a
+ * whole-number reader cannot express it; and readPositiveMs accepts any
+ * positive finite number, which would quietly honour `DUPLICATE_MIN_SCORE=40`
+ * - a value no Dice coefficient can ever reach, silently disabling duplicate
+ * observation altogether. A threshold outside the range the score actually
+ * occupies is a typo, not an intention, so it is rejected.
+ *
+ * Zero is excluded as well: a threshold of 0 accepts every candidate the
+ * ranking returns, which is not a threshold.
+ *
+ * Only the NAME of the variable is printed, never its value.
+ */
+function readUnitScore(name, raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
+
+  const value = Number(raw)
+  if (Number.isFinite(value) && value > 0 && value <= 1) return value
+
+  console.warn(
+    `[config] ${name} must be a number greater than 0 and at most 1. ` +
+      `The configured value was rejected; using the default of ${fallback}.`,
+  )
+  return fallback
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 4000),
   dbPath: path.isAbsolute(rawDatabasePath)
@@ -260,6 +288,29 @@ export const config = {
     // value falls back to 5000 ms with one warning, rather than silently
     // disabling every export.
     timeoutMs: readPositiveMs('LANGFUSE_TIMEOUT_MS', process.env.LANGFUSE_TIMEOUT_MS, 5_000),
+  },
+  // Observe-only duplicate detection. Deliberately conservative: every default
+  // here errs toward suggesting nothing, because a missed duplicate costs an
+  // officer a few seconds and a wrong one wastes their trust.
+  //
+  // None of these can cause a merge, a link or a status change. They only
+  // decide how hard the system looks before it records an observation.
+  duplicate: {
+    // How far back a possible duplicate may have been submitted. A week is
+    // long enough for the same pothole to be reported twice and short enough
+    // that a recurring seasonal complaint is not mistaken for a repeat.
+    windowDays: readPositiveInt('DUPLICATE_WINDOW_DAYS', process.env.DUPLICATE_WINDOW_DAYS, 7),
+    // Most candidates ever suggested for one complaint. A bound on what an
+    // officer is asked to read, and on the work done per intake.
+    maxCandidates: readPositiveInt(
+      'DUPLICATE_MAX_CANDIDATES',
+      process.env.DUPLICATE_MAX_CANDIDATES,
+      5,
+    ),
+    // Minimum Dice overlap of the two complaints' distinct content terms, on
+    // 0..1. NOT a BM25 score: BM25 ranks, this decides. See the orientation
+    // note in data/duplicateSearch.js for why the two are kept apart.
+    minScore: readUnitScore('DUPLICATE_MIN_SCORE', process.env.DUPLICATE_MIN_SCORE, 0.6),
   },
   // Policy gate. The threshold is an ENGINEERING choice, not official policy,
   // and it is necessary but never sufficient for automated resolution: rules

@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import express from 'express'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // /api/chat - cross-citizen ticket isolation.
@@ -16,24 +14,16 @@ import { after, describe, it } from 'node:test'
 // index.js is never imported. Temporary database only, guarded below.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-chatroutes-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'chat-routes.db')
-
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-delete process.env.CHATBOT_WEBHOOK_URL
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
+const { config, cleanup, openDatabase } = await createTemporaryDatabase({
+  label: 'chatroutes',
+  unsetEnv: ['CHATBOT_WEBHOOK_URL'],
+})
 if (config.chatbot.webhookUrl) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
+  cleanup()
   throw new Error('ABORT: a chatbot webhook is configured; this test must not make outbound calls.')
 }
 
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { requireAuth, requireRole } = await import('../src/auth.js')
 const { chatRouter } = await import('../src/routes/chat.js')
 const { createGrievance } = await import('../src/repository.js')
@@ -43,8 +33,6 @@ const openServers = new Set()
 
 after(() => {
   assert.equal(openServers.size, 0, 'every ephemeral test server must be closed')
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 // ---- the app, mounted as index.js:76 does ---------------------------------

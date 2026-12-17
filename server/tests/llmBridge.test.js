@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { after, afterEach, describe, it } from 'node:test'
-
-const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+import { spawnIsolatedNode } from '../testing/childProcess.js'
 
 // ---------------------------------------------------------------------------
 // Direct unit tests for the LLM bridge.
@@ -1562,19 +1558,14 @@ describe('llm retry: the error that finally escapes', () => {
     // child process - the pattern already used by langfuseTimeoutConfig and
     // sweepSchedulerSafety. No value is ever printed.
     const read = (value) => {
-      const env = { ...process.env, DATASET_AUTOLOAD: 'false' }
-      delete env.LLM_TIMEOUT_MS
-      if (value !== undefined) env.LLM_TIMEOUT_MS = value
-      const result = spawnSync(
-        process.execPath,
-        [
-          '--input-type=module',
-          '--eval',
+      const result = spawnIsolatedNode({
+        label: 'llmtimeout',
+        script:
           "const { config } = await import('./src/config.js');" +
-            'process.stdout.write(String(config.llm.timeoutMs))',
-        ],
-        { cwd: SERVER_ROOT, env, encoding: 'utf8' },
-      )
+          'process.stdout.write(String(config.llm.timeoutMs))',
+        unsetEnv: ['LLM_TIMEOUT_MS'],
+        env: { LLM_TIMEOUT_MS: value },
+      })
       assert.equal(result.status, 0, `config.js exited ${result.status}: ${result.stderr}`)
       return { ms: Number(result.stdout), stderr: String(result.stderr ?? '') }
     }
@@ -1604,19 +1595,14 @@ describe('llm retry: the error that finally escapes', () => {
 
   it('LLM_MAX_CONCURRENT: default, valid and unusable values', () => {
     const read = (value) => {
-      const env = { ...process.env, DATASET_AUTOLOAD: 'false' }
-      delete env.LLM_MAX_CONCURRENT
-      if (value !== undefined) env.LLM_MAX_CONCURRENT = value
-      const result = spawnSync(
-        process.execPath,
-        [
-          '--input-type=module',
-          '--eval',
+      const result = spawnIsolatedNode({
+        label: 'llmconcurrent',
+        script:
           "const { config } = await import('./src/config.js');" +
-            'process.stdout.write(String(config.llm.maxConcurrent))',
-        ],
-        { cwd: SERVER_ROOT, env, encoding: 'utf8' },
-      )
+          'process.stdout.write(String(config.llm.maxConcurrent))',
+        unsetEnv: ['LLM_MAX_CONCURRENT'],
+        env: { LLM_MAX_CONCURRENT: value },
+      })
       assert.equal(result.status, 0, `config.js exited ${result.status}: ${result.stderr}`)
       return { value: Number(result.stdout), stderr: String(result.stderr ?? '') }
     }

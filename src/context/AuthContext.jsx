@@ -132,7 +132,10 @@ export function AuthProvider({ children }) {
       loading,
       isAuthenticated: Boolean(user),
       isAdmin: user?.role === 'admin',
+      isOfficer: user?.role === 'officer',
       isCitizen: user?.role === 'citizen',
+      // NULL for citizens and admins. Advisory only - the server re-checks it.
+      departmentId: user?.departmentId ?? null,
       login,
       register,
       logout,

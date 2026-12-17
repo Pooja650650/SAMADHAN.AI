@@ -63,6 +63,10 @@ export default function GrievanceDetail() {
   const [draftLoading, setDraftLoading] = useState(false)
   // Keyed by case id so the result is matched to the case it was fetched for.
   const [trace, setTrace] = useState({ id: null, url: null })
+  // Possible duplicates. Admin-only by mount on the server. Keyed by case id
+  // for the same reason as the trace: so one case can never show another's.
+  const [duplicates, setDuplicates] = useState({ id: null, rows: [], failed: false })
+  const [decisions, setDecisions] = useState({ id: null, bySuggestion: new Map() })
 
   const grievance = grievances.find((item) => item.id === id)
 
@@ -93,9 +97,65 @@ export default function GrievanceDetail() {
     }
   }, [id])
 
+  // Possible duplicates for this case. Read-only and informational: this panel
+  // offers no action, because confirming or dismissing a duplicate does not
+  // exist yet. Failures are swallowed exactly as the trace lookup swallows
+  // them - a suggestion panel must never break the case view.
+  useEffect(() => {
+    let cancelled = false
+    if (!id) return undefined
+
+    api
+      .getDuplicateSuggestions(id)
+      .then((response) => {
+        if (cancelled) return
+        const rows = Array.isArray(response?.data) ? response.data : []
+        setDuplicates({ id, rows, failed: false })
+      })
+      .catch(() => {
+        if (!cancelled) setDuplicates({ id, rows: [], failed: true })
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [id])
+
+  // Stage 2B-3: what a human decided about each suggestion. READ-ONLY here.
+  // An admin may see decisions and may not make them - there is no control on
+  // this page and no client method an admin could call that would succeed.
+  // Fetched separately so the Stage 2B-2 suggestions call is left untouched.
+  useEffect(() => {
+    let cancelled = false
+    if (!id) return undefined
+
+    api
+      .listDuplicateDecisionsFor(id)
+      .then((response) => {
+        if (cancelled) return
+        const rows = Array.isArray(response?.data) ? response.data : []
+        setDecisions({
+          id,
+          bySuggestion: new Map(rows.map((row) => [row.id, row.decision])),
+        })
+      })
+      .catch(() => {
+        if (!cancelled) setDecisions({ id, bySuggestion: new Map() })
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [id])
+
   // Derived during render rather than reset inside the effect, so navigating
   // between cases can never show the previous case's trace for a frame.
   const traceLink = trace.id === id ? trace.url : null
+  const decisionFor = (suggestionId) =>
+    decisions.id === id ? (decisions.bySuggestion.get(suggestionId) ?? null) : null
+  // Same rule for duplicates: only ever show rows fetched for THIS case.
+  const duplicateRows = duplicates.id === id ? duplicates.rows : []
+  const duplicatesFailed = duplicates.id === id && duplicates.failed
 
   if (loading) {
     return (
@@ -442,6 +502,60 @@ export default function GrievanceDetail() {
                   />
                 </div>
               </div>
+            </div>
+          </section>
+
+          {/*
+            Possible duplicates - INFORMATIONAL ONLY.
+
+            Deliberately offers no control. There is no confirm, dismiss, link
+            or merge button here because no such operation exists: the wording
+            and the absence of actions are the same statement. Nothing on this
+            card has changed either case, and neither reference number moves.
+          */}
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Possible duplicates</h2>
+                <p className="card-subtitle">Suggested for review · nothing has been linked</p>
+              </div>
+            </div>
+            <div className="card-body">
+              {duplicatesFailed ? (
+                <p className="muted-text">Duplicate suggestions are unavailable right now.</p>
+              ) : duplicateRows.length === 0 ? (
+                <p className="muted-text">No similar cases were suggested for this complaint.</p>
+              ) : (
+                <>
+                  <p className="muted-text">
+                    These cases use similar wording in the same category and area. They have
+                    <strong> not </strong>
+                    been linked or merged, and no case has been changed. Open each one and judge
+                    for yourself.
+                  </p>
+                  <div className="side-list">
+                    {duplicateRows.map((row) => {
+                      const other =
+                        row.candidateId === grievance.id ? row.grievanceId : row.candidateId
+                      return (
+                        <div key={row.id} className="side-item">
+                          <Link to={`/grievances/${encodeURIComponent(other)}`}>{other}</Link>
+                          <span>
+                            {Math.round(row.similarity * 100)}% similar wording ·{' '}
+                            {row.sharedTerms} shared terms
+                          </span>
+                          {decisionFor(row.id) ? (
+                            <span>
+                              Officer recorded: {decisionFor(row.id).decision}. Neither case was
+                              changed.
+                            </span>
+                          ) : null}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </>
+              )}
             </div>
           </section>
 

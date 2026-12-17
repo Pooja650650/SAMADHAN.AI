@@ -1,35 +1,25 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { after, describe, it } from 'node:test'
+import { describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // Pipeline + audit integration against a TEMPORARY database.
 //
-// Same approved harness as repository.test.js: DATABASE_PATH is pointed at a
-// fresh temp directory BEFORE the first dynamic import, and a hard guard
-// aborts if the resolved path is not inside it, so db.js can never open the
-// live samadhan.db. index.js is never imported and no server is started.
+// Same approved harness as repository.test.js: createTemporaryDatabase points
+// DATABASE_PATH at a fresh temp directory BEFORE the first dynamic import and
+// aborts unless the resolved path is that database, so db.js can never open
+// the live samadhan.db. index.js is never imported and no server is started.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-pipeline-audit-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'pipeline-audit-test.db')
+const {
+  tempRoot: TEMP_ROOT,
+  dbPath: TEMP_DB,
+  config,
+  openDatabase,
+} = await createTemporaryDatabase({ label: 'pipeline-audit' })
 
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-
-const { config } = await import('../src/config.js')
-
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(
-    `ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory. ` +
-      'Refusing to run pipeline audit tests against a database that is not disposable.',
-  )
-}
-
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const {
   createGrievance,
   getGrievance,
@@ -40,11 +30,6 @@ const {
 const { runIntake, runReTriage } = await import('../src/agents/pipeline.js')
 const { AuditValidationError } = await import('../src/policy/audit.js')
 const { AuditPersistenceError } = await import('../src/data/auditLog.js')
-
-after(() => {
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-})
 
 const rawRow = (id) => db.prepare('SELECT * FROM grievances WHERE id = ?').get(id)
 const auditRows = (id) =>

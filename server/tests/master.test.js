@@ -76,8 +76,8 @@ function makeDb({ load = true } = {}) {
   db.exec(BASE_SCHEMA)
   applyPhase1Migration(db)
   db.exec(`
-    INSERT INTO users VALUES ('USR-A','Admin','a@x.test',NULL,'s:h','admin','2026-01-01','2026-01-01');
-    INSERT INTO users VALUES ('USR-C','Citizen','c@x.test',NULL,'s:h','citizen','2026-01-01','2026-01-01');
+    INSERT INTO users (id, name, email, phone, password_hash, role, created_at, updated_at) VALUES ('USR-A','Admin','a@x.test',NULL,'s:h','admin','2026-01-01','2026-01-01');
+    INSERT INTO users (id, name, email, phone, password_hash, role, created_at, updated_at) VALUES ('USR-C','Citizen','c@x.test',NULL,'s:h','citizen','2026-01-01','2026-01-01');
     INSERT INTO sessions VALUES ('tok-admin','USR-A','2026-01-01','${FUTURE}');
     INSERT INTO sessions VALUES ('tok-citizen','USR-C','2026-01-01','${FUTURE}');
     INSERT INTO sessions VALUES ('tok-expired','USR-A','2020-01-01','2020-01-02');

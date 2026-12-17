@@ -1,39 +1,22 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import { after, describe, it } from 'node:test'
+import { describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // Derived escalation indicator, against a TEMPORARY database.
 //
-// Same approved harness as repository.test.js: DATABASE_PATH is set before the
-// first dynamic import, with a hard guard that aborts if the resolved path is
-// not inside the temp directory. index.js is never imported, no server starts.
+// Same approved harness as repository.test.js: createTemporaryDatabase sets
+// DATABASE_PATH before the first dynamic import, verifies the resolved path
+// and registers the teardown. index.js is never imported, no server starts.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-escproj-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'escalation-projection.db')
+const { openDatabase } = await createTemporaryDatabase({ label: 'escproj' })
 
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
-
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { addTimelineEvent, createGrievance, getGrievance, listGrievances, updateGrievance } =
   await import('../src/repository.js')
 const { toCitizenGrievance, toCitizenSummary } = await import('../src/citizen.js')
 const { AGENT_NAMES } = await import('../src/constants.js')
-
-after(() => {
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-})
 
 let counter = 0
 const nextId = () => `GRV-ESC-${String(++counter).padStart(4, '0')}`

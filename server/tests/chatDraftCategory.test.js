@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import express from 'express'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // Regression: the chat draft must not accept an Object.prototype key as a
@@ -29,21 +27,12 @@ const PROTO_KEYS = ['constructor', '__proto__', 'toString', 'valueOf', 'hasOwnPr
 
 const WEBHOOK = 'https://chat-workflow.test.invalid/webhook'
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-chatdraft-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'chat-draft.db')
-
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-process.env.CHATBOT_WEBHOOK_URL = WEBHOOK
-delete process.env.CHATBOT_WEBHOOK_TOKEN
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
+const { config, cleanup, openDatabase } = await createTemporaryDatabase({
+  label: 'chatdraft',
+  env: { CHATBOT_WEBHOOK_URL: WEBHOOK, CHATBOT_WEBHOOK_TOKEN: undefined },
+})
 if (config.chatbot.webhookUrl !== WEBHOOK || !config.chatbot.webhookUrl.includes('.invalid')) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
+  cleanup()
   throw new Error('ABORT: the chatbot webhook is not the local .invalid fixture host.')
 }
 
@@ -65,7 +54,7 @@ globalThis.fetch = async (url, init) => {
   return realFetch(url, init)
 }
 
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { requireAuth, requireRole } = await import('../src/auth.js')
 const { chatRouter } = await import('../src/routes/chat.js')
 const { HttpError } = await import('../src/errors.js')
@@ -76,8 +65,6 @@ const openServers = new Set()
 after(() => {
   assert.equal(openServers.size, 0, 'every ephemeral test server must be closed')
   globalThis.fetch = realFetch
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 // ---- the app, mounted exactly as index.js does ----------------------------

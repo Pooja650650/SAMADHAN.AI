@@ -1,10 +1,22 @@
 import { AGENT_NAMES } from './constants.js'
 import { appendAuditRecord, listAuditRecords } from './data/auditLog.js'
-import { db } from './db.js'
+import {
+  currentDecisionsFor,
+  listDecisionHistory,
+  recordDuplicateDecision,
+} from './data/duplicateDecisions.js'
+import { listDuplicateSuggestions } from './data/duplicateSuggestions.js'
+import { requireDatabase } from './db.js'
 import { deriveReviewState } from './policy/reviewState.js'
 
 // All SQL lives here. Routes and agents call these functions instead of
 // writing queries themselves, which keeps the data access in one place.
+
+// This module prepares statements at import time, so it needs a database that
+// is ALREADY open and migrated. requireDatabase() turns "imported too early"
+// into an actionable error naming the supported entry points, instead of a
+// null dereference deep inside the first query.
+const db = requireDatabase()
 
 const FIELD_TO_COLUMN = {
   userId: 'user_id',
@@ -325,6 +337,144 @@ export function getAuditRecords(grievanceId, limit = 100) {
   return listAuditRecords(db, grievanceId, limit)
 }
 
+/**
+ * Duplicate suggestions touching one grievance, oldest first. Read-only.
+ *
+ * Returns rows where the grievance is on EITHER side of the pair: an officer
+ * looking at the earlier complaint should see that a later one was flagged
+ * against it, not only the other way round.
+ *
+ * A suggestion is an observation, never a confirmed relationship. Nothing in
+ * this path can link, merge or change either case.
+ */
+export function getDuplicateSuggestions(grievanceId, limit = 100) {
+  return listDuplicateSuggestions(db, grievanceId, limit)
+}
+
+/**
+ * One suggestion together with BOTH grievances' stored department ids.
+ *
+ * THE TRUST BOUNDARY FOR DEPARTMENT AUTHORIZATION. Every value here is read
+ * from the database by primary key. Nothing comes from a request body, so a
+ * caller cannot nominate the department it would like to be checked against.
+ *
+ * `departmentIds` is the pair to be matched; either entry may be null when a
+ * grievance was never assessed, and the guard refuses on null rather than
+ * guessing (decision D-6).
+ *
+ * @returns {object|null} null when the suggestion does not exist
+ */
+export function getDuplicateSuggestionContext(suggestionId) {
+  if (!Number.isInteger(suggestionId) || suggestionId <= 0) return null
+
+  const row = db
+    .prepare('SELECT * FROM duplicate_suggestions WHERE id = ?')
+    .get(suggestionId)
+  if (!row) return null
+
+  const readDepartment = (id) =>
+    db.prepare('SELECT department_id FROM grievances WHERE id = ?').get(id)?.department_id ?? null
+
+  const grievanceDepartmentId = readDepartment(row.grievance_id)
+  const candidateDepartmentId = readDepartment(row.candidate_id)
+
+  return Object.freeze({
+    suggestionId: row.id,
+    grievanceId: row.grievance_id,
+    candidateId: row.candidate_id,
+    categoryId: row.category_id,
+    grievanceDepartmentId,
+    candidateDepartmentId,
+    departmentIds: Object.freeze([grievanceDepartmentId, candidateDepartmentId]),
+    // True only when both sides resolve to the SAME non-null department.
+    actionable:
+      typeof grievanceDepartmentId === 'string' &&
+      grievanceDepartmentId.trim() !== '' &&
+      grievanceDepartmentId === candidateDepartmentId,
+  })
+}
+
+/**
+ * The stored department of one grievance, or null.
+ *
+ * A DIRECT, TRUSTED READ. The general grievance projection (`mapRow`) exposes
+ * `categoryId` but deliberately not `departmentId`, so authorization must not
+ * be built on it - reading an absent field would make every check silently
+ * fail closed in a way that looks like a permission problem. Widening that
+ * shared projection to suit one guard would change every existing read, so the
+ * guard gets its own narrow query instead.
+ */
+export function getGrievanceDepartmentId(grievanceId) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return null
+  const row = db.prepare('SELECT department_id FROM grievances WHERE id = ?').get(grievanceId)
+  return row?.department_id ?? null
+}
+
+/**
+ * Suggestions still awaiting a decision, scoped to one department.
+ *
+ * THE OFFICER'S WORK QUEUE, and the only listing an officer gets. It is built
+ * from suggestions rather than from grievances on purpose: listing grievances
+ * would need a department-scoped case-access model that nobody has approved,
+ * and this needs none - a row qualifies only when BOTH sides already resolve
+ * to the same non-null department.
+ *
+ * Pass null for `departmentId` to see every department; the route allows that
+ * only for an admin, who may read everything and decide nothing.
+ *
+ * Returns reference numbers and scores. No complaint text, name, e-mail,
+ * telephone number or location is selected, because none is stored.
+ */
+export function listPendingDuplicateSuggestions(departmentId = null, limit = 100) {
+  const scoped = typeof departmentId === 'string' && departmentId.trim() !== ''
+  const scope = scoped ? departmentId.trim() : null
+
+  return db
+    .prepare(
+      `SELECT s.id, s.grievance_id, s.candidate_id, s.similarity, s.shared_terms,
+              s.category_id, s.created_at, g1.department_id AS department_id
+       FROM duplicate_suggestions s
+       JOIN grievances g1 ON g1.id = s.grievance_id
+       JOIN grievances g2 ON g2.id = s.candidate_id
+       WHERE g1.department_id IS NOT NULL
+         AND g1.department_id = g2.department_id
+         AND (? IS NULL OR g1.department_id = ?)
+         AND NOT EXISTS (
+           SELECT 1 FROM duplicate_decisions d WHERE d.suggestion_id = s.id
+         )
+       ORDER BY s.id DESC
+       LIMIT ?`,
+    )
+    .all(scope, scope, limit)
+    .map((row) =>
+      Object.freeze({
+        id: row.id,
+        grievanceId: row.grievance_id,
+        candidateId: row.candidate_id,
+        similarity: row.similarity,
+        sharedTerms: row.shared_terms,
+        categoryId: row.category_id,
+        departmentId: row.department_id,
+        createdAt: row.created_at,
+      }),
+    )
+}
+
+/** Append one human duplicate decision. Append-only; never updates history. */
+export function appendDuplicateDecision(input) {
+  return recordDuplicateDecision(db, input)
+}
+
+/** Every decision ever recorded for one suggestion, oldest first. */
+export function getDuplicateDecisionHistory(suggestionId, limit = 100) {
+  return listDecisionHistory(db, suggestionId, limit)
+}
+
+/** The decision in force for each of several suggestions. Derived, not stored. */
+export function getCurrentDuplicateDecisions(suggestionIds) {
+  return currentDecisionsFor(db, suggestionIds)
+}
+
 // ---------------------------------------------------------------------------
 // The human-review queue.
 //
@@ -510,6 +660,9 @@ function mapUser(row) {
     phone: row.phone,
     passwordHash: row.password_hash,
     role: row.role,
+    // Stage 2B-3. NULL for every citizen and admin, and for an officer it
+    // means 'cannot decide anything' - the guard requires a non-null match.
+    departmentId: row.department_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -517,8 +670,8 @@ function mapUser(row) {
 
 export function createUser(user) {
   db.prepare(`
-    INSERT INTO users (id, name, email, phone, password_hash, role, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO users (id, name, email, phone, password_hash, role, created_at, updated_at, department_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     user.id,
     user.name,
@@ -528,8 +681,21 @@ export function createUser(user) {
     user.role ?? 'citizen',
     user.createdAt,
     user.updatedAt ?? user.createdAt,
+    // Set ONLY here, at creation. `updateUser` has no department_id branch, so
+    // a department cannot be changed through any existing write path - which
+    // is what makes "an officer cannot change their own department" a property
+    // of the code rather than a rule someone has to remember.
+    user.departmentId ?? null,
   )
   return findUserById(user.id)
+}
+
+/** Officer accounts, for the admin roster. Never returns a password hash. */
+export function listOfficers(limit = 200) {
+  return db
+    .prepare("SELECT * FROM users WHERE role = 'officer' ORDER BY name ASC, id ASC LIMIT ?")
+    .all(limit)
+    .map(mapUser)
 }
 
 export function findUserByEmail(email) {

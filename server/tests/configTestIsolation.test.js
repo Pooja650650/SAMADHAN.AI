@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
 import { describe, it } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { spawnIsolatedNode } from '../testing/childProcess.js'
 
 // ---------------------------------------------------------------------------
 // H-1 REGRESSION: a developer's local .env must never reach the test suite.
@@ -159,15 +159,12 @@ function configWithInheritedEnv(extraEnv, nodeArgs = []) {
       tracingEnabled: lf.isTracingEnabled(),
     }))
   `
-  const result = spawnSync(
-    process.execPath,
-    [...nodeArgs, '--input-type=module', '--eval', script],
-    {
-      cwd: SERVER_ROOT,
-      env: { ...process.env, DATASET_AUTOLOAD: 'false', ...extraEnv },
-      encoding: 'utf8',
-    },
-  )
+  const result = spawnIsolatedNode({
+    script,
+    label: 'configinherit',
+    nodeArgs,
+    env: extraEnv,
+  })
   assert.equal(result.status, 0, `child exited ${result.status}: ${result.stderr}`)
   return JSON.parse(result.stdout)
 }
@@ -232,15 +229,11 @@ describe('H-2: inherited parent-environment credentials are neutralised', () => 
           `})\n`,
       )
 
-      const result = spawnSync(
-        process.execPath,
-        ['--test', '--test-isolation=none', file],
-        {
-          cwd: SERVER_ROOT,
-          env: { ...process.env, DATASET_AUTOLOAD: 'false', ...INHERITED_REAL_LOOKING },
-          encoding: 'utf8',
-        },
-      )
+      const result = spawnIsolatedNode({
+        label: 'isolationnone',
+        args: ['--test', '--test-isolation=none', file],
+        env: INHERITED_REAL_LOOKING,
+      })
 
       const line = String(result.stdout).split('\n').find((l) => l.includes('RESULT'))
       assert.ok(line, `no RESULT line; stderr: ${result.stderr}`)
@@ -291,11 +284,20 @@ describe('H-2: deliberate test fixtures still work', () => {
       .readdirSync(testsDir)
       .filter((f) => f.endsWith('.test.js'))
       .map((f) => [f, fs.readFileSync(path.join(testsDir, f), 'utf8')])
-      .filter(([, src]) => /process\.env\.LANGFUSE_SECRET_KEY\s*=/.test(src))
+      // Two shapes count as "configuring tracing for this process": a direct
+      // assignment, and the env block handed to createTemporaryDatabase, which
+      // is where the Phase 2 suites now set it. The second form is only
+      // recognised in files that call the helper, so THIS file's deliberately
+      // non-fixture inheritance fixtures are not mistaken for a tracing setup.
+      .filter(
+        ([, src]) =>
+          /process\.env\.LANGFUSE_SECRET_KEY\s*=\s*['"]/.test(src) ||
+          (/createTemporaryDatabase\(/.test(src) && /LANGFUSE_SECRET_KEY:\s*['"]/.test(src)),
+      )
 
     assert.ok(setters.length >= 3, `expected the tracing suites, found ${setters.length}`)
     for (const [name, src] of setters) {
-      const assigned = [...src.matchAll(/process\.env\.LANGFUSE_SECRET_KEY\s*=\s*['"]([^'"]+)['"]/g)]
+      const assigned = [...src.matchAll(/LANGFUSE_SECRET_KEY\s*[:=]\s*['"]([^'"]+)['"]/g)]
       for (const [, value] of assigned) {
         assert.ok(value.startsWith('sk-lf-fake'), `${name} uses a non-fixture key`)
       }
@@ -349,10 +351,10 @@ describe('H-1: production behaviour is unchanged', () => {
       const { config } = await import('./src/config.js')
       process.stdout.write(JSON.stringify({ llmKeyPresent: config.llm.apiKey.length > 0 }))
     `
-    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
-      cwd: SERVER_ROOT,
-      env: { ...process.env, DATASET_AUTOLOAD: 'false', LLM_API_KEY: 'sk-proj-inherited-value' },
-      encoding: 'utf8',
+    const result = spawnIsolatedNode({
+      script,
+      label: 'childisolated',
+      env: { LLM_API_KEY: 'sk-proj-inherited-value' },
     })
     assert.equal(result.status, 0, result.stderr)
     assert.equal(JSON.parse(result.stdout).llmKeyPresent, false)
@@ -362,11 +364,12 @@ describe('H-1: production behaviour is unchanged', () => {
     // The production path, simulated by stripping every test marker the
     // parent would otherwise pass down. Proves the isolation is test-only and
     // has not quietly disabled real configuration.
-    const env = { ...process.env, DATASET_AUTOLOAD: 'false', LLM_API_KEY: 'sk-proj-production-value' }
-    delete env.NODE_TEST_CONTEXT
-    delete env.NODE_TEST_WORKER_ID
-    delete env.NODE_ENV
-
+    //
+    // This is the ONE child in the suite that is deliberately indistinguishable
+    // from a real boot, so it is also the one that most needs an explicit
+    // disposable DATABASE_PATH: stripTestMarkers removes the markers, and
+    // spawnIsolatedNode still points the child at a throwaway file rather than
+    // letting it resolve to the protected application database.
     const script = `
       const { config } = await import('./src/config.js')
       process.stdout.write(JSON.stringify({
@@ -374,10 +377,11 @@ describe('H-1: production behaviour is unchanged', () => {
         llmKeyPresent: config.llm.apiKey.length > 0,
       }))
     `
-    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
-      cwd: SERVER_ROOT,
-      env,
-      encoding: 'utf8',
+    const result = spawnIsolatedNode({
+      script,
+      label: 'productionshaped',
+      stripTestMarkers: true,
+      env: { LLM_API_KEY: 'sk-proj-production-value' },
     })
     assert.equal(result.status, 0, result.stderr)
     const r = JSON.parse(result.stdout)

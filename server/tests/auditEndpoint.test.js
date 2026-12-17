@@ -1,33 +1,21 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import express from 'express'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // GET /api/grievances/:id/audit - authorization and privacy.
 //
-// Temp database via DATABASE_PATH (guarded), the REAL requireAuth/requireAdmin
+// Temp database via createTemporaryDatabase, the REAL requireAuth/requireAdmin
 // from auth.js and the REAL grievancesRouter, mounted exactly as index.js
 // mounts them. index.js itself is never imported. Each test app binds an
 // ephemeral listener on 127.0.0.1 port 0, closed in a finally block.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-auditapi-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'audit-endpoint.db')
+const { openDatabase } = await createTemporaryDatabase({ label: 'auditapi' })
 
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
-
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { requireAuth, requireAdmin } = await import('../src/auth.js')
 const { grievancesRouter } = await import('../src/routes/grievances.js')
 const { appendAudit, createGrievance } = await import('../src/repository.js')
@@ -37,8 +25,6 @@ const openServers = new Set()
 
 after(() => {
   assert.equal(openServers.size, 0, 'every ephemeral test server must be closed')
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 // ---- the app, mounted exactly as index.js does ----------------------------

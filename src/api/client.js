@@ -143,6 +143,37 @@ export const api = {
   // there is no equivalent under /api/my, so a citizen session cannot read it.
   getAuditRecords: (id) => request(`/grievances/${encodeURIComponent(id)}/audit`),
 
+  // Admin-only, read-only. Possible duplicates for an officer to read; there
+  // is no confirm, dismiss, link or merge call, because none exists.
+  getDuplicateSuggestions: (id) =>
+    request(`/grievances/${encodeURIComponent(id)}/duplicates`),
+
+  // --- Stage 2B-3: the decision surface -------------------------------------
+  //
+  // Admin and officer both reach these; the SERVER decides what each may do.
+  // `actionable` in the response is advisory for rendering only - submitting a
+  // decision is re-authorised from the database on every request.
+  // Officer: their own department. Admin: every department, read-only.
+  getPendingDuplicates: () => request('/duplicates/pending'),
+
+  listDuplicateDecisionsFor: (grievanceId) =>
+    request(`/duplicates/grievance/${encodeURIComponent(grievanceId)}`),
+
+  getDuplicateDecisionHistory: (suggestionId) =>
+    request(`/duplicates/${encodeURIComponent(suggestionId)}/history`),
+
+  // Officer only, own department only. There is no merge or close call here,
+  // and none exists anywhere: a decision records a judgement, nothing more.
+  decideDuplicate: (suggestionId, decision, requestKey) =>
+    request(`/duplicates/${encodeURIComponent(suggestionId)}/decision`, {
+      method: 'POST',
+      body: { decision, requestKey },
+    }),
+
+  // Admin only. Officer onboarding.
+  createOfficer: (payload) => request('/officers', { method: 'POST', body: payload }),
+  listOfficers: () => request('/officers'),
+
   // Admin-only "Needs Attention" queue. Same mount, same guarantee.
   getReviewQueue: () => request('/grievances/review-queue'),
 

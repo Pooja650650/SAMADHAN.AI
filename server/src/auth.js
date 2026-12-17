@@ -40,6 +40,11 @@ export function publicUser(user) {
     email: user.email,
     phone: user.phone,
     role: user.role,
+    // Stage 2B-3. Server-side authorization reads the department from HERE -
+    // from the authenticated session's user record - and never from a request
+    // body. NULL for every citizen and admin. The password hash is still not
+    // part of this projection and must never become part of it.
+    departmentId: user.departmentId ?? null,
     createdAt: user.createdAt,
   }
 }
@@ -103,6 +108,73 @@ export function requireRole(...roles) {
 }
 
 export const requireAdmin = requireRole('admin')
+
+/**
+ * The roles this system issues. Nothing else is ever written to users.role.
+ *
+ * `officer` (Stage 2B-3) is the ONLY role permitted to decide a duplicate.
+ * `admin` is deliberately NOT included in that permission: decision D-5 bars
+ * blanket administrative decision rights, and D-1 bars officers being inferred
+ * from anything other than a verified account.
+ */
+export const ROLES = Object.freeze({
+  CITIZEN: 'citizen',
+  OFFICER: 'officer',
+  ADMIN: 'admin',
+})
+
+export const ROLE_VALUES = Object.freeze(Object.values(ROLES))
+
+export function isRole(value) {
+  return typeof value === 'string' && ROLE_VALUES.includes(value)
+}
+
+/**
+ * Require an authenticated OFFICER who belongs to a specific department.
+ *
+ * `resolveDepartments(req)` must return the department ids of the records
+ * being acted on, read from the database by the caller - never from the
+ * request body. Every one of them must be a non-empty string and all of them
+ * must be equal to each other AND to the officer's own department.
+ *
+ * FAILS CLOSED on every uncertainty: a missing resolver result, a null
+ * department on either side, a mismatch, or a role that is not `officer`.
+ * An admin reaching here is refused like anyone else.
+ *
+ * Returns 403 rather than 404 on a department mismatch: the caller has already
+ * established that the record exists, and pretending otherwise would make a
+ * legitimate authorization failure indistinguishable from a typo.
+ */
+export function requireOfficerForDepartments(resolveDepartments) {
+  return (req, res, next) => {
+    if (!req.user) throw new HttpError(401, 'Please sign in to continue.')
+    if (req.user.role !== ROLES.OFFICER) {
+      throw new HttpError(403, 'Only a department officer can decide a duplicate suggestion.')
+    }
+
+    const own = typeof req.user.departmentId === 'string' ? req.user.departmentId.trim() : ''
+    if (own === '') {
+      throw new HttpError(403, 'Your account is not assigned to a department.')
+    }
+
+    const departments = resolveDepartments(req)
+    if (!Array.isArray(departments) || departments.length === 0) {
+      throw new HttpError(403, 'Department not assigned — decision unavailable.')
+    }
+
+    for (const department of departments) {
+      const value = typeof department === 'string' ? department.trim() : ''
+      if (value === '') {
+        throw new HttpError(403, 'Department not assigned — decision unavailable.')
+      }
+      if (value !== own) {
+        throw new HttpError(403, 'This case belongs to another department.')
+      }
+    }
+
+    next()
+  }
+}
 
 // Creates the first admin account so the existing admin dashboard remains usable.
 // Set ADMIN_EMAIL / ADMIN_PASSWORD in server/.env to control the credentials.

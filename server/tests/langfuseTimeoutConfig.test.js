@@ -14,31 +14,27 @@ import { describe, it } from 'node:test'
 // the database or the live configuration of other suites.
 // ---------------------------------------------------------------------------
 
-import { spawnSync } from 'node:child_process'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+import { spawnIsolatedNode } from '../testing/childProcess.js'
 
 /**
  * Load config.js in a fresh process with one env var set.
  *
- * spawnSync is used rather than execFileSync because the warning goes to
- * STDERR via console.warn, and both streams are needed.
+ * spawnIsolatedNode is used rather than execFileSync because the warning goes
+ * to STDERR via console.warn, and both streams are needed. It also hands the
+ * child its own disposable DATABASE_PATH, so a child can never resolve to the
+ * application database.
  */
 function runConfig(value) {
   const script = `
     const { config } = await import('./src/config.js')
     process.stdout.write(JSON.stringify({ timeoutMs: config.langfuse.timeoutMs }))
   `
-  const env = { ...process.env, DATASET_AUTOLOAD: 'false' }
-  delete env.LANGFUSE_TIMEOUT_MS
-  if (value !== undefined) env.LANGFUSE_TIMEOUT_MS = value
-
-  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
-    cwd: SERVER_ROOT,
-    env,
-    encoding: 'utf8',
+  // An undefined value deletes the variable, which is the "unset" case.
+  const result = spawnIsolatedNode({
+    script,
+    label: 'langfusetimeout',
+    unsetEnv: ['LANGFUSE_TIMEOUT_MS'],
+    env: { LANGFUSE_TIMEOUT_MS: value },
   })
   assert.equal(result.status, 0, `config.js exited ${result.status}: ${result.stderr}`)
   return { ...JSON.parse(result.stdout), stderr: String(result.stderr ?? '') }

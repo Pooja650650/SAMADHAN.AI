@@ -20,6 +20,8 @@ import UserNewComplaint from './user/UserNewComplaint'
 import UserAssistant from './user/UserAssistant'
 import UserNotifications from './user/UserNotifications'
 import UserProfile from './user/UserProfile'
+import OfficerHome from './officer/OfficerHome'
+import OfficerDuplicates from './officer/OfficerDuplicates'
 
 export default function App() {
   return (
@@ -43,6 +45,18 @@ export default function App() {
               </Route>
             </Route>
 
+            {/*
+              Officer area - Stage 2B-3. The ONLY surface where a duplicate
+              decision can be made, and the only non-citizen area an officer
+              may enter. Declared BEFORE the admin subtree, which is pathless
+              and would otherwise swallow nothing here but is easier to reason
+              about in this order. Officers never reach the admin dashboard:
+              its pages call admin-only APIs and would be a wall of 403s.
+            */}
+            <Route path="officer" element={<RequireAuth role="officer" />}>
+              <Route index element={<OfficerHome />} />
+              <Route path="grievances/:id" element={<OfficerDuplicates />} />
+            </Route>
             {/* Existing admin dashboard — unchanged, now behind an admin session. */}
             <Route element={<RequireAuth role="admin" />}>
               <Route element={<Layout />}>

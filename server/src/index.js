@@ -3,7 +3,7 @@ import express from 'express'
 import { runEscalationSweep } from './agents/pipeline.js'
 import { ensureAdminUser, requireAdmin, requireAuth, requireRole } from './auth.js'
 import { config } from './config.js'
-import { db, closeDatabase } from './db.js'
+import { closeDatabase, requireDatabase } from './db.js'
 import { DATASET_STATE, getDatasetStatus, loadDatasets } from './data/loader.js'
 import { describeReadiness, getLookups, refreshFromDatabase } from './data/lookupStore.js'
 import { HttpError } from './errors.js'
@@ -12,10 +12,17 @@ import { agentsRouter } from './routes/agents.js'
 import { analyticsRouter } from './routes/analytics.js'
 import { authRouter } from './routes/auth.js'
 import { chatRouter } from './routes/chat.js'
+import { duplicatesRouter } from './routes/duplicates.js'
 import { grievancesRouter } from './routes/grievances.js'
 import { createMasterRouters } from './routes/master.js'
 import { myRouter } from './routes/my.js'
+import { officersRouter } from './routes/officers.js'
 import { seedDatabase } from './seed.js'
+
+// src/boot.js calls initializeDatabase() before importing this module. If
+// something imported index.js directly, this reports exactly that instead of
+// failing later with a null handle.
+const db = requireDatabase()
 
 const seeded = seedDatabase()
 const adminSeed = ensureAdminUser()
@@ -79,6 +86,18 @@ app.use('/api/chat', requireAuth, requireRole('citizen'), chatRouter)
 app.use('/api/grievances', requireAuth, requireAdmin, grievancesRouter)
 app.use('/api/agents', requireAuth, requireAdmin, agentsRouter)
 app.use('/api/analytics', requireAuth, requireAdmin, analyticsRouter)
+
+// Stage 2B-3. Officer onboarding is ADMIN ONLY: an admin provisions the
+// account and sets its department, and nothing else in the system can change
+// either afterwards.
+app.use('/api/officers', requireAuth, requireAdmin, officersRouter)
+
+// The duplicate decision surface is the one place an OFFICER is served, and
+// the only place a decision can be recorded. Admin and officer are both
+// admitted here and then separated per route: an admin may read everything
+// and decide nothing, an officer may act only inside their own department.
+// A citizen is refused at this mount and has no equivalent route anywhere.
+app.use('/api/duplicates', requireAuth, requireRole('admin', 'officer'), duplicatesRouter)
 
 // Official master data. Categories and departments are readable by both roles
 // (the response is redacted for citizens); the synthetic history corpus and the

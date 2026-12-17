@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // Phase 3F Step 2D — what the retry must NOT change.
@@ -14,24 +12,16 @@ import { after, describe, it } from 'node:test'
 // tried twice. A retry that quietly doubled an agent run or a timeline event
 // would be a far worse bug than the transient failure it was added to survive.
 //
-// TEMPORARY DATABASE ONLY, guarded below before any repository import.
-// src/index.js is never imported and no server is started. fetch is replaced
-// for the whole file and always fails, so nothing reaches a provider.
+// TEMPORARY DATABASE ONLY, established and verified by createTemporaryDatabase
+// before any repository import. src/index.js is never imported and no server
+// is started. fetch is replaced for the whole file and always fails, so
+// nothing reaches a provider.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-llmretry-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'retry.db')
-
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-delete process.env.LANGFUSE_SECRET_KEY
-delete process.env.LLM_API_KEY
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
+const { config, openDatabase } = await createTemporaryDatabase({
+  label: 'llmretry',
+  unsetEnv: ['LANGFUSE_SECRET_KEY', 'LLM_API_KEY'],
+})
 
 // Every attempt fails transiently, so the retry path runs and then exhausts.
 let fetchCalls = 0
@@ -45,7 +35,7 @@ globalThis.fetch = async (url) => {
   return { ok: false, status: 503, headers: {}, json: async () => ({}) }
 }
 
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { getGrievance, getAuditRecords, listAgentRuns } = await import('../src/repository.js')
 const { runIntake } = await import('../src/agents/pipeline.js')
 
@@ -54,8 +44,6 @@ const SYNTHETIC_KEY = 'sk-test-synthetic-never-sent'
 after(() => {
   globalThis.fetch = realFetch
   config.llm.apiKey = ''
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 let counter = 0

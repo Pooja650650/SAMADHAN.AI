@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // Phase 3D — the NOTIFY policy gate, OBSERVE ONLY.
@@ -17,19 +15,9 @@ import { after, describe, it } from 'node:test'
 // identity_hiding flags be set exactly where a test needs them.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-notify-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'notify-policy.db')
+const { openDatabase } = await createTemporaryDatabase({ label: 'notify' })
 
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
-
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { createGrievance, listNotifications, unreadNotificationCount } = await import(
   '../src/repository.js'
 )
@@ -42,8 +30,6 @@ const { evaluatePolicy } = await import('../src/policy/gate.js')
 
 after(() => {
   resetLookups()
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 // ---- synthetic lookups ----------------------------------------------------

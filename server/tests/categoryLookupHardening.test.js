@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // Regression: prototype-chain keys must never be read as a department.
@@ -32,20 +30,12 @@ import { after, describe, it } from 'node:test'
 
 const PROTO_KEYS = ['constructor', '__proto__', 'toString', 'valueOf', 'hasOwnProperty']
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-protokey-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'category-lookup.db')
-
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-delete process.env.LLM_API_KEY
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
+const { config, cleanup, openDatabase } = await createTemporaryDatabase({
+  label: 'protokey',
+  unsetEnv: ['LLM_API_KEY'],
+})
 if (config.llm.apiKey) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
+  cleanup()
   throw new Error('ABORT: an LLM key is configured; this test must not reach a real model.')
 }
 
@@ -63,7 +53,7 @@ globalThis.fetch = async (url, init) => {
   throw new Error(`BLOCKED: unexpected outbound request to ${target}`)
 }
 
-const { closeDatabase } = await import('../src/db.js')
+await openDatabase()
 const { triageWithRules } = await import('../src/agents/triage.js')
 const { triageWithLlm } = await import('../src/llm.js')
 const { runIntake } = await import('../src/agents/pipeline.js')
@@ -72,16 +62,13 @@ const { isTracingEnabled } = await import('../src/observability/langfuse.js')
 
 if (isTracingEnabled()) {
   globalThis.fetch = realFetch
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
+  cleanup()
   throw new Error('ABORT: tracing is enabled; this test must not contact Langfuse.')
 }
 
 after(() => {
   globalThis.fetch = realFetch
   config.llm.apiKey = ''
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 // ---------------------------------------------------------------------------

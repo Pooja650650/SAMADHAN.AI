@@ -15,10 +15,9 @@ import {
   UserPlus,
 } from 'lucide-react'
 import { useAuth } from '../../context/useAuth'
+import { homeFor } from '../../auth/roles'
 
-function homeFor(user) {
-  return user?.role === 'admin' ? '/' : '/user'
-}
+
 
 export default function Register() {
   const { user, register } = useAuth()

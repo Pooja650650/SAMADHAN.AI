@@ -2,6 +2,7 @@ import { config } from '../config.js'
 import { SLA_BY_PRIORITY } from '../constants.js'
 import { getLookups } from '../data/lookupStore.js'
 import { isLlmEnabled, triageWithLlm } from '../llm.js'
+import { observeDuplicates } from '../duplicatePolicy.js'
 import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import {
   addTimelineEvent,
@@ -187,7 +188,7 @@ export async function runIntake(payload, { userId = null } = {}) {
     // stores the official fields, but changes no status, priority, department or
     // assignment. When the official lookups are unavailable this is observe-only
     // (D1) and nothing is enforced.
-    recordAssessment(routed, createdAt, 'triage-agent', trace, rootSpanId)
+    const assessed = recordAssessment(routed, createdAt, 'triage-agent', trace, rootSpanId)
 
     recordAgentRun({
       agent: 'Routing Agent',
@@ -196,6 +197,16 @@ export async function runIntake(payload, { userId = null } = {}) {
       detail: `to ${routing.assignedTo} in ${grievance.department}`,
       createdAt: routing.event.at,
     })
+
+    // Observe-only duplicate detection. LAST, and deliberately so: everything
+    // that owes the citizen something has already happened and been committed.
+    //
+    // It writes at most one audit row and touches neither grievance, so no
+    // status, timeline, notification, assignment or reference number can
+    // change here. The category id comes from the assessment that just ran -
+    // NOT from `routed`, which was read before the policy columns were
+    // written and still carries the pre-assessment value.
+    observeDuplicatesSafely(routed, assessed, createdAt)
 
     finishTrace(false)
     return routed
@@ -340,6 +351,46 @@ async function retriage(id, grievance, trace, rootSpanId, rootAttributes, finish
  * the assessment columns are still stored, but the problem is logged loudly
  * rather than being passed off as a successful audit.
  */
+/**
+ * Observe possible duplicates, and never let that observation cost anything.
+ *
+ * WHY THE ASSESSMENT IS REQUIRED TO HAVE SUCCEEDED. When persistAssessment
+ * failed, the grievance keeps NULL in every policy column and the system does
+ * not actually know this complaint's official category. Searching on a
+ * category id that was never stored would compare a complaint against rows it
+ * has not been shown to belong with, so the honest answer is to observe
+ * nothing - the same D1 reasoning the module itself applies.
+ *
+ * EVERY failure is swallowed. Duplicate observation is the least important
+ * thing that happens during an intake; it must never be the reason a citizen's
+ * complaint fails. The same guarantee notifyWithPolicy gives a notification.
+ *
+ * @returns {object|null} the observation outcome, or null when nothing ran
+ */
+function observeDuplicatesSafely(grievance, assessed, at) {
+  if (assessed?.ok !== true) return null
+
+  try {
+    return observeDuplicates(
+      {
+        id: grievance.id,
+        // From the assessment that just ran, not from the stale row.
+        categoryId: assessed.assessment?.categoryId ?? null,
+        title: grievance.title,
+        description: grievance.description,
+        location: grievance.location,
+        broadLocationTaluka: grievance.broadLocationTaluka ?? null,
+        createdAt: grievance.createdAt,
+      },
+      { actor: 'AI_SYSTEM', at },
+    )
+  } catch (error) {
+    // Only the message. Never complaint text, never a candidate reference.
+    console.warn(`[duplicate-policy] observation skipped: ${error.message}`)
+    return null
+  }
+}
+
 function recordAssessment(grievance, at, agent = 'triage-agent', trace = null, parentSpanId = null) {
   const assessmentStartedAt = Date.now()
   const assessment = assessGrievance(

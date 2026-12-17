@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // Phase 3E — tracing for runReTriage() and runEscalationSweep().
@@ -16,23 +14,17 @@ import { after, describe, it } from 'node:test'
 // Option D keyword tier resolves each fixture unambiguously.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-3e-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'phase3e.db')
-
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-process.env.LANGFUSE_SECRET_KEY = 'sk-lf-fake-key-for-tests-only'
-process.env.LANGFUSE_PROJECT_ID = 'test-project-id'
-process.env.LANGFUSE_BASE_URL = 'https://cloud.langfuse.com'
-delete process.env.LLM_API_KEY
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
+const { config, cleanup, openDatabase } = await createTemporaryDatabase({
+  label: 'phase3e',
+  env: {
+    LANGFUSE_SECRET_KEY: 'sk-lf-fake-key-for-tests-only',
+    LANGFUSE_PROJECT_ID: 'test-project-id',
+    LANGFUSE_BASE_URL: 'https://cloud.langfuse.com',
+    LLM_API_KEY: undefined,
+  },
+})
 if (!config.langfuse.secretKey.startsWith('sk-lf-fake')) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
+  cleanup()
   throw new Error('ABORT: a non-fixture Langfuse secret is configured.')
 }
 
@@ -46,7 +38,7 @@ globalThis.fetch = async (url, init) => {
   return { ok: true, status: 207 }
 }
 
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { createGrievance, getAuditRecords, listReviewQueue } = await import('../src/repository.js')
 const { runReTriage, runEscalationSweep } = await import('../src/agents/pipeline.js')
 const { setLookups, resetLookups } = await import('../src/data/lookupStore.js')
@@ -55,16 +47,13 @@ const { TRACE_ID_PATTERN, isTracingEnabled } = await import('../src/observabilit
 
 if (!isTracingEnabled()) {
   globalThis.fetch = realFetch
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
+  cleanup()
   throw new Error('ABORT: this file requires tracing to be enabled.')
 }
 
 after(() => {
   globalThis.fetch = realFetch
   resetLookups()
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 // ---- synthetic category master -------------------------------------------

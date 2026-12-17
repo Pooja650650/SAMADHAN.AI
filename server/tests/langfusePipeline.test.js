@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // Tracing inside the real intake pipeline, against a TEMPORARY database.
@@ -17,21 +15,12 @@ import { after, describe, it } from 'node:test'
 // against rather than actually sent.
 // ---------------------------------------------------------------------------
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-lfpipe-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'langfuse-pipeline.db')
-
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-// Explicitly absent: this file tests the unconfigured default.
-delete process.env.LANGFUSE_SECRET_KEY
-delete process.env.LANGFUSE_PROJECT_ID
-delete process.env.LLM_API_KEY
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
+// LANGFUSE_* and LLM_API_KEY are explicitly absent: this file tests the
+// unconfigured default.
+const { config, openDatabase } = await createTemporaryDatabase({
+  label: 'lfpipe',
+  unsetEnv: ['LANGFUSE_SECRET_KEY', 'LANGFUSE_PROJECT_ID', 'LLM_API_KEY'],
+})
 
 // ---- global fetch recorder, installed before anything can call out --------
 const networkCalls = []
@@ -41,7 +30,7 @@ globalThis.fetch = async (url, init) => {
   throw new TypeError('fetch failed') // nothing may actually reach the network
 }
 
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { runIntake } = await import('../src/agents/pipeline.js')
 const { getAuditRecords } = await import('../src/repository.js')
 const { isTracingEnabled, TRACE_ID_PATTERN } = await import('../src/observability/langfuse.js')
@@ -49,8 +38,6 @@ const { toAuditContext } = await import('../src/agents/assessment.js')
 
 after(() => {
   globalThis.fetch = realFetch
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 const settle = () => new Promise((resolve) => setImmediate(resolve))

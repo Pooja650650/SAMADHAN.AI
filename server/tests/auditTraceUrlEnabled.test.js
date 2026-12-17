@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import express from 'express'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createTemporaryDatabase } from '../testing/dbIsolation.js'
 
 // ---------------------------------------------------------------------------
 // L-2 end to end, with tracing ENABLED.
@@ -22,23 +20,17 @@ import { after, describe, it } from 'node:test'
 
 const OTLP = 'https://cloud.langfuse.com/api/public/otel/v1/traces'
 
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'samadhan-traceurl-'))
-const TEMP_DB = path.join(TEMP_ROOT, 'trace-url.db')
-
-process.env.DATABASE_PATH = TEMP_DB
-process.env.DATASET_AUTOLOAD = 'false'
-process.env.LANGFUSE_SECRET_KEY = 'sk-lf-fake-key-for-tests-only'
-process.env.LANGFUSE_PROJECT_ID = 'test-project-id'
-process.env.LANGFUSE_BASE_URL = 'https://cloud.langfuse.com'
-delete process.env.LLM_API_KEY
-
-const { config } = await import('../src/config.js')
-if (config.dbPath !== TEMP_DB || !config.dbPath.startsWith(TEMP_ROOT)) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
-  throw new Error(`ABORT: config.dbPath (${config.dbPath}) is not inside the temp directory.`)
-}
+const { config, cleanup, openDatabase } = await createTemporaryDatabase({
+  label: 'traceurl',
+  env: {
+    LANGFUSE_SECRET_KEY: 'sk-lf-fake-key-for-tests-only',
+    LANGFUSE_PROJECT_ID: 'test-project-id',
+    LANGFUSE_BASE_URL: 'https://cloud.langfuse.com',
+    LLM_API_KEY: undefined,
+  },
+})
 if (!config.langfuse.secretKey.startsWith('sk-lf-fake')) {
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
+  cleanup()
   throw new Error('ABORT: a non-fixture Langfuse secret is configured.')
 }
 
@@ -55,7 +47,7 @@ globalThis.fetch = async (url, init) => {
   throw new Error(`BLOCKED: unexpected outbound request to ${target}`)
 }
 
-const { db, closeDatabase } = await import('../src/db.js')
+const { db } = await openDatabase()
 const { requireAdmin, requireAuth } = await import('../src/auth.js')
 const { grievancesRouter } = await import('../src/routes/grievances.js')
 const { HttpError } = await import('../src/errors.js')
@@ -65,8 +57,7 @@ const { TRACE_ID_PATTERN, isTracingEnabled, traceUrl } = await import('../src/ob
 
 if (!isTracingEnabled()) {
   globalThis.fetch = realFetch
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
+  cleanup()
   throw new Error('ABORT: this file requires tracing to be enabled.')
 }
 
@@ -75,8 +66,6 @@ const openServers = new Set()
 after(() => {
   assert.equal(openServers.size, 0, 'every ephemeral test server must be closed')
   globalThis.fetch = realFetch
-  closeDatabase()
-  fs.rmSync(TEMP_ROOT, { recursive: true, force: true })
 })
 
 function makeApp() {
