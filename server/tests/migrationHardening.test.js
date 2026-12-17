@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { after, describe, it } from 'node:test'
 
@@ -362,7 +363,11 @@ describe('R-6: the migration CLI names its target and guards custom ones', () =>
     const r = cli(dbPath, ['--force'])
 
     assert.equal(r.status, 0, `expected success: ${r.stderr}`)
-    assert.match(r.stdout, /applied\. schema version is now 1/)
+    assert.match(
+      r.stdout,
+      new RegExp(`applied\\. schema version is now ${SCHEMA_VERSION}`),
+      'the CLI must report the version it actually reached',
+    )
     assert.ok(tableNames(dbPath).includes('duplicate_decisions'))
     inspect(dbPath, (h) => assert.equal(readSchemaVersion(h), SCHEMA_VERSION))
   })
@@ -411,5 +416,60 @@ describe('R-6: the migration CLI names its target and guards custom ones', () =>
     // And the database is untouched: no schema, version left as we set it.
     assert.deepEqual(tableNames(dbPath), before, 'nothing may have been created')
     inspect(dbPath, (h) => assert.equal(readSchemaVersion(h), SCHEMA_VERSION + 1))
+  })
+
+  it('reports a post-commit FTS repair failure as committed, never as "nothing changed"', () => {
+    // Test-only module loader: redirect ONLY migrate.js's knowledgeBase import
+    // to a stub whose repair function throws. Production source is untouched.
+    // The stub re-exports the real module so the migration itself still runs.
+    const dbPath = tempDb('cli-repair-failure')
+    const root = path.dirname(dbPath)
+    const loaderPath = path.join(root, 'repair-loader.mjs')
+    const stubPath = path.join(root, 'repair-stub.mjs')
+    const migrateUrl = pathToFileURL(path.join(SERVER_ROOT, 'src/migrate.js')).href
+    const stubUrl = pathToFileURL(stubPath).href
+    const realUrl = `${pathToFileURL(path.join(SERVER_ROOT, 'src/data/knowledgeBase.js')).href}?real`
+
+    fs.writeFileSync(
+      loaderPath,
+      `export async function resolve(specifier, context, nextResolve) {\n` +
+        `  if (context.parentURL === ${JSON.stringify(migrateUrl)} && ` +
+        `specifier === './data/knowledgeBase.js') {\n` +
+        `    return { url: ${JSON.stringify(stubUrl)}, shortCircuit: true }\n` +
+        `  }\n` +
+        `  return nextResolve(specifier, context)\n` +
+        `}\n`,
+    )
+    fs.writeFileSync(
+      stubPath,
+      `export * from ${JSON.stringify(realUrl)}\n` +
+        `export function repairKnowledgeBaseIndex() {\n` +
+        `  throw new Error('injected FTS repair failure')\n` +
+        `}\n`,
+    )
+
+    const r = spawnIsolatedNode({
+      args: ['src/migrate.js', '--force'],
+      databasePath: dbPath,
+      cwd: SERVER_ROOT,
+      nodeArgs: ['--experimental-loader', pathToFileURL(loaderPath).href],
+    })
+
+    assert.equal(r.status, 1, 'a repair failure must fail the command')
+    assert.match(r.stdout, /applied\. schema version is now 2/, 'migration must have committed')
+    assert.match(r.stderr, /FAILED: injected FTS repair failure/)
+    assert.match(r.stderr, /schema migration was ALREADY COMMITTED before this failure/)
+    assert.ok(
+      !/before any schema work began/.test(r.stderr),
+      'a post-commit failure must never be described as pre-transaction',
+    )
+    assert.ok(
+      !/rolled back, so nothing was half-applied/.test(r.stderr),
+      'a post-commit failure must never be described as a migration rollback',
+    )
+
+    // The schema really did commit: the repair failure did not roll it back.
+    inspect(dbPath, (h) => assert.equal(readSchemaVersion(h), SCHEMA_VERSION))
+    assert.ok(tableNames(dbPath).includes('kb_documents'))
   })
 })

@@ -111,6 +111,100 @@ const run = (script, databasePath) => {
   return JSON.parse(result.stdout)
 }
 
+/**
+ * Run a child script with a hard wall-clock bound and guaranteed cleanup.
+ *
+ * Node's test runner does not kill a spawned child when a test times out or
+ * throws, so every child launched below goes through this wrapper: SIGTERM,
+ * then SIGKILL if it ignores SIGTERM, and both signals are sent only to the
+ * child this call created. The bounded wait also makes a lost barrier fail as
+ * a clear assertion instead of hanging a safety-critical test.
+ */
+function runManagedChild({ script, databasePath, env, timeoutMs = 15000, signal }) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('child launch was aborted'))
+      return
+    }
+    const child = spawn(process.execPath, ['--input-type=module', '--eval', script], {
+      cwd: SERVER_ROOT,
+      env: buildChildEnv({ databasePath, env }),
+    })
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    let timedOut = false
+    let timer = null
+    let killBackstop = null
+
+    const finish = (err, value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      clearTimeout(killBackstop)
+      signal?.removeEventListener('abort', onAbort)
+      if (err) reject(err)
+      else resolve(value)
+    }
+
+    // SIGTERM first, SIGKILL as a backstop. 'close' may fire after 'exit' when
+    // stdio drains; waiting for it avoids reading a truncated message.
+    const kill = (nextSignal) => {
+      // child.killed only means "kill() was called", not "the process exited".
+      // Checking exitCode/signalCode is what lets the SIGKILL backstop reach a
+      // child that ignored SIGTERM.
+      if (child.exitCode === null && child.signalCode === null) child.kill(nextSignal)
+    }
+    function onAbort() {
+      kill('SIGTERM')
+      killBackstop = setTimeout(() => kill('SIGKILL'), 2000)
+      killBackstop.unref()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    timer = setTimeout(() => {
+      timedOut = true
+      onAbort()
+    }, timeoutMs)
+    timer.unref()
+
+    child.stdout.on('data', (chunk) => (stdout += chunk))
+    child.stderr.on('data', (chunk) => (stderr += chunk))
+    child.on('error', (error) => finish(error))
+    child.on('close', (code, closeSignal) => {
+      finish(
+        timedOut
+          ? new Error(`child timed out after ${timeoutMs}ms (signal=${closeSignal}): ${stderr}`)
+          : null,
+        { code, signal: closeSignal, stdout, stderr },
+      )
+    })
+  })
+}
+
+/**
+ * Bounded wait for files written by child processes. Returns false on timeout
+ * rather than hanging; callers decide what assertion that should become.
+ */
+async function waitForFiles(files, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
+  while (!files.every((file) => fs.existsSync(file))) {
+    if (Date.now() >= deadline) return false
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  return true
+}
+
+/** Returns the first file that appears, or null on timeout. */
+async function waitForEither(files, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs
+  while (true) {
+    const found = files.find((file) => fs.existsSync(file))
+    if (found) return found
+    if (Date.now() >= deadline) return null
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}
+
 // ===========================================================================
 
 describe('capability: identity, not shape', () => {
@@ -355,10 +449,42 @@ const HOLD_LOCK = `
   process.stdout.write('released')
 `
 
-/** Waits for a barrier file, then initializes - used to force overlap. */
-const BARRIER_THEN_INIT = `
+/**
+ * Deterministic concurrency instrumentation, confined to the child process.
+ *
+ * It wraps node:sqlite's exec BEFORE db.js is imported and pauses only at the
+ * exact `BEGIN IMMEDIATE` statement. The parent therefore knows when both
+ * children have reached the migration lock, releases them together, and keeps
+ * the winner paused until the loser is demonstrably blocked on SQLite's lock.
+ * No production module is modified and no test seam is added to db.js.
+ */
+const DETERMINISTIC_INIT = `
   const fs = await import('node:fs')
-  while (!fs.existsSync(process.env.BARRIER_FILE)) { /* spin until released */ }
+  const path = await import('node:path')
+  const { DatabaseSync } = await import('node:sqlite')
+
+  const dir = process.env.HOOK_DIR
+  const id = process.env.CHILD_ID
+  const hookFile = (name) => path.join(dir, name)
+  const waitFor = (name) => {
+    const deadline = Date.now() + 10_000
+    while (!fs.existsSync(hookFile(name))) {
+      if (Date.now() > deadline) throw new Error('timed out waiting for ' + name)
+    }
+  }
+
+  const originalExec = DatabaseSync.prototype.exec
+  DatabaseSync.prototype.exec = function (sql, ...args) {
+    if (sql === 'BEGIN IMMEDIATE') {
+      fs.writeFileSync(hookFile('begin-' + id), 'ready')
+      waitFor('begin-release')
+      const result = originalExec.call(this, sql, ...args)
+      fs.writeFileSync(hookFile('locked-' + id), 'ready')
+      waitFor('continue-' + id)
+      return result
+    }
+    return originalExec.call(this, sql, ...args)
+  }
 ${INIT_WITH_CAPABILITY}
 `
 
@@ -432,53 +558,77 @@ describe('a process waits for a lock it cannot take', () => {
 describe('two processes migrating the same database at once', () => {
   it('exactly one migrates, the other waits and finds the work done', async () => {
     const dbPath = tempDb('concurrent')
-    // A barrier both children spin on, released only once BOTH are running,
-    // so the result does not depend on process startup timing.
-    const barrier = path.join(path.dirname(dbPath), 'go')
+    // Establish WAL mode BEFORE the two children start. Switching journal mode
+    // writes the file header; doing that in both children at once can fail with
+    // "database is locked" before either reaches the migration lock, which is
+    // an unrelated startup race rather than the migration race under test.
+    inspect(dbPath, (h) => {
+      h.exec('PRAGMA busy_timeout = 10000;')
+      h.exec('PRAGMA journal_mode = WAL;')
+    })
+    const hookDir = path.join(path.dirname(dbPath), 'hooks')
+    fs.mkdirSync(hookDir, { recursive: true })
+    const hookFile = (name) => path.join(hookDir, name)
+    const controller = new AbortController()
+    let running = []
 
-    const launch = () =>
-      new Promise((resolve) => {
-        const child = spawn(
-          process.execPath,
-          ['--input-type=module', '--eval', BARRIER_THEN_INIT],
-          {
-            cwd: SERVER_ROOT,
-            env: buildChildEnv({ databasePath: dbPath, env: { BARRIER_FILE: barrier } }),
-          },
-        )
-        let stdout = ''
-        let stderr = ''
-        child.stdout.on('data', (c) => (stdout += c))
-        child.stderr.on('data', (c) => (stderr += c))
-        child.on('close', (code) => resolve({ code, stdout, stderr }))
-      })
+    try {
+      const launch = (id) =>
+        runManagedChild({
+          script: DETERMINISTIC_INIT,
+          databasePath: dbPath,
+          env: { HOOK_DIR: hookDir, CHILD_ID: id },
+          timeoutMs: 30000,
+          signal: controller.signal,
+        })
 
-    const running = [launch(), launch()]
+      running = [launch('a'), launch('b')]
 
-    // Both children are now spinning on the barrier. Releasing it here - after
-    // both exist - is what makes the overlap real rather than incidental.
-    await new Promise((r) => setTimeout(r, 300))
-    fs.writeFileSync(barrier, 'go')
+      // Both children stop at BEGIN IMMEDIATE before either can commit.
+      assert.ok(
+        await waitForFiles([hookFile('begin-a'), hookFile('begin-b')], 10000),
+        'both children must reach the migration lock before the race is released',
+      )
+      fs.writeFileSync(hookFile('begin-release'), 'go')
 
-    const results = await Promise.all(running)
+      // Hold whichever child wins inside its transaction until the loser is
+      // provably waiting on SQLite's lock, then let both finish. Which PID wins
+      // is irrelevant; the observable ordering is what matters.
+      const winner = await waitForEither([hookFile('locked-a'), hookFile('locked-b')])
+      assert.ok(winner, 'one child must take the migration lock')
+      const winnerId = path.basename(winner).replace('locked-', '')
+      const loserId = winnerId === 'a' ? 'b' : 'a'
+      fs.writeFileSync(hookFile(`continue-${winnerId}`), 'go')
+      assert.ok(
+        await waitForFiles([hookFile(`locked-${loserId}`)]),
+        'the loser must acquire the lock only after the winner commits',
+      )
+      fs.writeFileSync(hookFile(`continue-${loserId}`), 'go')
 
-    for (const r of results) {
-      assert.equal(r.code, 0, `child exited ${r.code}: ${r.stderr}`)
+      const results = await Promise.all(running)
+      for (const r of results) {
+        assert.equal(r.code, 0, `child exited ${r.code}: ${r.stderr}`)
+      }
+
+      const parsed = results.map((r) => JSON.parse(r.stdout))
+      for (const p of parsed) {
+        assert.equal(p.ok, true, `a concurrent migration failed: ${p.message}`)
+        assert.equal(p.version, SCHEMA_VERSION)
+      }
+
+      const migrated = parsed.filter((p) => p.migrated).length
+      assert.equal(migrated, 1, 'exactly one process may perform the migration')
+
+      // And the result is a single, correct schema - not a doubled one.
+      const tables = tableNames(dbPath)
+      assert.equal(new Set(tables).size, tables.length, 'no table was created twice')
+      assert.ok(tables.includes('duplicate_decisions'))
+      inspect(dbPath, (h) => assert.equal(readSchemaVersion(h), SCHEMA_VERSION))
+    } finally {
+      // Covers assertion failures and bounded-wait timeouts: no child is left
+      // spinning on a hook or holding a SQLite lock after this test ends.
+      controller.abort()
+      await Promise.allSettled(running)
     }
-
-    const parsed = results.map((r) => JSON.parse(r.stdout))
-    for (const p of parsed) {
-      assert.equal(p.ok, true, `a concurrent migration failed: ${p.message}`)
-      assert.equal(p.version, SCHEMA_VERSION)
-    }
-
-    const migrated = parsed.filter((p) => p.migrated).length
-    assert.equal(migrated, 1, 'exactly one process may perform the migration')
-
-    // And the result is a single, correct schema - not a doubled one.
-    const tables = tableNames(dbPath)
-    assert.equal(new Set(tables).size, tables.length, 'no table was created twice')
-    assert.ok(tables.includes('duplicate_decisions'))
-    inspect(dbPath, (h) => assert.equal(readSchemaVersion(h), SCHEMA_VERSION))
   })
 })

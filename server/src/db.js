@@ -6,6 +6,7 @@ import { ALLOW_APP_DB_ENV, PROTECTED_DB_PATH, isProtectedDbPath } from './dbPath
 import {
   SCHEMA_VERSION,
   applyPhase1MigrationBody,
+  applyPhase2MigrationBody,
   readSchemaVersion,
   writeSchemaVersion,
 } from './data/migrations.js'
@@ -260,8 +261,12 @@ function migrateIfNeeded(handle, capability, targetIsProtected) {
       )
     }
 
+    // Every version's body in order, all inside this one transaction. Each is
+    // idempotent, so a database at 0 and a database at 1 both end at
+    // SCHEMA_VERSION without any per-version branching.
     applyBaseSchema(handle)
     const applied = applyPhase1MigrationBody(handle)
+    applied.knowledgeBase = applyPhase2MigrationBody(handle)
     writeSchemaVersion(handle, SCHEMA_VERSION)
 
     handle.exec('COMMIT')

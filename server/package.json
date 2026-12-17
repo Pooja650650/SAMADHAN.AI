@@ -7,6 +7,7 @@
     "dev": "node --watch src/boot.js",
     "start": "node src/boot.js",
     "migrate": "node src/migrate.js",
+    "kb:ingest": "node src/kbIngestCli.js",
     "test": "node --test"
   },
   "dependencies": {

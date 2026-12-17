@@ -24,6 +24,7 @@ const { SCHEMA_VERSION } = await import('./data/migrations.js')
 const { PROTECTED_DB_PATH, isProtectedDbPath } = await import('./dbPath.js')
 const { config } = await import('./config.js')
 const { initializeDatabase, closeDatabase } = await import('./db.js')
+const { repairKnowledgeBaseIndex } = await import('./data/knowledgeBase.js')
 
 const list = (label, values) => {
   if (!values || values.length === 0) return
@@ -32,6 +33,15 @@ const list = (label, values) => {
 
 const forced = process.argv.slice(2).includes('--force')
 let refused = false
+
+// Exactly one of these describes where a failure happened. The catch below
+// must not say "nothing was changed" once a migration has committed, nor claim
+// a rolled-back transaction for a failure that happened afterwards.
+//   none       - guard refusal, before any connection was opened
+//   migration  - inside the migration transaction
+//   committed  - migration settled; reporting its outcome
+//   repair     - migration settled; now repairing the lexical index
+let failureStage = 'none'
 
 try {
   console.log(`[migrate] target database: ${config.dbPath}`)
@@ -63,9 +73,16 @@ try {
     }
   }
 
-  const { migration } = refused
-    ? { migration: null }
+  // From here on the schema is being examined. If initializeDatabase throws
+  // from inside its transaction, it carries migrationTransactionStarted.
+  failureStage = 'migration'
+  const { db, migration } = refused
+    ? { db: null, migration: null }
     : initializeDatabase({ migrationCapability: createProductionMigrationCapability() })
+
+  // Any failure after this point happens with the migration already settled,
+  // whether it applied changes or found the version already current.
+  failureStage = 'committed'
 
   if (refused) {
     // Nothing further to report; the refusal above is the whole outcome.
@@ -75,6 +92,23 @@ try {
     list('grievance columns added', migration.applied?.columnsAdded)
     list('user columns added', migration.applied?.userColumnsAdded)
     list('indexes created', migration.applied?.indexesCreated)
+
+    // Schema version 2 reports separately: its objects are a knowledge base,
+    // not more of the official-dataset foundation, and an operator should see
+    // which of the two actually changed.
+    const kb = migration.applied?.knowledgeBase
+    if (kb) {
+      list('knowledge-base tables created', kb.tablesCreated)
+      list('knowledge-base indexes created', kb.indexesCreated)
+      if (kb.ftsCreated) console.log('  knowledge-base lexical index: created')
+      if (!kb.ftsAvailable) {
+        console.warn(
+          '  knowledge-base lexical index: SKIPPED - FTS5 is not available in this ' +
+            'runtime. The tables exist and ingestion will work; lexical search will not.',
+        )
+      }
+    }
+
     const nothing =
       (migration.applied?.tablesCreated?.length ?? 0) === 0 &&
       (migration.applied?.columnsAdded?.length ?? 0) === 0 &&
@@ -88,20 +122,49 @@ try {
   } else {
     console.log(`[migrate] nothing to do. already at schema version ${migration.version}.`)
   }
+
+  // THE LEXICAL INDEX IS REPAIRED EVEN WHEN NOTHING MIGRATED.
+  //
+  // A database migrated on a runtime without FTS5 still records the schema
+  // version, so migrateIfNeeded short-circuits for ever and the index would
+  // never appear - not even on a runtime that supports it. This is the
+  // explicit repair path: idempotent, so an intact index costs two catalogue
+  // lookups and reports nothing.
+  if (!refused) {
+    failureStage = 'repair'
+    const index = repairKnowledgeBaseIndex(db)
+    if (!index.available) {
+      console.warn(
+        '[migrate] knowledge-base lexical index: still unavailable - this runtime has no ' +
+          'FTS5. Ingestion works; lexical search does not. Re-run this command on a ' +
+          'runtime with FTS5 to build it.',
+      )
+    } else if (index.created || index.triggerCreated) {
+      console.log(
+        `[migrate] knowledge-base lexical index repaired (table=${index.created}, ` +
+          `trigger=${index.triggerCreated}); rebuilt over ${index.indexed} existing chunks.`,
+      )
+    }
+  }
 } catch (error) {
   console.error(`[migrate] FAILED: ${error.message}`)
-  // Only claim transactional safety when a transaction actually existed.
-  // Telling the operator "nothing was half-applied" about a transaction that
-  // never began is a guarantee this command did not make.
-  //
-  // The two failure shapes differ:
-  //
-  //   - A PATH-GUARD refusal is thrown before the connection is opened, so no
-  //     transaction exists and the flag is absent.
-  //   - A FUTURE-SCHEMA-VERSION rejection happens after the connection is open
-  //     and after BEGIN IMMEDIATE, so a transaction DID exist and was rolled
-  //     back. It carries the flag and is reported as a rollback.
-  if (error?.migrationTransactionStarted) {
+  // Four distinct failure shapes, each with a different truth about the
+  // database. The stage is tracked by this command, not guessed from the
+  // error: a repair failure carries no migrationTransactionStarted flag at
+  // all, and saying "nothing was changed" for it would be a lie.
+  if (failureStage === 'repair') {
+    console.error(
+      '[migrate] schema migration was ALREADY COMMITTED before this failure. ' +
+        'The failure happened during lexical-index repair; that repair ran in ' +
+        'its own savepoint and was rolled back, but the schema changes stand. ' +
+        'Re-run this command to complete the repair.',
+    )
+  } else if (failureStage === 'committed') {
+    console.error(
+      '[migrate] schema migration was ALREADY COMMITTED before this failure. ' +
+        'The schema changes stand; re-run this command to finish the post-migration work.',
+    )
+  } else if (error?.migrationTransactionStarted) {
     console.error(
       '[migrate] the schema changes run in a single transaction, which was rolled ' +
         'back, so nothing was half-applied.',

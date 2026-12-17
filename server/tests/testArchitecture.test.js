@@ -216,27 +216,46 @@ describe('architecture: isolation goes through the central helper', () => {
 })
 
 describe('architecture: the application opt-in never leaks into tests', () => {
-  // The two helper self-tests legitimately set it, to prove it is stripped.
-  // Any OTHER file doing so is the exact mistake the Phase 1 guard exists to
-  // prevent, so the allowlist is asserted to be exactly these two.
-  const ALLOWED = ['childProcessHelper.test.js', 'dbIsolationHelper.test.js']
+  // A file may NAME the opt-in only to prove something about how it is
+  // constrained. Any other file doing so is the exact mistake the Phase 1
+  // guard exists to prevent.
+  //
+  // Each entry carries the claim that file must actually make, so being on the
+  // list is not a free pass: an allowlisted file that stops proving its point
+  // fails the second test below.
+  const ALLOWED = Object.freeze({
+    // Prove the child helper strips an inherited opt-in.
+    'childProcessHelper.test.js': /assert\.equal\([^)]*SAMADHAN_ALLOW_APP_DB[^)]*,\s*undefined/s,
+    // Prove the isolation helper strips it from the test process.
+    'dbIsolationHelper.test.js': /assert\.equal\([^)]*SAMADHAN_ALLOW_APP_DB[^)]*,\s*undefined/s,
+    // Names it only inside source-matching patterns, to prove the ingestion
+    // command sets it under --force and nowhere else. It never assigns one.
+    'kbIngestCli.test.js': /exactly one assignment, and it is the guarded one/,
+  })
 
-  it('only the helper self-tests mention setting it', () => {
+  const ALLOWED_NAMES = Object.freeze(Object.keys(ALLOWED).sort())
+
+  it('only the allowlisted suites mention setting it', () => {
     const setters = testFiles
       .filter((name) => /SAMADHAN_ALLOW_APP_DB\s*[:=]/.test(read(path.join(HERE, name))))
       .sort()
-    assert.deepEqual(setters, ALLOWED)
+    assert.deepEqual(setters, ALLOWED_NAMES)
   })
 
-  it('those two assert that it is REMOVED, never honoured', () => {
-    for (const name of ALLOWED) {
-      const source = read(path.join(HERE, name))
-      assert.match(
-        source,
-        /assert\.equal\([^)]*SAMADHAN_ALLOW_APP_DB[^)]*,\s*undefined/s,
-        `${name} must assert the opt-in is stripped`,
-      )
+  it('each of them proves the specific claim that earned it a place', () => {
+    for (const [name, required] of Object.entries(ALLOWED)) {
+      assert.match(read(path.join(HERE, name)), required, `${name} no longer proves its claim`)
     }
+  })
+
+  it('no allowlisted suite actually assigns the opt-in to a live process', () => {
+    // The helper self-tests assign it deliberately, to prove it is stripped
+    // again; the ingestion suite must not assign it at all.
+    const source = read(path.join(HERE, 'kbIngestCli.test.js'))
+    assert.ok(
+      !/process\.env\.SAMADHAN_ALLOW_APP_DB\s*=/.test(source),
+      'the ingestion suite must only match on source text, never set the opt-in',
+    )
   })
 
   it('the child-process helper strips it unconditionally, as the LAST step', () => {
@@ -442,6 +461,24 @@ describe('architecture: who may authorize a migration', () => {
   it('only the suites that test the mechanism name a capability factory', () => {
     // Everything else must obtain its database through createTemporaryDatabase,
     // which scopes the capability to its own disposable file.
+    //
+    // The allowlist is exact, so a NEW file minting a capability fails this
+    // test and has to justify itself here. Each entry needs a reason:
+    //
+    //   migrationAuthorization  tests the authorization mechanism itself
+    //   migrationHardening      tests its corrective hardening
+    //   knowledgeBaseSchema     needs a child process at a known schema
+    //                           version to prove the 1 -> 2 upgrade path
+    //   kbIngestCli             needs an already-migrated temporary database
+    //                           to ingest into, and asserts that the ingestion
+    //                           command itself carries NO capability
+    const ALLOWED = [
+      'kbIngestCli.test.js',
+      'knowledgeBaseSchema.test.js',
+      'migrationAuthorization.test.js',
+      'migrationHardening.test.js',
+    ]
+
     const named = testFileList
       // This file names them in the rules above; excluding it keeps the rule
       // about suites that USE a capability, not about the one enforcing it.
@@ -449,7 +486,7 @@ describe('architecture: who may authorize a migration', () => {
       .filter((file) => /create(Production|Test)MigrationCapability/.test(read(file)))
       .map((file) => path.basename(file))
       .sort()
-    assert.deepEqual(named, ['migrationAuthorization.test.js', 'migrationHardening.test.js'])
+    assert.deepEqual(named, ALLOWED)
   })
 
   it('ordinary startup carries no migration authority at all', () => {
@@ -478,5 +515,101 @@ describe('architecture: who may authorize a migration', () => {
       !/process\.env/.test(source),
       'an environment variable is inherited by children; a token is not',
     )
+  })
+})
+
+// ---------------------------------------------------------------------------
+// RV-7: the knowledge base is split into tiers, and Tier B is officer-only.
+//
+// These rules exist because the leak they prevent is a FUTURE one. There is no
+// retrieval surface yet; the point is that building one has to pass through
+// here first.
+// ---------------------------------------------------------------------------
+
+describe('architecture: Tier B never escapes through a query or a route', () => {
+  const KB_MODULE = path.join(SRC_ROOT, 'data', 'knowledgeBase.js')
+
+  /**
+   * Every string literal in a source file, comments removed first so that
+   * prose about SQL is never mistaken for SQL.
+   */
+  const stringLiterals = (source) => [
+    ...stripComments(source)
+      .matchAll(/`[^`]*`|'[^'\n]*'|"[^"\n]*"/g),
+  ].map((match) => match[0])
+
+  /** Literals that read from a knowledge-base table. */
+  const kbQueries = () => {
+    const found = []
+    for (const file of sourceFiles()) {
+      for (const literal of stringLiterals(read(file))) {
+        if (/FROM\s+kb_(documents|chunks)/i.test(literal)) {
+          found.push({ file: relativeToServer(file), literal })
+        }
+      }
+    }
+    return found
+  }
+
+  it('there are knowledge-base queries to check', () => {
+    // Guards against the rule below passing vacuously if the tables are
+    // renamed or the queries are built some other way.
+    assert.ok(kbQueries().length >= 5, 'the rule must have something to assert about')
+  })
+
+  it('every knowledge-base read constrains tier, or names ONE document', () => {
+    // The two legitimate shapes:
+    //
+    //   a SEARCH - the caller supplies the filter - must constrain `tier` in
+    //   the SAME statement, so Tier B text is never loaded into the process
+    //   and filtered afterwards in JavaScript;
+    //
+    //   a BY-IDENTIFIER read - "the chunks of document 7" - is not retrieval.
+    //   The caller already holds the identifier and was authorised upstream.
+    const offenders = kbQueries()
+      .filter(({ literal }) => !/\btier\b/i.test(literal))
+      .filter(({ literal }) => !/\b(document_id|id)\s*=\s*\?/i.test(literal))
+      .map(({ file, literal }) => `${file}: ${literal.replace(/\s+/g, ' ').slice(0, 90)}`)
+
+    assert.deepEqual(
+      offenders,
+      [],
+      'an unconstrained knowledge-base read can return Tier B rows to a citizen-facing caller',
+    )
+  })
+
+  it('no route touches the knowledge base yet', () => {
+    // Adding a retrieval endpoint must FAIL this test, so that whoever adds it
+    // reads the tier contract in knowledgeBase.js before shipping it.
+    const offenders = sourceFiles()
+      .filter((file) => relativeToServer(file).startsWith('src/routes/'))
+      .filter((file) => /kb_(documents|chunks)|knowledgeBase\.js/.test(stripComments(read(file))))
+      .map(relativeToServer)
+
+    assert.deepEqual(
+      offenders,
+      [],
+      'a route reaching the knowledge base needs an explicit tier decision first',
+    )
+  })
+
+  it('the tier contract is written down where the queries are', () => {
+    // A comment is weak enforcement on its own, which is why the rules above
+    // exist; but it is what tells the next author WHY they failed one.
+    const source = read(KB_MODULE)
+    assert.match(source, /THE TIER CONTRACT FOR RETRIEVAL/, 'the contract must stay in the module')
+    assert.match(source, /must constrain `tier` IN SQL/)
+    assert.match(source, /citizen-facing projections must filter by tier/)
+  })
+
+  it('ingestion never reads citizen-written complaint text', () => {
+    // Tier B is built from resolution_text alone. complaint_text is written by
+    // the citizen and must not become officer-searchable knowledge.
+    const source = stripComments(read(path.join(SRC_ROOT, 'data', 'kbIngest.js')))
+    assert.ok(
+      !/complaint_text/.test(source),
+      'kbIngest must not name complaint_text anywhere, not even in a projection',
+    )
+    assert.match(source, /resolution_text/, 'and it does read the resolution')
   })
 })

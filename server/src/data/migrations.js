@@ -26,6 +26,7 @@ import {
   DUPLICATE_SUGGESTIONS_INDEXES,
   DUPLICATE_SUGGESTIONS_TABLE,
 } from './duplicateSuggestions.js'
+import { createKnowledgeBaseSchema } from './knowledgeBase.js'
 
 /** Tables created by this migration, in creation order. */
 export const NEW_TABLES = [
@@ -230,10 +231,17 @@ function hasTable(db, name) {
  * The schema version this code expects, recorded in PRAGMA user_version.
  *
  * 0 means "never migrated by this mechanism" - which includes a brand-new file
- * AND a database created before the version marker existed. Both are brought
- * to 1 by the same idempotent migration, so treating them alike is safe.
+ * AND a database created before the version marker existed.
+ *
+ *   1  official dataset foundation, audit log, duplicate suggestions/decisions
+ *   2  knowledge base for retrieval (kb_documents, kb_chunks, kb_chunks_fts)
+ *
+ * Every version's migration is additive and idempotent, so a database at 0 and
+ * a database at 1 are both brought to 2 by running the bodies in order. There
+ * is no per-version branching to get wrong: running an already-applied body
+ * creates nothing and reports nothing.
  */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 /** Reads PRAGMA user_version. Returns 0 when it has never been set. */
 export function readSchemaVersion(db) {
@@ -328,6 +336,41 @@ export function applyPhase1MigrationBody(db) {
  *
  * @returns {{ tablesCreated: string[], columnsAdded: string[], userColumnsAdded: string[], indexesCreated: string[] }}
  */
+/**
+ * Schema version 2: the knowledge base. Transaction-neutral, like the Phase 1
+ * body, so db.js can run both inside its single BEGIN IMMEDIATE.
+ *
+ * Strictly additive: two new tables, their indexes, and an optional FTS5 index.
+ * It reads nothing, changes no existing table and touches no existing row.
+ *
+ * @returns {{tablesCreated: string[], indexesCreated: string[], ftsCreated: boolean, ftsAvailable: boolean}}
+ */
+export function applyPhase2MigrationBody(db, options = {}) {
+  return createKnowledgeBaseSchema(db, options)
+}
+
+/**
+ * Applies schema version 2 in a transaction of its own. Idempotent.
+ *
+ * The public entry point, mirroring applyPhase1Migration: a caller holding its
+ * own transaction should use applyPhase2MigrationBody instead.
+ */
+export function applyPhase2Migration(db, options = {}) {
+  db.exec('BEGIN')
+  try {
+    const applied = applyPhase2MigrationBody(db, options)
+    db.exec('COMMIT')
+    return applied
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* transaction already resolved */
+    }
+    throw error
+  }
+}
+
 export function applyPhase1Migration(db) {
   db.exec('BEGIN')
   try {
