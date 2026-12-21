@@ -14,6 +14,7 @@ import { authRouter } from './routes/auth.js'
 import { chatRouter } from './routes/chat.js'
 import { duplicatesRouter } from './routes/duplicates.js'
 import { grievancesRouter } from './routes/grievances.js'
+import { knowledgeRouter } from './routes/knowledge.js'
 import { createMasterRouters } from './routes/master.js'
 import { myRouter } from './routes/my.js'
 import { officersRouter } from './routes/officers.js'
@@ -98,6 +99,17 @@ app.use('/api/officers', requireAuth, requireAdmin, officersRouter)
 // and decide nothing, an officer may act only inside their own department.
 // A citizen is refused at this mount and has no equivalent route anywhere.
 app.use('/api/duplicates', requireAuth, requireRole('admin', 'officer'), duplicatesRouter)
+
+// Phase 4.4 knowledge retrieval. OFFICER ONLY, and officer only by MOUNT, so
+// no individual route can be reached by anyone else through a forgotten guard.
+//
+// An admin is excluded deliberately: Tier B is scoped by department, admins
+// have none, and admitting them would mean either an unscoped officer-only
+// search or a route that silently returns nothing. A citizen is excluded for
+// the obvious reason - Tier B is historical grievance material and never
+// citizen-facing. Retrieval returns evidence and decides nothing; it writes
+// nothing, and it is not consulted by the policy gate.
+app.use('/api/knowledge', requireAuth, requireRole('officer'), knowledgeRouter)
 
 // Official master data. Categories and departments are readable by both roles
 // (the response is redacted for citizens); the synthetic history corpus and the

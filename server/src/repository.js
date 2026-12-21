@@ -708,6 +708,29 @@ export function findUserById(id) {
   return mapUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id))
 }
 
+/**
+ * The department recorded for one user, read FRESH FROM THE DATABASE.
+ *
+ * WHY THIS EXISTS ALONGSIDE req.user.departmentId. The session projection is
+ * already server-side and already trustworthy, so this is not a correction -
+ * it is a narrowing. Phase 4.4 retrieval scopes officer-only knowledge by
+ * department, and the value that does the scoping is read here, by the
+ * authenticated user id, from the users table: one column, one row, no body,
+ * no header, no parameter a caller can influence.
+ *
+ * Deliberately mirrors getGrievanceDepartmentId rather than reusing
+ * findUserById, for the same reason that function exists: the password hash
+ * and every other column stay out of a value used only for authorization.
+ *
+ * Returns null when the user does not exist or belongs to no department. NULL
+ * means "cannot be scoped", and every caller must fail closed on it.
+ */
+export function getUserDepartmentId(userId) {
+  const row = db.prepare('SELECT department_id FROM users WHERE id = ?').get(userId)
+  const value = row?.department_id
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+}
+
 export function updateUser(id, fields) {
   const columns = []
   const values = []

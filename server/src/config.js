@@ -54,6 +54,24 @@ if (!isAutomatedTest) {
   // A live model key would turn rule-engine tests into billed API calls.
   delete process.env.LLM_API_KEY
 
+  // THE SAME HAZARD, FOR EMBEDDINGS - and a worse one. An embedding call sends
+  // the QUERY TEXT to the provider, so an inherited credential would not merely
+  // bill a test, it would publish whatever a test searched for. The key is
+  // removed, and a NON-LOOPBACK base URL is discarded in favour of the local
+  // default, exactly as an inherited LANGFUSE_BASE_URL is. A test that needs a
+  // stub server still works: a 127.0.0.1 address is loopback and survives.
+  delete process.env.EMBEDDING_API_KEY
+
+  // Read into a local FIRST, deliberately. configTestIsolation.test.js asserts
+  // that this branch SETS no environment variable, and its check cannot tell a
+  // strict-equality comparison against an inherited value apart from an
+  // assignment to one. Comparing the local keeps that check at full strength
+  // instead of loosening it to accommodate this code.
+  const inheritedEmbeddingUrl = process.env.EMBEDDING_BASE_URL
+  if (typeof inheritedEmbeddingUrl === 'string' && !isLoopbackUrl(inheritedEmbeddingUrl)) {
+    delete process.env.EMBEDDING_BASE_URL
+  }
+
   // Langfuse credentials survive only when the secret announces itself as a
   // fixture. The tests that genuinely exercise tracing set exactly that, and
   // pair it with a mocked fetch; every other test gets no credentials at all
@@ -199,6 +217,77 @@ function readUnitScore(name, raw, fallback) {
   return fallback
 }
 
+/**
+ * Read a positive whole number that has NO safe default.
+ *
+ * WHY NOT readPositiveInt. That helper falls back to a documented default,
+ * which is right for a concurrency limit and wrong for an embedding dimension:
+ * guessing 768 for a model that actually produces 1024 would score every query
+ * against vectors it does not match, and the failure would look like poor
+ * relevance rather than a misconfiguration. Absent or unusable therefore means
+ * "not configured", and semantic retrieval stays off until it is stated.
+ *
+ * Only the NAME of the variable is printed, never its value.
+ */
+function readOptionalPositiveInt(name, raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null
+
+  const value = Number(raw)
+  if (Number.isInteger(value) && value > 0) return value
+
+  console.warn(
+    `[config] ${name} must be a positive whole number. The configured value was ` +
+      'rejected, so semantic retrieval stays disabled.',
+  )
+  return null
+}
+
+/** Request shapes this adapter speaks. Anything else falls back to Ollama. */
+const EMBEDDING_API_STYLES = Object.freeze(['ollama', 'openai'])
+
+function readEmbeddingApiStyle(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return 'ollama'
+  const value = String(raw).trim().toLowerCase()
+  if (EMBEDDING_API_STYLES.includes(value)) return value
+  console.warn(
+    `[config] EMBEDDING_API_STYLE must be one of ${EMBEDDING_API_STYLES.join(', ')}. ` +
+      'The configured value was rejected; using ollama.',
+  )
+  return 'ollama'
+}
+
+/**
+ * Does this URL point at the machine the process is running on?
+ *
+ * THE TIER B BOUNDARY DEPENDS ON THIS. Officer-only historical resolutions may
+ * be embedded locally and must never be sent anywhere else, so "local" has to
+ * be a property the code can decide rather than a promise a caller makes.
+ *
+ * Deliberately NARROW: only an explicit loopback literal or `localhost`
+ * counts. A private LAN address such as 192.168.1.10 is someone ELSE'S
+ * machine, and a hostname that merely happens to resolve to 127.0.0.1 today is
+ * a DNS answer, not a guarantee. Anything this function cannot prove is
+ * treated as remote, which is the fail-closed direction.
+ */
+export function isLoopbackUrl(value) {
+  let url
+  try {
+    url = new URL(String(value))
+  } catch {
+    return false
+  }
+
+  // new URL keeps the brackets on an IPv6 host: 'http://[::1]:11434'.
+  const host = url.hostname.toLowerCase().replace(/^\[/, '').replace(/\]$/, '')
+  if (host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1') return true
+
+  const octets = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (!octets) return false
+  const parts = octets.slice(1).map(Number)
+  if (parts.some((part) => part > 255)) return false
+  return parts[0] === 127 // the whole 127.0.0.0/8 range
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 4000),
   dbPath: path.isAbsolute(rawDatabasePath)
@@ -311,6 +400,58 @@ export const config = {
     // 0..1. NOT a BM25 score: BM25 ranks, this decides. See the orientation
     // note in data/duplicateSearch.js for why the two are kept apart.
     minScore: readUnitScore('DUPLICATE_MIN_SCORE', process.env.DUPLICATE_MIN_SCORE, 0.6),
+  },
+  // Embedding provider for semantic retrieval (Phase 4.4). PROVIDER-AGNOSTIC
+  // and OFF BY DEFAULT: with no EMBEDDING_MODEL and no EMBEDDING_DIM the
+  // adapter reports NOT_CONFIGURED and retrieval runs lexically, exactly as
+  // llm.js falls back to the rule engine with no key.
+  //
+  // THE DEFAULT BASE URL IS LOOPBACK, deliberately. A misconfiguration then
+  // fails closed - nothing is reachable - rather than open, with query text
+  // leaving the machine. Ollama on 11434 is the supported development path.
+  //
+  // Neither the model nor the dimension is guessed. See readOptionalPositiveInt.
+  embedding: {
+    baseUrl: (process.env.EMBEDDING_BASE_URL ?? 'http://127.0.0.1:11434').replace(/\/$/, ''),
+    model: (process.env.EMBEDDING_MODEL ?? '').trim(),
+    dimension: readOptionalPositiveInt('EMBEDDING_DIM', process.env.EMBEDDING_DIM),
+    apiStyle: readEmbeddingApiStyle(process.env.EMBEDDING_API_STYLE),
+    // Empty for a local provider, which needs no credential. Removed entirely
+    // under the test runner - see the isolation block at the top of this file.
+    apiKey: process.env.EMBEDDING_API_KEY ?? '',
+    timeoutMs: readPositiveMs('EMBEDDING_TIMEOUT_MS', process.env.EMBEDDING_TIMEOUT_MS, 15_000),
+    maxConcurrent: readPositiveInt(
+      'EMBEDDING_MAX_CONCURRENT',
+      process.env.EMBEDDING_MAX_CONCURRENT,
+      4,
+    ),
+  },
+  // Hybrid retrieval bounds. Every one of these is a ceiling on work done per
+  // request, which is a latency guarantee for EVERY concurrent request because
+  // node:sqlite is synchronous and blocks the event loop.
+  retrieval: {
+    // Per channel, before fusion. kbRetrieval caps this again at its own hard
+    // MAX_CANDIDATES, so a configured value can lower it but never raise it.
+    candidatesPerChannel: readPositiveInt(
+      'RETRIEVAL_CANDIDATES',
+      process.env.RETRIEVAL_CANDIDATES,
+      50,
+    ),
+    /** Final results after fusion. What an officer is actually asked to read. */
+    maxResults: readPositiveInt('RETRIEVAL_MAX_RESULTS', process.env.RETRIEVAL_MAX_RESULTS, 8),
+    /** RRF rank damping. Larger flattens the curve; 60 is the published default. */
+    rrfK: readPositiveInt('RETRIEVAL_RRF_K', process.env.RETRIEVAL_RRF_K, 60),
+    // A COSINE floor, on 0..1, and deliberately NOT a BM25 floor. BM25 is
+    // unbounded and corpus-dependent - data/duplicateSearch.js measured three
+    // orders of magnitude between two similar pairs on one small corpus - so a
+    // fixed cutoff on it would fire or not fire depending on how many
+    // neighbours happened to be indexed. Cosine is bounded and
+    // corpus-independent, so a threshold on it means the same thing every run.
+    minSimilarity: readUnitScore(
+      'RETRIEVAL_MIN_SIMILARITY',
+      process.env.RETRIEVAL_MIN_SIMILARITY,
+      0.25,
+    ),
   },
   // Policy gate. The threshold is an ENGINEERING choice, not official policy,
   // and it is necessary but never sufficient for automated resolution: rules

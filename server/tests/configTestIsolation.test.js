@@ -321,18 +321,26 @@ describe('H-1: production behaviour is unchanged', () => {
     assert.match(source, /if \(!isAutomatedTest\)/)
   })
 
-  it('the test-only branch touches credentials and nothing else', () => {
+  it('the test-only branch REMOVES credentials and outbound destinations, and sets nothing', () => {
     const source = fs.readFileSync(path.join(SERVER_ROOT, 'src', 'config.js'), 'utf8')
 
     // The flag gates exactly one if/else: its definition plus that one use.
     assert.equal(source.split('isAutomatedTest').length - 1, 2)
 
-    // Isolate the else-branch and confirm it only deletes credential keys.
+    // Isolate the else-branch and confirm it only deletes.
     const branch = source.slice(source.indexOf('} else {'), source.indexOf('export const config'))
-    // One direct delete (the model key); the Langfuse trio goes through the
-    // named list, so it is cleared by the loop rather than three statements.
+    // Direct deletes; the Langfuse trio goes through the named list, so it is
+    // cleared by the loop rather than three statements.
+    //
+    // EMBEDDING_BASE_URL is the one entry here that is NOT a credential, and
+    // it is deliberate. An embedding call sends the QUERY TEXT to whatever
+    // address is configured, so an inherited remote URL would publish what a
+    // test searched for even with no key attached - a strictly worse leak than
+    // a billed call. It is removed only when it is not a loopback address, so
+    // a test that stands up a stub server on 127.0.0.1 is unaffected. This
+    // mirrors the existing treatment of an inherited LANGFUSE_BASE_URL.
     const deleted = [...branch.matchAll(/delete process\.env\.(\w+)/g)].map((m) => m[1])
-    assert.deepEqual(deleted, ['LLM_API_KEY'])
+    assert.deepEqual(deleted, ['LLM_API_KEY', 'EMBEDDING_API_KEY', 'EMBEDDING_BASE_URL'])
     assert.match(branch, /for \(const key of TEST_ISOLATED_LANGFUSE\) delete process\.env\[key\]/)
 
     // The branch only ever deletes; it never assigns a configuration value.

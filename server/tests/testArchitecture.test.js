@@ -578,18 +578,126 @@ describe('architecture: Tier B never escapes through a query or a route', () => 
     )
   })
 
-  it('no route touches the knowledge base yet', () => {
-    // Adding a retrieval endpoint must FAIL this test, so that whoever adds it
-    // reads the tier contract in knowledgeBase.js before shipping it.
-    const offenders = sourceFiles()
-      .filter((file) => relativeToServer(file).startsWith('src/routes/'))
-      .filter((file) => /kb_(documents|chunks)|knowledgeBase\.js/.test(stripComments(read(file))))
-      .map(relativeToServer)
+  // -------------------------------------------------------------------------
+  // SUCCESSOR TO "no route touches the knowledge base yet" (Phase 4.4).
+  //
+  // The original rule existed so that adding a retrieval endpoint would FAIL a
+  // test and force whoever added it to read the tier contract first. Phase 4.4
+  // added one, that rule fired as designed, and it is replaced here rather
+  // than deleted - by a STRICTER one.
+  //
+  // The old rule said "no route may reach the knowledge base". The new rule
+  // says "a route may reach it through exactly one module, which owns the tier
+  // decision". That is narrower in the direction that matters: there is now
+  // precisely one file where tier binding, department scoping, current-version
+  // filtering and citation construction can be got wrong, and the rules below
+  // pin what that file may do.
+  // -------------------------------------------------------------------------
+
+  /** The single module permitted to query the knowledge base for a caller. */
+  const RETRIEVAL_SERVICE = path.join(SRC_ROOT, 'data', 'rag.js')
+
+  /** Knowledge-base modules a route must NOT reach around the service for. */
+  const KB_MODULE_PATTERN = /data[/\\](knowledgeBase|kbRetrieval|kbIngest|embeddingProvider)\.js$/
+
+  it('a route reaches the knowledge base ONLY through data/rag.js', () => {
+    const offenders = []
+
+    for (const file of sourceFiles()) {
+      const relative = relativeToServer(file)
+      if (!relative.startsWith('src/routes/')) continue
+
+      const source = stripComments(read(file))
+
+      // Naming a table means this route would be building its own query, and
+      // therefore owning a tier decision the service exists to own.
+      if (/kb_(documents|chunks)/.test(source)) {
+        offenders.push(`${relative}: names a knowledge-base table directly`)
+      }
+
+      for (const specifier of importedSpecifiers(source)) {
+        if (!specifier.startsWith('.')) continue
+        const resolved = path.resolve(path.dirname(file), specifier)
+        if (KB_MODULE_PATTERN.test(resolved)) {
+          offenders.push(`${relative}: imports ${relativeToServer(resolved)} directly`)
+        }
+      }
+    }
 
     assert.deepEqual(
       offenders,
       [],
-      'a route reaching the knowledge base needs an explicit tier decision first',
+      'a route must go through src/data/rag.js, which binds the tier in SQL before ranking',
+    )
+  })
+
+  it('the rule is not vacuous: a retrieval route exists and uses the service', () => {
+    // Without this, deleting the route would make the rule above pass for the
+    // wrong reason and nobody would notice the surface had gone.
+    const route = path.join(SRC_ROOT, 'routes', 'knowledge.js')
+    assert.ok(fs.existsSync(route), 'the knowledge retrieval route must exist')
+    assert.ok(fs.existsSync(RETRIEVAL_SERVICE), 'the retrieval service must exist')
+    assert.match(
+      read(route),
+      /from '\.\.\/data\/rag\.js'/,
+      'the route must obtain retrieval from the service',
+    )
+  })
+
+  it('the retrieval route never takes a department from the request', () => {
+    // Department is what scopes officer-only knowledge. Reading it from a body
+    // would let a caller nominate which department they would like to be.
+    const source = stripComments(read(path.join(SRC_ROOT, 'routes', 'knowledge.js')))
+    assert.match(source, /getUserDepartmentId\(req\.user\.id\)/, 'it must be read from the session')
+    assert.ok(
+      !/body\.departmentId|body\['departmentId'\]|req\.query\.departmentId/.test(source),
+      'a department must never be read from a request body or query string',
+    )
+  })
+
+  it('retrieval sits OUTSIDE the policy gate and writes nothing', () => {
+    const source = stripComments(read(RETRIEVAL_SERVICE))
+
+    // Retrieval takes no action, so "may this action proceed?" does not apply.
+    // Recording an ALLOW for a search would create an authorisation record a
+    // later reader could mistake for permission to act on what was found.
+    assert.ok(
+      !/policy\/(gate|rules)\.js/.test(source),
+      'retrieval must not consult the policy gate',
+    )
+    assert.ok(
+      !/from '\.\.\/repository\.js'/.test(source),
+      'retrieval must not reach the grievance write paths',
+    )
+    // No statement that could change anything, in any casing.
+    for (const write of [/\bINSERT\s+INTO\b/i, /\bUPDATE\s+\w+\s+SET\b/i, /\bDELETE\s+FROM\b/i]) {
+      assert.ok(!write.test(source), `the retrieval service must contain no ${write}`)
+    }
+  })
+
+  it('the tier reaches SQL as a scalar, never as a caller-supplied list', () => {
+    const retrieval = stripComments(read(path.join(SRC_ROOT, 'data', 'kbRetrieval.js')))
+    // `tier = ?` binds exactly one value. `tier IN (...)` would let a caller
+    // widen one search to cover both tiers, which is the single failure this
+    // whole separation exists to prevent.
+    assert.match(retrieval, /c\.tier = \?/, 'the tier must be bound as one scalar')
+    assert.ok(
+      !/tier\s+IN\s*\(/i.test(retrieval),
+      'a tier list would let one search span both tiers',
+    )
+  })
+
+  it('the embedding provider cannot read the knowledge base', () => {
+    // It takes a string and returns a vector. Keeping it unable to read a
+    // chunk is what makes "Tier B never leaves this machine" enforceable:
+    // it cannot fetch Tier B text even if a caller asked it to.
+    const provider = path.join(SRC_ROOT, 'data', 'embeddingProvider.js')
+    const source = stripComments(read(provider))
+    assert.ok(!/kb_(documents|chunks)/.test(source), 'the provider must name no KB table')
+    assert.ok(!/db\.js/.test(source), 'the provider must not import a database module')
+    assert.ok(
+      !dbReaching.has(provider),
+      'the embedding provider must never reach db.js',
     )
   })
 
