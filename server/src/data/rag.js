@@ -84,6 +84,16 @@ export const CHANNEL_STATUS = Object.freeze({
   UNAVAILABLE: 'UNAVAILABLE',
   /** The channel ran and failed. Distinct from "ran and found nothing". */
   FAILED: 'FAILED',
+  /**
+   * The channel is healthy but this INPUT gives it nothing to do.
+   *
+   * Distinct from UNAVAILABLE on purpose. A query of nothing but stop words
+   * leaves the lexical tokeniser with no terms - that is a fact about the
+   * question, not about the index, and folding the two together reported a
+   * perfectly healthy system as an outage. The semantic channel is unaffected
+   * by stop words and still runs.
+   */
+  NOT_APPLICABLE: 'NOT_APPLICABLE',
 })
 
 /** Why a whole retrieval produced nothing. */
@@ -94,6 +104,15 @@ export const RAG_REASONS = Object.freeze({
   EMPTY_QUERY: 'EMPTY_QUERY',
   DEPARTMENT_REQUIRED: 'DEPARTMENT_REQUIRED',
   NO_RESULTS: 'NO_RESULTS',
+  /**
+   * The query carried nothing the lexical channel could search for - only
+   * stop words - and the semantic channel was not available to compensate.
+   *
+   * NOT an outage, and deliberately separate from ALL_CHANNELS_UNAVAILABLE:
+   * everything is working, the question just has no searchable terms in it.
+   * Conflating the two turned "the and of" into a reported service failure.
+   */
+  NO_SEARCHABLE_TERMS: 'NO_SEARCHABLE_TERMS',
   ALL_CHANNELS_UNAVAILABLE: 'ALL_CHANNELS_UNAVAILABLE',
   /**
    * A row came back carrying a tier that was not asked for. This should be
@@ -145,8 +164,8 @@ export const EVIDENCE_DELIMITER = '<<<KB_EVIDENCE>>>'
 
 const frozenEmpty = Object.freeze([])
 
-function channel(status, reason = null, count = 0) {
-  return Object.freeze({ status, reason, count })
+function channel(status, reason = null, count = 0, truncated = false) {
+  return Object.freeze({ status, reason, count, truncated })
 }
 
 function outcome(over = {}) {
@@ -173,10 +192,11 @@ function outcome(over = {}) {
 /** Map a channel's skip reason onto a channel status. */
 function statusFor(reason) {
   if (reason === null) return CHANNEL_STATUS.OK
+  // The input gave this channel nothing to do. The channel itself is fine.
+  if (reason === RETRIEVAL_REASONS.EMPTY_QUERY) return CHANNEL_STATUS.NOT_APPLICABLE
   if (
     reason === RETRIEVAL_REASONS.INDEX_MISSING ||
-    reason === RETRIEVAL_REASONS.DEPARTMENT_REQUIRED ||
-    reason === RETRIEVAL_REASONS.EMPTY_QUERY
+    reason === RETRIEVAL_REASONS.DEPARTMENT_REQUIRED
   ) {
     return CHANNEL_STATUS.UNAVAILABLE
   }
@@ -256,8 +276,15 @@ export async function retrieveKnowledge(input = {}, context = {}) {
   })
 
   const channels = Object.freeze({
+    // The lexical channel cannot truncate: BM25 ranks IN SQL, so its LIMIT
+    // really does return the best rows rather than the first ones.
     lexical: channel(statusFor(lexical.reason), lexical.reason, lexical.candidates.length),
-    semantic: channel(semantic.status, semantic.reason, semantic.candidates.length),
+    semantic: channel(
+      semantic.status,
+      semantic.reason,
+      semantic.candidates.length,
+      semantic.truncated === true,
+    ),
   })
 
   // --- fail closed on anything that should have been impossible ------------
@@ -272,6 +299,24 @@ export async function retrieveKnowledge(input = {}, context = {}) {
     channels.lexical.status !== CHANNEL_STATUS.OK &&
     channels.semantic.status !== CHANNEL_STATUS.OK
   ) {
+    // NOTHING TO SEARCH FOR IS NOT AN OUTAGE.
+    //
+    // When the only thing standing between this query and the lexical index is
+    // that the query had no searchable terms, the honest answer is "your
+    // question contained nothing to look for", with ok:true - not "retrieval
+    // is unavailable". Reported as the latter, a search for "the and of"
+    // became a service-failure alarm, and once the route maps failures onto
+    // 5xx it would become an HTTP 503 for a perfectly ordinary typo.
+    if (channels.lexical.status === CHANNEL_STATUS.NOT_APPLICABLE) {
+      return outcome({
+        ok: true,
+        tier,
+        departmentId,
+        reason: RAG_REASONS.NO_SEARCHABLE_TERMS,
+        channels,
+      })
+    }
+
     return outcome({
       tier,
       departmentId,
@@ -290,12 +335,18 @@ export async function retrieveKnowledge(input = {}, context = {}) {
 
   const mode = modeFor(channels, lexical.candidates.length, semantic.candidates.length)
 
+  // A TRUNCATED SEMANTIC SCAN IS A DEGRADED SEARCH, even when both channels
+  // ran. The corpus held more vectors than this search was willing to score,
+  // so the best match may never have been looked at - which is exactly the
+  // kind of thing `degraded` exists to disclose.
+  const degraded = mode !== RETRIEVAL_MODES.HYBRID || channels.semantic.truncated
+
   if (fused.length === 0) {
     return outcome({
       tier,
       departmentId,
       mode,
-      degraded: mode !== RETRIEVAL_MODES.HYBRID,
+      degraded,
       reason: RAG_REASONS.NO_RESULTS,
       channels,
       ok: true,
@@ -309,12 +360,12 @@ export async function retrieveKnowledge(input = {}, context = {}) {
     tier,
     departmentId,
     mode,
-    degraded: mode !== RETRIEVAL_MODES.HYBRID,
+    degraded,
     reason: null,
     results: Object.freeze(fused),
     citations,
     channels,
-    confidence: confidenceFor(mode, fused, settings),
+    confidence: confidenceFor(mode, fused, settings, channels.semantic.truncated),
   })
 }
 
@@ -334,6 +385,7 @@ async function runSemanticChannel({ database, scope, query, settings, embedSetti
       status: CHANNEL_STATUS.UNAVAILABLE,
       reason: EMBEDDING_REASONS.TIER_B_REMOTE_REFUSED,
       candidates: [],
+      truncated: false,
     }
   }
 
@@ -343,7 +395,12 @@ async function runSemanticChannel({ database, scope, query, settings, embedSetti
   } catch {
     // embed() is documented never to throw; if a seam does, the channel is
     // simply unavailable. A provider must never fail a request.
-    return { status: CHANNEL_STATUS.FAILED, reason: EMBEDDING_REASONS.NETWORK, candidates: [] }
+    return {
+      status: CHANNEL_STATUS.FAILED,
+      reason: EMBEDDING_REASONS.NETWORK,
+      candidates: [],
+      truncated: false,
+    }
   }
 
   if (!embedded?.ok) {
@@ -357,7 +414,7 @@ async function runSemanticChannel({ database, scope, query, settings, embedSetti
       reason === EMBEDDING_REASONS.TIER_B_REMOTE_REFUSED
         ? CHANNEL_STATUS.UNAVAILABLE
         : CHANNEL_STATUS.FAILED
-    return { status, reason, candidates: [] }
+    return { status, reason, candidates: [], truncated: false }
   }
 
   const found = semanticSearch(database, {
@@ -365,6 +422,9 @@ async function runSemanticChannel({ database, scope, query, settings, embedSetti
     queryVector: embedded.vector,
     model: embedded.model,
     dimension: embedded.dimension,
+    // How many vectors this search may score. kbRetrieval clamps it again at
+    // its own hard ceiling, so configuration can lower it but never raise it.
+    scanBound: settings?.semanticScan,
     minSimilarity: settings?.minSimilarity,
   })
 
@@ -372,6 +432,7 @@ async function runSemanticChannel({ database, scope, query, settings, embedSetti
     status: statusFor(found.reason),
     reason: found.reason,
     candidates: found.candidates,
+    truncated: found.truncated === true,
   }
 }
 
@@ -491,9 +552,12 @@ function modeFor(channels, lexicalCount, semanticCount) {
  * that the best semantic match cleared the configured cosine floor - the only
  * bounded, corpus-independent quantity available.
  */
-function confidenceFor(mode, results, settings) {
+function confidenceFor(mode, results, settings, semanticTruncated = false) {
   if (results.length === 0) return CONFIDENCE.NONE
   if (mode !== RETRIEVAL_MODES.HYBRID) return CONFIDENCE.LOW
+  // The scan bound was reached, so there are vectors this search never scored.
+  // HIGH would be a claim about evidence that was not examined.
+  if (semanticTruncated) return CONFIDENCE.LOW
 
   const floor =
     typeof settings?.minSimilarity === 'number' && Number.isFinite(settings.minSimilarity)

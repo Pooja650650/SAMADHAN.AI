@@ -25,6 +25,7 @@ import {
   isLocalProvider,
 } from '../src/data/embeddingProvider.js'
 import { TIERS } from '../src/data/knowledgeBase.js'
+import { MIN_NORM } from '../src/data/embeddings.js'
 import { config, isLoopbackUrl } from '../src/config.js'
 
 const outbound = []
@@ -379,6 +380,51 @@ describe('4.4.2 failures degrade safely and never fabricate a vector', () => {
         EMBEDDING_REASONS.NON_FINITE,
       )
     }
+  })
+
+  it('L-1: refuses a DEGENERATE zero-norm vector, and names the provider', async () => {
+    // A vector of zeros is finite and correctly sized, so every other check
+    // passes it. Left alone it reaches the corpus scan, where cosine is
+    // undefined against it and EVERY intact row is rejected - reported as
+    // corpus corruption. The fault is the provider's and is named as such.
+    const r = await embed('query', {
+      tier: TIERS.PUBLIC,
+      settings: local(),
+      fetchImpl: ok([0, 0, 0, 0]),
+    })
+    assertNoVector(r, EMBEDDING_REASONS.ZERO_NORM)
+  })
+
+  it('L-1: refuses a vector whose norm is below the floor', async () => {
+    const tiny = MIN_NORM / 10
+    const r = await embed('query', {
+      tier: TIERS.PUBLIC,
+      settings: local(),
+      fetchImpl: ok([tiny, 0, 0, 0]),
+    })
+    assertNoVector(r, EMBEDDING_REASONS.ZERO_NORM)
+  })
+
+  it('L-1: a vector with a real direction is still accepted', async () => {
+    const r = await embed('query', {
+      tier: TIERS.PUBLIC,
+      settings: local(),
+      fetchImpl: ok([1e-6, 0, 0, 0]),
+    })
+    assert.equal(r.ok, true, 'small but directional must not be mistaken for degenerate')
+    assert.equal(r.vector.length, DIM)
+  })
+
+  it('L-1: zero-norm is distinct from non-finite, so the cause is unambiguous', async () => {
+    const zero = await embed('query', {
+      tier: TIERS.PUBLIC, settings: local(), fetchImpl: ok([0, 0, 0, 0]),
+    })
+    const nan = await embed('query', {
+      tier: TIERS.PUBLIC, settings: local(), fetchImpl: ok([1, Number.NaN, 0, 0]),
+    })
+    assert.equal(zero.reason, EMBEDDING_REASONS.ZERO_NORM)
+    assert.equal(nan.reason, EMBEDDING_REASONS.NON_FINITE)
+    assert.notEqual(zero.reason, nan.reason)
   })
 
   it('refuses unusable input before any request', async () => {

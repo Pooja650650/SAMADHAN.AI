@@ -58,6 +58,7 @@ const { RETRIEVAL_MODES, retrieveKnowledge, toCitizenCitations, validateCitation
 )
 const { TIERS, createKnowledgeBaseSchema } = await import('../src/data/knowledgeBase.js')
 const { encodeVector } = await import('../src/data/embeddings.js')
+const { MAX_SCAN_BOUND, semanticSearch } = await import('../src/data/kbRetrieval.js')
 
 const MODEL = 'test-embed'
 const DIM = 4
@@ -544,6 +545,142 @@ describe('security: a poisoned document is evidence, not an instruction', () => 
     for (const row of r.results) assert.equal(row.tier, TIERS.PUBLIC)
     assert.ok(!JSON.stringify(r).includes('H-6006'))
     db.close()
+  })
+})
+
+// ===========================================================================
+// Phase 4.5 - the corrections must not have widened anything
+// ===========================================================================
+
+describe('security: the larger scan bound weakens no filter', () => {
+  /** Tier A and Tier B, two departments, all with identical vectors. */
+  function mixedCorpus() {
+    const db = scratch()
+    const made = {
+      publicNoDept: seed(db, { text: 'public citywide guidance' }),
+      publicD001: seed(db, { text: 'public annexe', departmentId: 'D001' }),
+      publicD002: seed(db, { text: 'public annexe', departmentId: 'D002' }),
+      officerD001: seed(db, {
+        text: 'officer resolution', tier: TIERS.OFFICER, departmentId: 'D001',
+        title: 'Resolution H-7001', sourceFile: 'grievance_history:H-7001',
+      }),
+      officerD002: seed(db, {
+        text: 'officer resolution', tier: TIERS.OFFICER, departmentId: 'D002',
+        title: 'Resolution H-7002', sourceFile: 'grievance_history:H-7002',
+      }),
+    }
+    return { db, made }
+  }
+
+  it('a Tier A scan at the maximum bound still reads NO Tier B vector', async () => {
+    const { db, made } = mixedCorpus()
+
+    const r = semanticSearch(db, {
+      tier: TIERS.PUBLIC,
+      departmentId: 'D001',
+      queryVector: [1, 0, 0, 0],
+      model: MODEL,
+      dimension: DIM,
+      scanBound: MAX_SCAN_BOUND,
+    })
+
+    // Two Tier A rows are in scope: the citywide one and this department's.
+    // The Tier B rows were excluded IN SQL and never decoded.
+    assert.equal(r.scanned, 2, 'only entitled rows may be read, however large the bound')
+    assert.deepEqual(
+      r.candidates.map((c) => c.chunkId).sort((a, b) => a - b),
+      [made.publicNoDept.chunkId, made.publicD001.chunkId].sort((a, b) => a - b),
+    )
+    for (const candidate of r.candidates) assert.equal(candidate.tier, TIERS.PUBLIC)
+    assert.ok(!JSON.stringify(r).includes('H-700'))
+    db.close()
+  })
+
+  it('a Tier B scan at the maximum bound stays inside its own department', async () => {
+    const { db, made } = mixedCorpus()
+
+    const r = semanticSearch(db, {
+      tier: TIERS.OFFICER,
+      departmentId: 'D001',
+      queryVector: [1, 0, 0, 0],
+      model: MODEL,
+      dimension: DIM,
+      scanBound: MAX_SCAN_BOUND,
+    })
+
+    assert.equal(r.scanned, 1, 'another department’s vector must never be decoded')
+    assert.deepEqual(r.candidates.map((c) => c.chunkId), [made.officerD001.chunkId])
+    assert.ok(!JSON.stringify(r).includes('H-7002'))
+    db.close()
+  })
+
+  it('a superseded document stays unreadable at the maximum bound', async () => {
+    const db = scratch()
+    const oldDoc = seed(db, { text: 'version one', sourceFile: 'policy.txt' })
+    // A second document that supersedes the first.
+    db.prepare('UPDATE kb_documents SET supersedes_document_id = ? WHERE id = ?').run(
+      oldDoc.documentId,
+      seed(db, { text: 'version two', sourceFile: 'policy-v2.txt' }).documentId,
+    )
+
+    const r = semanticSearch(db, {
+      tier: TIERS.PUBLIC,
+      queryVector: [1, 0, 0, 0],
+      model: MODEL,
+      dimension: DIM,
+      scanBound: MAX_SCAN_BOUND,
+    })
+    assert.equal(r.scanned, 1, 'the superseded version must not even be read')
+    assert.ok(!r.candidates.some((c) => c.chunkId === oldDoc.chunkId))
+    db.close()
+  })
+
+  it('every filter is still expressed in SQL, before any vector is loaded', () => {
+    const source = stripComments(read('data/kbRetrieval.js'))
+    // The semantic statement must still constrain all five, in SQL.
+    for (const [label, pattern] of [
+      ['tier scalar', /c\.tier = \?/],
+      ['department', /c\.department_id = \?/],
+      ['current version', /newer\.id IS NULL/],
+      ['embedding present', /c\.embedding IS NOT NULL/],
+      ['exact model', /c\.embedding_model = \?/],
+      ['exact dimension', /c\.embedding_dim = \?/],
+    ]) {
+      assert.match(source, pattern, `${label} must still be a SQL filter`)
+    }
+    assert.ok(!/tier\s+IN\s*\(/i.test(source), 'a tier list would span both tiers')
+  })
+})
+
+describe('security: the route maps failures to safe, fixed responses', () => {
+  it('names a stable code and a fixed message for each failure class', () => {
+    const source = stripComments(read('routes/knowledge.js'))
+
+    // ALL_CHANNELS_UNAVAILABLE is exercised end to end in knowledgeRoute.test.js.
+    assert.match(source, /ALL_CHANNELS_UNAVAILABLE/)
+    assert.match(source, /RETRIEVAL_UNAVAILABLE/)
+
+    // TIER_CONTAMINATION is a fail-closed branch that CANNOT be reached end to
+    // end: kbRetrieval filters a mismatched row out one layer below, so rag.js
+    // never sees one. It is asserted from source rather than pretending a test
+    // exercised it - see the limitations section of the Phase 4.5 report.
+    assert.match(source, /TIER_CONTAMINATION/)
+    assert.match(source, /RETRIEVAL_INCONSISTENT/)
+
+    // No RETRIEVAL STATE reaches a response string. Interpolating a public
+    // constant such as the query-length limit is fine and genuinely helpful;
+    // interpolating result.reason, a channel status or a skip counter would
+    // hand the client internal diagnostics.
+    assert.ok(
+      !/\$\{[^}]*\b(result|checked|reason|channels|skipped|scanned)\b[^}]*\}/.test(source),
+      'no response string may interpolate retrieval state',
+    )
+  })
+
+  it('a refused retrieval is a client error, not a server one', () => {
+    const source = stripComments(read('routes/knowledge.js'))
+    assert.match(source, /RETRIEVAL_REFUSED/)
+    assert.match(source, /HttpError\(400/)
   })
 })
 

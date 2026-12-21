@@ -437,6 +437,21 @@ export const config = {
       process.env.RETRIEVAL_CANDIDATES,
       50,
     ),
+    // How many stored vectors ONE semantic search may decode and score before
+    // it stops and reports truncation. Separate from the candidate cap above:
+    // that one decides how many results are RETURNED, this one decides how
+    // many are RANKED to choose them from.
+    //
+    // node:sqlite is synchronous, so this is a direct event-loop blocking
+    // budget - measured at roughly 115 ms for 2,000 rows at 768 dimensions
+    // and 413 ms for 10,000. data/kbRetrieval.js clamps it to its own hard
+    // MAX_SCAN_BOUND, so a configured value can lower it and can never raise
+    // it past what that module is willing to do.
+    semanticScan: readPositiveInt(
+      'RETRIEVAL_SEMANTIC_SCAN',
+      process.env.RETRIEVAL_SEMANTIC_SCAN,
+      2000,
+    ),
     /** Final results after fusion. What an officer is actually asked to read. */
     maxResults: readPositiveInt('RETRIEVAL_MAX_RESULTS', process.env.RETRIEVAL_MAX_RESULTS, 8),
     /** RRF rank damping. Larger flattens the curve; 60 is the published default. */

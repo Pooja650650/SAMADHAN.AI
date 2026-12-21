@@ -1,5 +1,5 @@
 import { TIERS, isTier } from './knowledgeBase.js'
-import { EmbeddingError, cosineSimilarity, decodeVector } from './embeddings.js'
+import { EmbeddingError, MIN_NORM, cosineSimilarity, decodeVector, norm } from './embeddings.js'
 
 // ---------------------------------------------------------------------------
 // KNOWLEDGE-BASE CANDIDATE RETRIEVAL. Read-only, deterministic, OFFLINE.
@@ -70,6 +70,46 @@ export const MAX_CANDIDATES = 50
 
 /** Default candidates per channel when a caller states no preference. */
 export const DEFAULT_CANDIDATES = 50
+
+// ---------------------------------------------------------------------------
+// TWO BOUNDS, NOT ONE - the correction at the heart of this module.
+//
+// SQLite cannot compute a cosine, so the semantic channel has to decide in SQL
+// how many rows to read and then score them in JavaScript. Expressing that as
+// a SINGLE limit conflated two different questions and got the important one
+// wrong: `LIMIT 50` ordered by document and ordinal selects fifty rows by
+// INSERTION ORDER, and scoring then only ever sees those fifty. Measured on a
+// 20,000-chunk corpus at 768 dimensions, that recovered 0 of the true top 50,
+// and the best similarity it could even see was 0.0512 against a true best of
+// 0.1204. It failed silently: no error, no degraded flag, just worse answers.
+//
+// So the two bounds are now separate:
+//
+//   SCAN_BOUND      how many vectors may be DECODED AND SCORED. The work bound.
+//   MAX_CANDIDATES  how many results are RETURNED, applied AFTER ranking.
+//
+// WHY NOT SIMPLY REMOVE THE LIMIT. node:sqlite is synchronous, so every row
+// decoded blocks the event loop for every other request. Measured: 115 ms at a
+// 2,000 scan, 413 ms at 10,000, 837 ms at 20,000. An unbounded scan is a
+// self-inflicted denial of service that grows with the corpus, so the bound
+// stays - it is raised to a useful value and its exhaustion is REPORTED.
+//
+// Decode and cosine cost ~16 microseconds per row at 768 dimensions, so the
+// scan is cheap; the fixed SQL cost dominates. Raising the bound from 50 to
+// 2,000 costs roughly 68 ms more than the shipped code already pays.
+// ---------------------------------------------------------------------------
+
+/**
+ * Hard ceiling on rows decoded and scored by ONE semantic search.
+ *
+ * ENFORCED HERE, not in config.js. Configuration is advice; this is the limit.
+ * A deployment may lower the scan bound but can never raise it past this,
+ * because the cost of doing so is paid by every concurrent request.
+ */
+export const MAX_SCAN_BOUND = 10_000
+
+/** Rows scanned when a caller states no preference. */
+export const DEFAULT_SCAN_BOUND = 2000
 
 /**
  * Why a channel returned nothing. Every one is a safe, named no-op - never an
@@ -165,13 +205,37 @@ function result(reason, candidates = [], extra = {}) {
     reason,
     candidates: Object.freeze(candidates),
     scanned: 0,
+    // Every return carries it, so a caller never has to tell "not truncated"
+    // from "this result shape has no opinion".
+    truncated: false,
     ...extra,
   })
+}
+
+/** Counts for a semantic search that never reached the scoring loop. */
+const NO_SKIPS = Object.freeze({ malformed: 0, tierMismatch: 0, belowThreshold: 0 })
+
+/** A semantic result, with the skip counters always present. */
+function semanticResult(reason, candidates = [], extra = {}) {
+  return result(reason, candidates, { skipped: NO_SKIPS, ...extra })
 }
 
 function readLimit(value) {
   const requested = Number.isInteger(value) && value > 0 ? value : DEFAULT_CANDIDATES
   return Math.min(MAX_CANDIDATES, requested)
+}
+
+/**
+ * How many rows this search may decode and score.
+ *
+ * Strict: anything that is not a positive integer falls back to the default
+ * rather than being coerced, and the result is clamped to MAX_SCAN_BOUND. A
+ * caller - or a configuration file - can therefore ask for less work but never
+ * for more than this module is willing to do.
+ */
+function readScanBound(value) {
+  const requested = Number.isInteger(value) && value > 0 ? value : DEFAULT_SCAN_BOUND
+  return Math.min(MAX_SCAN_BOUND, requested)
 }
 
 /**
@@ -260,10 +324,18 @@ export function lexicalSearch(database, options = {}) {
   if (typeof options.query !== 'string') return result(RETRIEVAL_REASONS.INVALID_QUERY)
   if (options.query.length > MAX_QUERY_CHARS) return result(RETRIEVAL_REASONS.QUERY_TOO_LONG)
 
+  // AVAILABILITY BEFORE APPLICABILITY, and the order matters.
+  //
+  // These two answer different questions: "can this channel run at all?" and
+  // "does this input give it anything to do?" - which rag.js reports as
+  // UNAVAILABLE and NOT_APPLICABLE respectively. Asked the other way round, a
+  // query of nothing but stop words against a database with NO LEXICAL INDEX
+  // reported EMPTY_QUERY and the missing index was never mentioned, so a real
+  // infrastructure outage could hide behind an ordinary typo.
+  if (!hasLexicalIndex(database)) return result(RETRIEVAL_REASONS.INDEX_MISSING)
+
   const terms = queryTerms(options.query)
   if (terms.length === 0) return result(RETRIEVAL_REASONS.EMPTY_QUERY)
-
-  if (!hasLexicalIndex(database)) return result(RETRIEVAL_REASONS.INDEX_MISSING)
 
   // ONE literal, complete and auditable: the MATCH, the tier, the department
   // and the current-version anti-join are all visible together, and the only
@@ -329,6 +401,16 @@ export function lexicalSearch(database, options = {}) {
  * comparing one model's vectors against another's is meaningless, and filtering
  * that out afterwards would mean the wrong-model text had already been read.
  *
+ * TWO BOUNDS. `scanBound` is how many rows may be decoded and scored;
+ * `limit` is how many are returned, and it is applied ONLY AFTER the scored
+ * rows have been sorted by actual similarity. See the note at the top of this
+ * module for why collapsing the two was wrong.
+ *
+ * TRUNCATION IS REPORTED, NEVER INFERRED. When more rows match the filters
+ * than the scan bound allows, `truncated` is true - so a caller can say "the
+ * best match may not have been seen" instead of quietly presenting a weaker
+ * answer as though it were the best available.
+ *
  * A row that is individually unusable - a blob of the wrong length, a NaN, a
  * dimension that disagrees - is SKIPPED AND COUNTED, never allowed to fail the
  * whole search. The counts are returned so a corrupted corpus is visible rather
@@ -341,19 +423,22 @@ export function lexicalSearch(database, options = {}) {
  * @param {Float32Array|number[]} options.queryVector
  * @param {string} options.model        must equal the stored embedding_model
  * @param {number} options.dimension    must equal the stored embedding_dim
- * @param {number} [options.limit]
+ * @param {number} [options.limit]      candidates RETURNED, capped at MAX_CANDIDATES
+ * @param {number} [options.scanBound]  rows SCORED, capped at MAX_SCAN_BOUND
  * @param {number} [options.minSimilarity]  cosine floor, 0..1
+ * @returns {Readonly<{reason: string|null, candidates: ReadonlyArray<object>,
+ *                     scanned: number, truncated: boolean, skipped: object}>}
  */
 export function semanticSearch(database, options = {}) {
   const scope = readScope({ database, ...options })
-  if (scope.reason) return result(scope.reason)
+  if (scope.reason) return semanticResult(scope.reason)
 
   const model = typeof options.model === 'string' ? options.model.trim() : ''
-  if (model === '') return result(RETRIEVAL_REASONS.INVALID_MODEL)
+  if (model === '') return semanticResult(RETRIEVAL_REASONS.INVALID_MODEL)
 
   const dimension = options.dimension
   if (!Number.isInteger(dimension) || dimension <= 0) {
-    return result(RETRIEVAL_REASONS.INVALID_QUERY_VECTOR)
+    return semanticResult(RETRIEVAL_REASONS.INVALID_QUERY_VECTOR)
   }
 
   // The query vector is validated BEFORE any row is read, so a malformed one
@@ -362,8 +447,25 @@ export function semanticSearch(database, options = {}) {
   try {
     queryVector = decodeVector(encodeForCompare(options.queryVector, dimension), dimension)
   } catch {
-    return result(RETRIEVAL_REASONS.INVALID_QUERY_VECTOR)
+    return semanticResult(RETRIEVAL_REASONS.INVALID_QUERY_VECTOR)
   }
+
+  // A ZERO-NORM QUERY IS A BAD QUESTION, NOT A BAD CORPUS.
+  //
+  // encodeForCompare checks finiteness and length, both of which a vector of
+  // zeros passes. cosineSimilarity then throws for EVERY row, because cosine
+  // is undefined without a direction - so the search used to scan the whole
+  // scan bound, reject every intact row, and report the result as corpus
+  // corruption. An operator reading `skipped.malformed: 2000` would go looking
+  // for damaged embeddings that do not exist.
+  //
+  // Checked here, against the same MIN_NORM floor cosineSimilarity itself
+  // uses, so the two can never disagree about what counts as directionless.
+  if (norm(queryVector) < MIN_NORM) {
+    return semanticResult(RETRIEVAL_REASONS.INVALID_QUERY_VECTOR)
+  }
+
+  const scanBound = readScanBound(options.scanBound)
 
   const minSimilarity =
     typeof options.minSimilarity === 'number' && Number.isFinite(options.minSimilarity)
@@ -397,20 +499,33 @@ export function semanticSearch(database, options = {}) {
     ORDER BY c.document_id ASC, c.ordinal ASC, c.id ASC
     LIMIT ?
   `
+  // The ORDER BY no longer decides which chunks WIN - similarity does that,
+  // below, after every scanned vector has been scored. What it still decides
+  // is which chunks are SCANNED when the corpus exceeds the scan bound, and
+  // that must stay deterministic: a truncated search has to examine the same
+  // rows on every run, or two identical queries could disagree.
 
   let rows
   try {
+    // THE SENTINEL. One row MORE than the scan bound is requested, so "there
+    // was more than I was willing to read" is a FACT this search observed
+    // rather than something inferred from having happened to fill the limit.
+    // One extra row is cheaper than a second COUNT(*) over the same filter.
     rows = database
       .prepare(sql)
-      .all(scope.tier, scope.departmentId, model, dimension, scope.limit)
+      .all(scope.tier, scope.departmentId, model, dimension, scanBound + 1)
   } catch {
-    return result(RETRIEVAL_REASONS.SEARCH_FAILED)
+    return semanticResult(RETRIEVAL_REASONS.SEARCH_FAILED)
   }
+
+  const truncated = rows.length > scanBound
+  // The sentinel row is never scored: it exists only to prove truncation.
+  const scannable = truncated ? rows.slice(0, scanBound) : rows
 
   const skipped = { malformed: 0, tierMismatch: 0, belowThreshold: 0 }
   const scored = []
 
-  for (const row of rows) {
+  for (const row of scannable) {
     if (row.tier !== scope.tier) {
       skipped.tierMismatch += 1
       continue
@@ -437,9 +552,11 @@ export function semanticSearch(database, options = {}) {
     scored.push(toCandidate(row, similarity, 'similarity'))
   }
 
-  // Deterministic total order: score first, then the same document/ordinal/id
-  // tiebreak the lexical channel uses, so two equally similar chunks always
-  // come back in the same sequence.
+  // RANK FIRST, THEN SELECT - the whole point of the correction.
+  //
+  // Deterministic total order: actual cosine similarity, then the same
+  // document/ordinal/id tiebreak the lexical channel uses, so two equally
+  // similar chunks always come back in the same sequence.
   scored.sort(
     (left, right) =>
       right.similarity - left.similarity ||
@@ -448,7 +565,16 @@ export function semanticSearch(database, options = {}) {
       left.chunkId - right.chunkId,
   )
 
-  return result(null, scored, { scanned: rows.length, skipped: Object.freeze(skipped) })
+  // The candidate cap is applied to a list that is ALREADY in similarity
+  // order, so these really are the best `limit` chunks of everything scanned -
+  // not the first `limit` chunks by insertion order, which is what the
+  // previous single-LIMIT design returned.
+  return semanticResult(null, scored.slice(0, scope.limit), {
+    // What was actually examined, never the sentinel row.
+    scanned: scannable.length,
+    truncated,
+    skipped: Object.freeze(skipped),
+  })
 }
 
 /**

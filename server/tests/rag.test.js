@@ -539,6 +539,168 @@ describe('4.4.4 degraded modes are reported honestly, never faked', () => {
   })
 })
 
+// ===========================================================================
+// Gate 4.5.3 - a query with nothing to search for is NOT an outage
+// ===========================================================================
+
+describe('4.5.3 L-3: stop-word-only queries are not reported as a channel outage', () => {
+  it('returns NO_SEARCHABLE_TERMS, ok:true, when no provider can compensate', async () => {
+    const db = scratch()
+    addChunk(db, { text: 'household waste is collected daily in every ward' })
+
+    const r = await search(
+      db,
+      { tier: TIERS.PUBLIC, query: 'the and of to is' },
+      { embedImpl: embedFail(EMBEDDING_REASONS.NOT_CONFIGURED) },
+    )
+
+    assert.equal(r.ok, true, 'a query with no searchable terms is not a failure')
+    assert.equal(r.reason, RAG_REASONS.NO_SEARCHABLE_TERMS)
+    assert.deepEqual(r.results, [])
+    assert.deepEqual(r.citations, [])
+    db.close()
+  })
+
+  it('reports the lexical channel as NOT_APPLICABLE, never UNAVAILABLE', async () => {
+    const db = scratch()
+    addChunk(db, { text: 'household waste is collected daily' })
+
+    const r = await search(
+      db,
+      { tier: TIERS.PUBLIC, query: 'a an it the' },
+      { embedImpl: embedFail(EMBEDDING_REASONS.NOT_CONFIGURED) },
+    )
+
+    assert.equal(r.channels.lexical.status, CHANNEL_STATUS.NOT_APPLICABLE)
+    assert.equal(r.channels.lexical.reason, 'EMPTY_QUERY')
+    // The semantic channel's real state is still reported accurately.
+    assert.equal(r.channels.semantic.status, CHANNEL_STATUS.UNAVAILABLE)
+    assert.equal(r.channels.semantic.reason, EMBEDDING_REASONS.NOT_CONFIGURED)
+    db.close()
+  })
+
+  it('does NOT short-circuit semantic retrieval: stop words still embed', async () => {
+    const db = scratch()
+    addChunk(db, { text: 'household waste is collected daily', vector: [1, 0, 0, 0] })
+
+    const impl = embedOk()
+    const r = await search(db, { tier: TIERS.PUBLIC, query: 'the and of' }, { embedImpl: impl })
+
+    assert.equal(impl.calls.length, 1, 'the semantic channel must still be asked')
+    assert.equal(r.mode, RETRIEVAL_MODES.SEMANTIC_ONLY)
+    assert.equal(r.ok, true)
+    assert.ok(r.results.length > 0, 'semantic evidence stands on its own')
+    assert.equal(r.channels.lexical.status, CHANNEL_STATUS.NOT_APPLICABLE)
+    db.close()
+  })
+
+  it('a GENUINE dual outage is still ALL_CHANNELS_UNAVAILABLE', async () => {
+    // No lexical index AND no provider, with a perfectly searchable query.
+    // This must stay distinguishable from the stop-word case above.
+    const db = scratch({ withFts: false })
+    addChunk(db, { text: 'household waste is collected daily' })
+
+    const r = await search(
+      db,
+      { tier: TIERS.PUBLIC, query: 'waste collected daily' },
+      { embedImpl: embedFail(EMBEDDING_REASONS.NOT_CONFIGURED) },
+    )
+
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, RAG_REASONS.ALL_CHANNELS_UNAVAILABLE)
+    assert.equal(r.channels.lexical.status, CHANNEL_STATUS.UNAVAILABLE)
+    assert.equal(r.channels.lexical.reason, 'INDEX_MISSING')
+    db.close()
+  })
+
+  it('an index outage AND a stop-word query is still an outage', async () => {
+    // Both things are wrong at once. The infrastructure fault is the one that
+    // matters, so it must not be masked by the input fault.
+    const db = scratch({ withFts: false })
+    addChunk(db, { text: 'household waste is collected daily' })
+
+    const r = await search(
+      db,
+      { tier: TIERS.PUBLIC, query: 'the and of' },
+      { embedImpl: embedFail(EMBEDDING_REASONS.NOT_CONFIGURED) },
+    )
+
+    // The lexical channel reports INDEX_MISSING - it never got as far as
+    // tokenising - so this is correctly an outage, not NO_SEARCHABLE_TERMS.
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, RAG_REASONS.ALL_CHANNELS_UNAVAILABLE)
+    db.close()
+  })
+})
+
+// ===========================================================================
+// Gate 4.5.1 - truncation reaches the caller
+// ===========================================================================
+
+describe('4.5.1 M-1: a truncated semantic scan is disclosed, not hidden', () => {
+  /** A corpus bigger than the scan bound the test configures. */
+  function bigCorpus(count) {
+    const db = scratch()
+    for (let i = 0; i < count; i += 1) {
+      addChunk(db, { text: `drainage maintenance note ${i}`, vector: [1, (count - i) / count, 0, 0] })
+    }
+    return db
+  }
+
+  it('reports truncated=false on the channel when the corpus fits', async () => {
+    const db = bigCorpus(5)
+    const r = await search(db, { tier: TIERS.PUBLIC, query: 'drainage maintenance' })
+    assert.equal(r.channels.semantic.truncated, false)
+    assert.equal(r.degraded, false, 'a complete hybrid search is not degraded')
+    db.close()
+  })
+
+  it('marks the channel truncated and the whole search degraded', async () => {
+    const db = bigCorpus(20)
+    const r = await search(
+      db,
+      { tier: TIERS.PUBLIC, query: 'drainage maintenance' },
+      { settings: { ...SETTINGS, semanticScan: 5 } },
+    )
+
+    assert.equal(r.channels.semantic.truncated, true)
+    assert.equal(r.mode, RETRIEVAL_MODES.HYBRID, 'both channels still ran')
+    assert.equal(r.degraded, true, 'but the result is incomplete and must say so')
+    db.close()
+  })
+
+  it('downgrades confidence from HIGH to LOW when the scan was truncated', async () => {
+    const complete = bigCorpus(5)
+    const whole = await search(complete, { tier: TIERS.PUBLIC, query: 'drainage maintenance' })
+    assert.equal(whole.confidence, CONFIDENCE.HIGH, 'arrange: an untruncated scan reads HIGH')
+    complete.close()
+
+    const db = bigCorpus(20)
+    const truncatedRun = await search(
+      db,
+      { tier: TIERS.PUBLIC, query: 'drainage maintenance' },
+      { settings: { ...SETTINGS, semanticScan: 5 } },
+    )
+    assert.equal(
+      truncatedRun.confidence,
+      CONFIDENCE.LOW,
+      'HIGH would claim something about vectors that were never scored',
+    )
+    db.close()
+  })
+
+  it('the lexical channel never reports truncation: BM25 ranks in SQL', async () => {
+    const db = bigCorpus(20)
+    const r = await search(
+      db,
+      { tier: TIERS.PUBLIC, query: 'drainage maintenance' },
+      { settings: { ...SETTINGS, semanticScan: 5 } },
+    )
+    assert.equal(r.channels.lexical.truncated, false)
+    db.close()
+  })
+})
+
 describe('4.4.4 confidence is a derived label, never an invented number', () => {
   it('HIGH only when both channels agreed and the cosine floor was cleared', async () => {
     const db = scratch()

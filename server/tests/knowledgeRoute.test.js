@@ -51,9 +51,14 @@ function makeApp() {
   const app = express()
   app.use(express.json())
   app.use('/api/knowledge', requireAuth, requireRole('officer'), knowledgeRouter)
+  // Mirrors the handler in index.js, including the stable `code`, so the
+  // assertions below check what a real client would actually receive.
   app.use((error, req, res, _next) => {
     const status = error instanceof HttpError ? error.status : 500
-    res.status(status).json({ error: error.message })
+    res.status(status).json({
+      error: error.message,
+      ...(error.details?.code ? { code: error.details.code } : {}),
+    })
   })
   return app
 }
@@ -453,6 +458,123 @@ describe('4.4.5 route: the response shape', () => {
       assert.equal(data.reason, 'NO_RESULTS')
       assert.equal(data.confidence, 'NONE')
       assert.equal(meta.count, 0)
+    })
+  })
+})
+
+// ===========================================================================
+// Gate 4.5.4 - a failed retrieval is not an empty one
+// ===========================================================================
+
+describe('4.5.4 L-2: honest HTTP status for a real outage', () => {
+  /**
+   * Take the lexical index away for the duration of one call, then restore it
+   * with the PRODUCTION repair path. With no provider configured either, both
+   * channels are genuinely down - a real outage, not a simulated one.
+   */
+  async function withoutLexicalIndex(fn) {
+    const { repairKnowledgeBaseIndex } = await import('../src/data/knowledgeBase.js')
+    db.exec('DROP TRIGGER IF EXISTS kb_chunks_fts_insert')
+    db.exec('DROP TABLE IF EXISTS kb_chunks_fts')
+    try {
+      return await fn()
+    } finally {
+      // Rebuilds the table, the trigger and the index over existing chunks.
+      repairKnowledgeBaseIndex(db)
+    }
+  }
+
+  it('a genuine dual-channel outage returns 503 RETRIEVAL_UNAVAILABLE', async () => {
+    await withoutLexicalIndex(async () => {
+      await withServer(async (base) => {
+        const r = await post(base, '/api/knowledge/search', officerD001, {
+          query: 'waste collected daily',
+        })
+        const body = await r.json()
+
+        assert.equal(r.status, 503, 'a broken index must not look like an empty corpus')
+        assert.equal(body.code, 'RETRIEVAL_UNAVAILABLE')
+        assert.equal(body.error, 'Knowledge retrieval is unavailable.')
+      })
+    })
+  })
+
+  it('the outage response leaks no internal detail', async () => {
+    await withoutLexicalIndex(async () => {
+      await withServer(async (base) => {
+        const r = await post(base, '/api/knowledge/search', officerD001, {
+          query: 'waste collected daily',
+        })
+        const text = await r.text()
+
+        for (const leak of [
+          'kb_chunks', 'kb_documents', 'SELECT', 'sqlite', 'INDEX_MISSING',
+          'NOT_CONFIGURED', 'ALL_CHANNELS_UNAVAILABLE', 'at Object', 'node:',
+        ]) {
+          assert.ok(!text.includes(leak), `the error body leaked "${leak}"`)
+        }
+      })
+    })
+  })
+
+  it('the index really was restored, so later tests see a working system', async () => {
+    await withServer(async (base) => {
+      const r = await post(base, '/api/knowledge/search', officerD001, {
+        query: 'waste collected daily',
+      })
+      assert.equal(r.status, 200)
+      const { data } = await r.json()
+      assert.equal(data.channels.lexical.status, 'OK')
+      assert.ok(data.results.length > 0)
+    })
+  })
+
+  it('NO_RESULTS is still a 200 - "nothing on this subject" is an answer', async () => {
+    await withServer(async (base) => {
+      const r = await post(base, '/api/knowledge/search', officerD001, {
+        query: 'zebra quasar xylophone nonexistent',
+      })
+      assert.equal(r.status, 200)
+      const { data } = await r.json()
+      assert.equal(data.reason, 'NO_RESULTS')
+    })
+  })
+
+  it('NO_SEARCHABLE_TERMS is a 200, never a 503', async () => {
+    // THE INTERACTION THIS GUARDS. Before L-3, a stop-word query produced
+    // ALL_CHANNELS_UNAVAILABLE; mapping failures onto 5xx without fixing that
+    // first would have turned "the and of" into a service-outage alarm.
+    await withServer(async (base) => {
+      for (const query of ['the and of to is', 'a an it', 'the the the']) {
+        const r = await post(base, '/api/knowledge/search', officerD001, { query })
+        const { data } = await r.json()
+
+        assert.equal(r.status, 200, `"${query}" must not raise a 5xx`)
+        assert.equal(data.reason, 'NO_SEARCHABLE_TERMS')
+        assert.equal(data.channels.lexical.status, 'NOT_APPLICABLE')
+        assert.deepEqual(data.results, [])
+      }
+    })
+  })
+
+  it('authentication and department checks are unchanged by the new mapping', async () => {
+    await withoutLexicalIndex(async () => {
+      await withServer(async (base) => {
+        // A citizen is still refused at the mount, BEFORE any retrieval runs,
+        // so an outage can never become a way past the guard.
+        assert.equal(
+          (await post(base, '/api/knowledge/search', citizenToken, { query: 'waste' })).status,
+          403,
+        )
+        assert.equal(
+          (await post(base, '/api/knowledge/search', null, { query: 'waste' })).status,
+          401,
+        )
+        assert.equal(
+          (await post(base, '/api/knowledge/search', officerNoDept, { query: 'waste' })).status,
+          403,
+        )
+      })
     })
   })
 })

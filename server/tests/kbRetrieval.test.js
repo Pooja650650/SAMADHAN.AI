@@ -16,8 +16,10 @@ import { describe, it } from 'node:test'
 // ---------------------------------------------------------------------------
 
 import {
+  DEFAULT_SCAN_BOUND,
   MAX_CANDIDATES,
   MAX_QUERY_CHARS,
+  MAX_SCAN_BOUND,
   RETRIEVAL_REASONS,
   buildMatchQuery,
   hasLexicalIndex,
@@ -26,7 +28,7 @@ import {
   semanticSearch,
 } from '../src/data/kbRetrieval.js'
 import { TIERS, createKnowledgeBaseSchema } from '../src/data/knowledgeBase.js'
-import { encodeVector } from '../src/data/embeddings.js'
+import { MIN_NORM, encodeVector } from '../src/data/embeddings.js'
 
 const outbound = []
 const realFetch = globalThis.fetch
@@ -707,16 +709,55 @@ describe('4.4.3 semanticSearch: unusable vectors are refused or skipped, never s
     db.close()
   })
 
-  it('refuses a zero-norm query vector rather than ranking against noise', () => {
+  it('L-1: refuses a zero-norm query BEFORE scanning, and blames the query', () => {
+    // THE DEFECT THIS REPLACES. A zero vector is finite and correctly sized,
+    // so it used to pass validation; cosine then threw for every row and the
+    // search reported `skipped.malformed: N` - accusing the corpus of
+    // corruption when the fault was entirely in the question.
     const db = scratch()
     const { chunkId } = addDocWithChunk(db, { text: 'embedded chunk' })
     embed(db, chunkId, [1, 0, 0, 0])
+
     const r = semanticSearch(db, {
       tier: TIERS.PUBLIC, queryVector: [0, 0, 0, 0], model: MODEL, dimension: DIM,
     })
-    // cosine is undefined against a zero vector, so every row is unscorable.
+
+    assert.equal(r.reason, RETRIEVAL_REASONS.INVALID_QUERY_VECTOR)
     assert.deepEqual(r.candidates, [])
-    assert.equal(r.skipped.malformed, 1)
+    assert.equal(r.scanned, 0, 'not one row may be read for a directionless query')
+    assert.equal(r.skipped.malformed, 0, 'an intact corpus must never be called malformed')
+    db.close()
+  })
+
+  it('L-1: refuses a query vector whose norm is below the floor', () => {
+    const db = scratch()
+    const { chunkId } = addDocWithChunk(db, { text: 'embedded chunk' })
+    embed(db, chunkId, [1, 0, 0, 0])
+
+    // Below MIN_NORM, so direction is meaningless even though it is non-zero.
+    const tiny = MIN_NORM / 10
+    const r = semanticSearch(db, {
+      tier: TIERS.PUBLIC, queryVector: [tiny, 0, 0, 0], model: MODEL, dimension: DIM,
+    })
+
+    assert.equal(r.reason, RETRIEVAL_REASONS.INVALID_QUERY_VECTOR)
+    assert.equal(r.scanned, 0)
+    assert.equal(r.skipped.malformed, 0)
+    db.close()
+  })
+
+  it('L-1: a vector with a real direction is still accepted', () => {
+    const db = scratch()
+    const { chunkId } = addDocWithChunk(db, { text: 'embedded chunk' })
+    embed(db, chunkId, [1, 0, 0, 0])
+
+    // Small, but comfortably above the floor.
+    const r = semanticSearch(db, {
+      tier: TIERS.PUBLIC, queryVector: [1e-6, 0, 0, 0], model: MODEL, dimension: DIM,
+    })
+    assert.equal(r.reason, null)
+    assert.equal(r.candidates.length, 1)
+    assert.equal(r.candidates[0].similarity, 1)
     db.close()
   })
 
@@ -802,16 +843,228 @@ describe('4.4.3 semanticSearch: the same tier, department and version rules appl
     db.close()
   })
 
-  it('caps candidates at the documented maximum', () => {
+  it('caps candidates at the documented maximum, choosing the BEST ones', () => {
+    // DISTINCT VECTORS, deliberately. This test used to seed 60 IDENTICAL
+    // vectors, which made it pass whichever 50 rows came back - and that is
+    // precisely why it failed to catch M-1. With distinct similarities the
+    // only way to return 50 rows correctly is to rank before slicing.
     const db = scratch()
+    const expected = []
     for (let i = 0; i < 60; i += 1) {
       const { chunkId } = addDocWithChunk(db, { text: `chunk ${i}` })
-      embed(db, chunkId, [1, 0, 0, 0])
+      // Similarity to [1,0,0,0] rises with i, so the BEST 50 are i = 10..59 -
+      // the ones inserted LAST, which insertion-order selection would miss.
+      const y = (60 - i) / 60
+      embed(db, chunkId, [1, y, 0, 0])
+      expected.push({ chunkId, y })
     }
+
     const r = semanticSearch(db, {
       tier: TIERS.PUBLIC, queryVector: [1, 0, 0, 0], model: MODEL, dimension: DIM, limit: 10_000,
     })
+
     assert.equal(r.candidates.length, MAX_CANDIDATES)
+    // Every scored row was examined, even though only 50 are returned.
+    assert.equal(r.scanned, 60)
+    assert.equal(r.truncated, false)
+
+    // The returned set is exactly the 50 most similar, not the first 50.
+    const best50 = expected
+      .slice()
+      .sort((a, b) => a.y - b.y)
+      .slice(0, MAX_CANDIDATES)
+      .map((row) => row.chunkId)
+      .sort((a, b) => a - b)
+    assert.deepEqual(
+      r.candidates.map((c) => c.chunkId).sort((a, b) => a - b),
+      best50,
+    )
+    // And they come back in descending similarity order.
+    for (let i = 1; i < r.candidates.length; i += 1) {
+      assert.ok(r.candidates[i - 1].similarity >= r.candidates[i].similarity)
+    }
+    db.close()
+  })
+})
+
+// ===========================================================================
+// M-1: ranking happens BEFORE the candidate limit
+// ===========================================================================
+
+describe('4.5.1 M-1: the best vector wins wherever it sits in insertion order', () => {
+  const embed = (db, chunkId, values) =>
+    db
+      .prepare(
+        'UPDATE kb_chunks SET embedding = ?, embedding_model = ?, embedding_dim = ? WHERE id = ?',
+      )
+      .run(vector(values), MODEL, DIM, chunkId)
+
+  /** N chunks where only the LAST inserted one matches the query exactly. */
+  function corpusWithBestLast(count) {
+    const db = scratch()
+    let best = null
+    for (let i = 0; i < count; i += 1) {
+      const { chunkId } = addDocWithChunk(db, { text: `chunk ${i}` })
+      const isLast = i === count - 1
+      embed(db, chunkId, isLast ? [1, 0, 0, 0] : [0, 1, 0, 0])
+      if (isLast) best = chunkId
+    }
+    return { db, best }
+  }
+
+  it('returns a perfect match that sits LAST in document order', () => {
+    // THE REGRESSION. With a single SQL LIMIT of 50 this corpus returned the
+    // first 50 chunks by id - every one of them orthogonal to the query - and
+    // the perfect match at the end was never read at all.
+    const { db, best } = corpusWithBestLast(60)
+
+    const r = semanticSearch(db, {
+      tier: TIERS.PUBLIC, queryVector: [1, 0, 0, 0], model: MODEL, dimension: DIM,
+    })
+
+    assert.equal(r.reason, null)
+    assert.equal(r.candidates[0].chunkId, best, 'the perfect match must rank first')
+    assert.equal(r.candidates[0].similarity, 1)
+    assert.equal(r.scanned, 60, 'every eligible row was scored')
+    assert.equal(r.truncated, false)
+    db.close()
+  })
+
+  it('ranks by cosine, not by insertion order', () => {
+    const db = scratch()
+    // Deliberately inserted worst-first, so the two orders disagree entirely.
+    const ids = []
+    for (const y of [0.9, 0.6, 0.3, 0.05]) {
+      const { chunkId } = addDocWithChunk(db, { text: `chunk ${y}` })
+      embed(db, chunkId, [1, y, 0, 0])
+      ids.push(chunkId)
+    }
+
+    const r = semanticSearch(db, {
+      tier: TIERS.PUBLIC, queryVector: [1, 0, 0, 0], model: MODEL, dimension: DIM,
+    })
+
+    // Reverse of insertion order: the least-divergent vector wins.
+    assert.deepEqual(r.candidates.map((c) => c.chunkId), [...ids].reverse())
+    db.close()
+  })
+
+  it('scanned never exceeds the configured scan bound, and the sentinel is not scored', () => {
+    const { db } = corpusWithBestLast(60)
+
+    const r = semanticSearch(db, {
+      tier: TIERS.PUBLIC, queryVector: [1, 0, 0, 0], model: MODEL, dimension: DIM, scanBound: 10,
+    })
+
+    assert.equal(r.scanned, 10, 'exactly the bound - never the bound plus the sentinel row')
+    assert.equal(r.truncated, true)
+    db.close()
+  })
+
+  it('reports truncated=false when the corpus fits inside the bound', () => {
+    const { db } = corpusWithBestLast(10)
+
+    const r = semanticSearch(db, {
+      tier: TIERS.PUBLIC, queryVector: [1, 0, 0, 0], model: MODEL, dimension: DIM, scanBound: 10,
+    })
+    assert.equal(r.scanned, 10)
+    assert.equal(r.truncated, false, 'exactly at the bound is complete, not truncated')
+    db.close()
+  })
+
+  it('reports truncated=true at one row over the bound', () => {
+    const { db } = corpusWithBestLast(11)
+
+    const r = semanticSearch(db, {
+      tier: TIERS.PUBLIC, queryVector: [1, 0, 0, 0], model: MODEL, dimension: DIM, scanBound: 10,
+    })
+    assert.equal(r.scanned, 10)
+    assert.equal(r.truncated, true, 'the sentinel row must prove there was more')
+    db.close()
+  })
+
+  it('a truncated scan still ranks correctly WITHIN what it scanned', () => {
+    const db = scratch()
+    // The best vector is inside the scanned window; a decoy better one is not.
+    for (let i = 0; i < 20; i += 1) {
+      const { chunkId } = addDocWithChunk(db, { text: `chunk ${i}` })
+      embed(db, chunkId, i === 3 ? [1, 0.1, 0, 0] : [0, 1, 0, 0])
+    }
+
+    const r = semanticSearch(db, {
+      tier: TIERS.PUBLIC, queryVector: [1, 0, 0, 0], model: MODEL, dimension: DIM, scanBound: 5,
+    })
+    assert.equal(r.truncated, true)
+    assert.equal(r.scanned, 5)
+    assert.ok(r.candidates[0].similarity > 0.9, 'the best of the scanned rows still ranks first')
+    db.close()
+  })
+
+  it('is deterministic across repeated runs, truncated or not', () => {
+    const { db } = corpusWithBestLast(40)
+    const run = (scanBound) =>
+      semanticSearch(db, {
+        tier: TIERS.PUBLIC, queryVector: [1, 0, 0, 0], model: MODEL, dimension: DIM, scanBound,
+      }).candidates.map((c) => c.chunkId)
+
+    for (const scanBound of [10, 40, 1000]) {
+      const first = run(scanBound)
+      for (let i = 0; i < 8; i += 1) {
+        assert.deepEqual(run(scanBound), first, `order varied at scanBound ${scanBound}`)
+      }
+    }
+    db.close()
+  })
+
+  it('the documented default and ceiling are what the module actually uses', () => {
+    assert.equal(DEFAULT_SCAN_BOUND, 2000)
+    assert.equal(MAX_SCAN_BOUND, 10_000)
+  })
+
+  it('an unusable scan bound falls back to the default rather than being coerced', () => {
+    const { db } = corpusWithBestLast(12)
+    for (const bad of [0, -1, 1.5, '10', null, undefined, Number.NaN]) {
+      const r = semanticSearch(db, {
+        tier: TIERS.PUBLIC, queryVector: [1, 0, 0, 0], model: MODEL, dimension: DIM, scanBound: bad,
+      })
+      // The default (2000) is far above this corpus, so nothing truncates.
+      assert.equal(r.truncated, false, `scanBound ${String(bad)} must fall back to the default`)
+      assert.equal(r.scanned, 12)
+    }
+    db.close()
+  })
+})
+
+describe('4.5.1 M-1: the hard ceiling is enforced inside kbRetrieval, not config', () => {
+  it('a caller cannot raise the scan bound above MAX_SCAN_BOUND', () => {
+    // One document with MAX_SCAN_BOUND + 1 chunks, so the ceiling is the only
+    // thing that can stop the scan. Four dimensions keeps this cheap.
+    const db = scratch()
+    const documentId = addDocument(db)
+    const insert = db.prepare(
+      `INSERT INTO kb_chunks
+         (document_id, ordinal, text, token_count, tier, category_id, department_id,
+          embedding, embedding_model, embedding_dim, created_at)
+       VALUES (?, ?, 'bulk chunk', 2, 'A', NULL, NULL, ?, ?, ?, ?)`,
+    )
+    const blob = vector([0, 1, 0, 0])
+    db.exec('BEGIN')
+    for (let ordinal = 0; ordinal <= MAX_SCAN_BOUND; ordinal += 1) {
+      insert.run(documentId, ordinal, blob, MODEL, DIM, NOW)
+    }
+    db.exec('COMMIT')
+
+    const r = semanticSearch(db, {
+      tier: TIERS.PUBLIC,
+      queryVector: [1, 0, 0, 0],
+      model: MODEL,
+      dimension: DIM,
+      // Far beyond the ceiling. Configuration may ask; this module decides.
+      scanBound: 999_999,
+    })
+
+    assert.equal(r.scanned, MAX_SCAN_BOUND, 'the ceiling must clamp the request')
+    assert.equal(r.truncated, true, 'and the clamp must be reported as truncation')
     db.close()
   })
 })

@@ -1,4 +1,5 @@
 import { config, isLoopbackUrl } from '../config.js'
+import { MIN_NORM, norm } from './embeddings.js'
 import { TIERS } from './knowledgeBase.js'
 
 // ---------------------------------------------------------------------------
@@ -57,6 +58,17 @@ export const EMBEDDING_REASONS = Object.freeze({
   DIMENSION_MISMATCH: 'DIMENSION_MISMATCH',
   /** The vector carried a NaN or an Infinity. */
   NON_FINITE: 'NON_FINITE',
+  /**
+   * The provider answered with a vector that has no direction - all zeros, or
+   * a norm below the floor at which direction is meaningful.
+   *
+   * Named separately because of WHERE the fault lies. Such a vector is finite
+   * and correctly sized, so it passes every other check and reaches the search
+   * - where cosine is undefined against it and EVERY corpus row is rejected.
+   * Reported as corpus corruption, that sends an operator hunting for damaged
+   * embeddings that do not exist. It is a provider fault and says so.
+   */
+  ZERO_NORM: 'ZERO_NORM',
   /** Too many calls already in flight. The caller uses lexical retrieval. */
   SATURATED: 'SATURATED',
 })
@@ -265,6 +277,12 @@ async function request(text, settings, fetchImpl) {
     }
     vector[i] = value
   }
+
+  // DEFENCE IN DEPTH, against the same MIN_NORM floor cosineSimilarity uses.
+  // kbRetrieval refuses a directionless query vector too; rejecting it here as
+  // well means the fault is named at the boundary where it was introduced,
+  // and a degenerate provider response never reaches a corpus scan at all.
+  if (norm(vector) < MIN_NORM) return failure(EMBEDDING_REASONS.ZERO_NORM)
 
   return Object.freeze({
     ok: true,

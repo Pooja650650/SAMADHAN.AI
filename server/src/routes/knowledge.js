@@ -3,6 +3,7 @@ import { HttpError } from '../errors.js'
 import {
   KNOWLEDGE_TIERS,
   MAX_QUERY_CHARS,
+  RAG_REASONS,
   describeRetrieval,
   isKnowledgeTier,
   retrieveKnowledge,
@@ -143,11 +144,44 @@ knowledgeRouter.post('/search', async (req, res) => {
 
   const result = await retrieveKnowledge({ tier, query, departmentId })
 
+  // A FAILED RETRIEVAL IS NOT AN EMPTY ONE, and must not look like one.
+  //
+  // `ok: false` means the search could not be carried out at all. Returning
+  // 200 with an empty list for that made a total outage byte-for-byte
+  // identical to "there is nothing on this subject", so a client reading
+  // meta.count could not tell a broken index from an empty corpus.
+  //
+  // NOTE WHAT IS *NOT* HERE: NO_RESULTS and NO_SEARCHABLE_TERMS both carry
+  // ok:true and fall through to the 200 below, because neither is a failure.
+  // A query of nothing but stop words is an ordinary thing for a person to
+  // type and must never raise a 5xx.
+  if (!result.ok) {
+    if (result.reason === RAG_REASONS.ALL_CHANNELS_UNAVAILABLE) {
+      throw new HttpError(503, 'Knowledge retrieval is unavailable.', {
+        code: 'RETRIEVAL_UNAVAILABLE',
+      })
+    }
+    if (result.reason === RAG_REASONS.TIER_CONTAMINATION) {
+      throw new HttpError(503, 'Knowledge retrieval produced an inconsistent result.', {
+        code: 'RETRIEVAL_INCONSISTENT',
+      })
+    }
+    // Everything else is a refused request. The route validates tier, query
+    // and department before this point, so reaching here means the service
+    // refused something the route thought acceptable - a client fault, and
+    // reported as one WITHOUT naming the internal reason.
+    throw new HttpError(400, 'The search request could not be processed.', {
+      code: 'RETRIEVAL_REFUSED',
+    })
+  }
+
   // DEFENCE IN DEPTH, cheap and worth it. rag.js builds citations from the
   // rows it returned, so this can only ever fail if that stopped being true.
   const checked = validateCitations(result.citations, result.results)
   if (checked.fabricated > 0) {
-    throw new HttpError(503, 'Knowledge retrieval produced an inconsistent result.')
+    throw new HttpError(503, 'Knowledge retrieval produced an inconsistent result.', {
+      code: 'RETRIEVAL_INCONSISTENT',
+    })
   }
 
   // A retrieval that found nothing is a 200 with an empty list and a stated
