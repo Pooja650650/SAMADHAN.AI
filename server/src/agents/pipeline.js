@@ -16,6 +16,7 @@ import {
   workloadByOfficer,
 } from '../repository.js'
 import { classifyError } from '../observability/redact.js'
+import { decisionAttributes } from '../observability/decisionEvents.js'
 import { startTrace } from '../observability/langfuse.js'
 import { assessGrievance, toAuditContext } from './assessment.js'
 import { buildEscalationEvent } from './escalation.js'
@@ -49,7 +50,19 @@ async function classify(input, options, trace = null, parentSpanId = null) {
           endMs: Date.now(),
           // telemetry holds only the model name, measured latency and
           // provider-reported token counts. No prompt, no completion.
-          attributes: { ...(result.telemetry ?? {}), classificationSource: 'llm' },
+          //
+          // The handoff codes say WHO ran this, not what was said: the triage
+          // agent delegated classification to the model provider. Nothing of
+          // the model's own reasoning is read here or anywhere else.
+          attributes: {
+            ...(result.telemetry ?? {}),
+            classificationSource: 'llm',
+            ...decisionAttributes(null, {
+              caller: 'TRIAGE_AGENT',
+              callee: 'LLM_PROVIDER',
+              stage: 'CLASSIFY',
+            }),
+          },
         })
         return result
       }
@@ -66,6 +79,11 @@ async function classify(input, options, trace = null, parentSpanId = null) {
           model: config.llm.model,
           errorCategory: classifyError(error),
           ...(Number.isInteger(error?.latencyMs) ? { latencyMs: error.latencyMs } : {}),
+          ...decisionAttributes(null, {
+            caller: 'TRIAGE_AGENT',
+            callee: 'LLM_PROVIDER',
+            stage: 'CLASSIFY',
+          }),
         },
         failed: true,
       })
@@ -80,7 +98,15 @@ async function classify(input, options, trace = null, parentSpanId = null) {
     parentSpanId,
     startMs: rulesStartedAt,
     endMs: Date.now(),
-    attributes: { classificationSource: 'rules', confidence: result.aiConfidence },
+    attributes: {
+      classificationSource: 'rules',
+      confidence: result.aiConfidence,
+      ...decisionAttributes(null, {
+        caller: 'TRIAGE_AGENT',
+        callee: 'RULE_ENGINE',
+        stage: 'CLASSIFY',
+      }),
+    },
   })
   return result
 }
@@ -122,7 +148,9 @@ export async function runIntake(payload, { userId = null } = {}) {
     trace.end()
   }
   // Filled in as the intake progresses; redacted at export like any other.
-  const rootAttributes = {}
+  // The stage is known before any work starts, so the root carries it even on
+  // the failure path - a trace that died early still says what it was doing.
+  const rootAttributes = { pipelineStage: 'INTAKE' }
 
   try {
     const triage = await classify(payload, { respectExplicit: true }, trace, rootSpanId)
@@ -166,7 +194,8 @@ export async function runIntake(payload, { userId = null } = {}) {
     // The reference number now exists, so the root can carry it. Redaction
     // still applies at export, and it is dropped under identity hiding.
     rootAttributes.grievanceId = id
-    rootAttributes.classificationSource = triage.source === 'llm' ? 'llm' : 'rules'
+    const classificationSource = triage.source === 'llm' ? 'llm' : 'rules'
+    rootAttributes.classificationSource = classificationSource
 
     recordAgentRun({
       agent: 'Triage Agent',
@@ -176,6 +205,7 @@ export async function runIntake(payload, { userId = null } = {}) {
       createdAt,
     })
 
+    const routingStartedAt = Date.now()
     const routing = routeGrievance(grievance, workloadByOfficer())
     updateGrievance(id, {
       assignedTo: routing.assignedTo,
@@ -184,11 +214,37 @@ export async function runIntake(payload, { userId = null } = {}) {
     })
     const routed = addTimelineEvent(id, routing.event)
 
+    // The routing handoff, recorded AFTER the fact and carrying NOTHING about
+    // the outcome. routing.assignedTo is an officer's name and routing.event
+    // holds a sentence; neither is on the allowlist and neither is passed
+    // here. What this span proves is that the pipeline handed off to the
+    // Routing Agent and when - which is what makes the handoff chain
+    // reconstructible without naming a human being.
+    trace.record({
+      name: 'routing-decision',
+      type: 'span',
+      parentSpanId: rootSpanId,
+      startMs: routingStartedAt,
+      endMs: Date.now(),
+      attributes: decisionAttributes(null, {
+        caller: 'PIPELINE',
+        callee: 'ROUTING_AGENT',
+        stage: 'ROUTING',
+      }),
+    })
+
     // Official-policy assessment. Additive: it records what policy says and
     // stores the official fields, but changes no status, priority, department or
     // assignment. When the official lookups are unavailable this is observe-only
     // (D1) and nothing is enforced.
-    const assessed = recordAssessment(routed, createdAt, 'triage-agent', trace, rootSpanId)
+    const assessed = recordAssessment(
+      routed,
+      createdAt,
+      'triage-agent',
+      trace,
+      rootSpanId,
+      classificationSource,
+    )
 
     recordAgentRun({
       agent: 'Routing Agent',
@@ -232,7 +288,7 @@ export async function runReTriage(id) {
   const trace = startTrace('grievance-retriage')
   const rootSpanId = trace.reserveSpanId()
   const retriageStartedAt = Date.now()
-  const rootAttributes = { grievanceId: id }
+  const rootAttributes = { grievanceId: id, pipelineStage: 'RETRIAGE' }
 
   let finished = false
   const finishTrace = (failed) => {
@@ -266,7 +322,8 @@ export async function runReTriage(id) {
 /** The re-triage body. Unchanged behaviour; the trace is passed through. */
 async function retriage(id, grievance, trace, rootSpanId, rootAttributes, finishTrace) {
   const triage = await classify(grievance, { respectExplicit: false }, trace, rootSpanId)
-  rootAttributes.classificationSource = triage.source === 'llm' ? 'llm' : 'rules'
+  const classificationSource = triage.source === 'llm' ? 'llm' : 'rules'
+  rootAttributes.classificationSource = classificationSource
   const now = new Date().toISOString()
   const slaHours = SLA_BY_PRIORITY[triage.priority] ?? grievance.slaHours
   const dueAt = new Date(new Date(grievance.createdAt).getTime() + slaHours * 3_600_000).toISOString()
@@ -332,7 +389,14 @@ async function retriage(id, grievance, trace, rootSpanId, rootAttributes, finish
   // Passing the trace also sets trace.identityHidden when the case requires
   // anonymisation, which drops the reference number from every span in this
   // trace at export - the same guarantee intake has.
-  recordAssessment(updated ?? getGrievance(id), now, 'triage-agent', trace, rootSpanId)
+  recordAssessment(
+    updated ?? getGrievance(id),
+    now,
+    'triage-agent',
+    trace,
+    rootSpanId,
+    classificationSource,
+  )
 
   const result = getGrievance(id)
   finishTrace(false)
@@ -391,7 +455,18 @@ function observeDuplicatesSafely(grievance, assessed, at) {
   }
 }
 
-function recordAssessment(grievance, at, agent = 'triage-agent', trace = null, parentSpanId = null) {
+function recordAssessment(
+  grievance,
+  at,
+  agent = 'triage-agent',
+  trace = null,
+  parentSpanId = null,
+  // Where the confidence the gate is about to read came from. Observation
+  // only: it is never passed to assessGrievance and cannot affect any
+  // decision. Defaults to null, in which case the provenance attribute simply
+  // says nothing rather than guessing.
+  classificationSource = null,
+) {
   const assessmentStartedAt = Date.now()
   const assessment = assessGrievance(
     {
@@ -435,6 +510,17 @@ function recordAssessment(grievance, at, agent = 'triage-agent', trace = null, p
       slaDays: assessment.slaDays,
       escalationLevel: assessment.escalationLevel,
       shouldEscalate: assessment.shouldEscalate,
+      // THE HANDOFF THE PROBLEM STATEMENT ASKS FOR BY NAME: the triage agent
+      // put this case to the policy gate. The rationale is a fixed code for
+      // the rule that fired, and the auto-resolution outcome says plainly
+      // whether automated resolution was approved, refused, sent to a human
+      // or - as on a CLASSIFY request - never asked for at all.
+      ...decisionAttributes(assessment, {
+        caller: 'TRIAGE_AGENT',
+        callee: 'POLICY_GATE',
+        stage: 'POLICY_GATE',
+        classificationSource,
+      }),
     },
   })
 
@@ -495,7 +581,15 @@ function persistAssessment(grievanceId, assessment, at, agent, trace = null, par
       parentSpanId,
       startMs: persistStartedAt,
       endMs: Date.now(),
-      attributes: { grievanceId, auditPersisted: true },
+      attributes: {
+        grievanceId,
+        auditPersisted: true,
+        ...decisionAttributes(null, {
+          caller: 'POLICY_GATE',
+          callee: 'AUDIT_LOG',
+          stage: 'AUDIT_PERSIST',
+        }),
+      },
     })
     return { ok: true, assessment }
   } catch (error) {
@@ -509,6 +603,11 @@ function persistAssessment(grievanceId, assessment, at, agent, trace = null, par
         grievanceId,
         auditPersisted: false,
         errorCategory: classifyError(error),
+        ...decisionAttributes(null, {
+          caller: 'POLICY_GATE',
+          callee: 'AUDIT_LOG',
+          stage: 'AUDIT_PERSIST',
+        }),
       },
       failed: true,
     })
@@ -632,9 +731,13 @@ function runEscalationSweepInner(now) {
         parentSpanId: null, // the root, by definition
         startMs: sweepStartedAt,
         endMs: Date.now(),
-        // No attribute is added for the count: the allowlist has no entry for
-        // one, and widening it merely to make tracing nicer is not allowed.
-        attributes: {},
+        // The stage, and nothing else. No attribute is added for the number of
+        // cases escalated: the allowlist has no entry for one, and widening it
+        // merely to make tracing nicer is not allowed. The stage is different
+        // - it is what lets a reader tell this root apart from an intake root
+        // without parsing the span name, which is the reconstruction the
+        // problem statement asks for.
+        attributes: { pipelineStage: 'ESCALATION_SWEEP' },
         failed,
       })
     }
@@ -722,6 +825,16 @@ function sweep({ nowIso, now, lookups, escalated, trace, rootSpanId }) {
         requiresHumanReview: assessment.requiresHumanReview,
         observeOnly: assessment.observeOnly,
         enforceable: assessment.enforceable,
+        // The escalation agent put this case to the policy gate. No
+        // classification source is passed: the stored confidence came from a
+        // triage that ran at some earlier time, and this function does not
+        // know which engine produced it. Saying nothing is the honest answer;
+        // inventing an origin would be a false provenance claim.
+        ...decisionAttributes(assessment, {
+          caller: 'ESCALATION_AGENT',
+          callee: 'POLICY_GATE',
+          stage: 'ESCALATION_DECISION',
+        }),
       },
     })
 

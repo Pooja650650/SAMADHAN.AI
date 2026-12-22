@@ -442,7 +442,35 @@ describe('3E: no PII and no input/output fields reach the trace', () => {
 
   it('every exported attribute key is on the existing allowlist', async () => {
     const { ALLOWED_ATTRIBUTES } = await import('../src/observability/redact.js')
-    assert.equal(ALLOWED_ATTRIBUTES.length, 33, 'the allowlist must not have been widened')
+
+    // 33 before M0-T1; 44 after. The widening was deliberate and is the only
+    // one: eleven decision-event attributes added so judges can reconstruct
+    // the agent handoff and the policy decision, which the official problem
+    // statement makes mandatory.
+    //
+    // The count is pinned rather than relaxed to a lower bound because its
+    // whole job is to make a twelfth addition a conscious act. Anyone raising
+    // it owes an entry in this comment and an adversarial test in
+    // langfuseRedaction.test.js.
+    assert.equal(ALLOWED_ATTRIBUTES.length, 44, 'the allowlist was widened without a decision')
+
+    // And the widening is EXACTLY the decision-event set - nothing else crept
+    // in alongside it.
+    const decisionEventKeys = [
+      'agentCallee',
+      'agentCaller',
+      'autoResolutionOutcome',
+      'confidenceAvailable',
+      'confidenceSource',
+      'decisionRationale',
+      'pipelineStage',
+      'retrievalMode',
+      'retrievedChunkIds',
+      'retrievedCount',
+      'retrievedDocumentIds',
+    ]
+    const missing = decisionEventKeys.filter((key) => !ALLOWED_ATTRIBUTES.includes(key))
+    assert.deepEqual(missing, [], `the decision-event attributes are incomplete: ${missing}`)
 
     const id = makeGrievance()
     await runReTriage(id)

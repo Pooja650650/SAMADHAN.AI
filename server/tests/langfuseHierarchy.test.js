@@ -167,9 +167,19 @@ describe('H-1: exactly one root observation per intake', () => {
     // No LLM is configured here, so no generation may appear.
     const names = lastSpans().map((s) => s.name)
     assert.ok(!names.includes('llm-triage'), 'a generation was faked')
+    // `routing-decision` joined this set with M0-T1. It is not a fabrication:
+    // routeGrievance really is called on every intake, it simply had no span
+    // of its own until the agent-handoff attributes needed somewhere to live.
+    // The list stays EXACT so a genuinely invented span still fails here.
     assert.deepEqual(
       [...names].sort(),
-      ['audit-persist', 'grievance-intake', 'policy-gate', 'rule-engine-triage'],
+      [
+        'audit-persist',
+        'grievance-intake',
+        'policy-gate',
+        'routing-decision',
+        'rule-engine-triage',
+      ],
     )
   })
 })

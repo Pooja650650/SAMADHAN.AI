@@ -802,3 +802,64 @@ describe('architecture: Tier B never escapes through a query or a route', () => 
     assert.match(source, /resolution_text/, 'and it does read the resolution')
   })
 })
+
+// ===========================================================================
+// A-2: the decision rationale has exactly ONE derivation point
+//
+// WHY THIS RULE EXISTS. The acceptance audit of M0-T1 showed that the
+// observability allowlist validates attributes INDEPENDENTLY: it accepts
+// `ruleId` and it accepts `decisionRationale`, and it has no way to notice
+// that a hand-built span paired G8 with the rationale for P1. A rationale
+// that contradicts the rule beside it is worse than no rationale at all,
+// because a reader has no reason to distrust it.
+//
+// The allowlist cannot close that, and should not try - cross-field
+// consistency is not what an allowlist is for. What closes it is that the
+// value has a single producer: decisionAttributes() in
+// observability/decisionEvents.js derives the rationale FROM the rule id, so
+// the two cannot disagree. This rule keeps that true by forbidding the
+// pipeline from naming the attribute itself.
+// ===========================================================================
+
+describe('architecture: decisionRationale is derived, never hand-built', () => {
+  const PIPELINE = path.join(SRC_ROOT, 'agents', 'pipeline.js')
+
+  it('pipeline.js does not name decisionRationale anywhere', () => {
+    // Comments stripped first: prose ABOUT the attribute is fine, a key is
+    // not. Checked across the whole file rather than per call site, because
+    // the guarantee wanted is "there is no other way for this value to
+    // appear", not "the current call sites happen to be correct".
+    const source = stripComments(read(PIPELINE))
+    assert.ok(
+      !/decisionRationale/.test(source),
+      'pipeline.js must obtain the rationale from decisionAttributes(), never set it directly',
+    )
+  })
+
+  it('pipeline.js obtains it through the approved derivation path', () => {
+    // Guards against the rule above passing vacuously: if the pipeline stopped
+    // calling decisionAttributes entirely, "does not name decisionRationale"
+    // would still pass while no rationale was exported at all.
+    const source = stripComments(read(PIPELINE))
+    assert.match(
+      source,
+      /import \{[^}]*decisionAttributes[^}]*\} from '\.\.\/observability\/decisionEvents\.js'/,
+    )
+    assert.ok(
+      (source.match(/decisionAttributes\(/g) ?? []).length >= 4,
+      'the decision-bearing spans must still go through the derivation point',
+    )
+  })
+
+  it('decisionEvents.js is the only module that produces the value', () => {
+    const producers = sourceFiles()
+      .filter((file) => /decisionRationale/.test(stripComments(read(file))))
+      .map(relativeToServer)
+      .sort()
+    assert.deepEqual(
+      producers,
+      ['src/observability/decisionEvents.js', 'src/observability/redact.js'],
+      'only the derivation point may build it, and only the allowlist may admit it',
+    )
+  })
+})

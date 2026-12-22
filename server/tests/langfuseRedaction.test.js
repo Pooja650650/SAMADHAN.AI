@@ -73,8 +73,19 @@ describe('redaction: the allowlist itself', () => {
     }
   })
 
-  it('marks the grievance id as identity-sensitive', () => {
-    assert.deepEqual(IDENTITY_SENSITIVE_ATTRIBUTES, ['grievanceId'])
+  it('marks the grievance id and the retrieved ids as identity-sensitive', () => {
+    // EXACT, not a superset: a new identity-sensitive attribute has to be
+    // added here deliberately, and a careless removal of the flag from an
+    // existing one fails immediately.
+    //
+    //   grievanceId           the handle a citizen uses for their own case
+    //   retrievedChunkIds     WHICH past cases were consulted; on a sensitive
+    //   retrievedDocumentIds  case that set narrows what the complaint is about
+    assert.deepEqual(IDENTITY_SENSITIVE_ATTRIBUTES, [
+      'grievanceId',
+      'retrievedChunkIds',
+      'retrievedDocumentIds',
+    ])
   })
 })
 
@@ -381,5 +392,225 @@ describe('redaction: token usage is read, never invented', () => {
       completionTokens: 45,
       totalTokens: 165,
     })
+  })
+})
+
+// ===========================================================================
+// M0-T1: the decision-event attributes, held to the same boundary
+//
+// These are the attributes added so judges can reconstruct the agent handoff
+// and the policy decision. They widen the allowlist, so they get the same
+// adversarial treatment as everything already in it - positive, negative and
+// leakage - rather than being trusted because they look like codes.
+// ===========================================================================
+
+const DECISION_EVENT_ATTRIBUTES = Object.freeze([
+  'agentCaller',
+  'agentCallee',
+  'pipelineStage',
+  'decisionRationale',
+  'autoResolutionOutcome',
+  'confidenceAvailable',
+  'confidenceSource',
+  'retrievalMode',
+  'retrievedCount',
+  'retrievedChunkIds',
+  'retrievedDocumentIds',
+])
+
+describe('redaction: the decision-event attributes exist and are allowlisted', () => {
+  it('every one of them is on the allowlist', () => {
+    const missing = DECISION_EVENT_ATTRIBUTES.filter((key) => !ALLOWED_ATTRIBUTES.includes(key))
+    assert.deepEqual(missing, [], `not allowlisted: ${missing.join(', ')}`)
+  })
+
+  it('POSITIVE: a complete decision event survives redaction unchanged', () => {
+    const event = {
+      agentCaller: 'TRIAGE_AGENT',
+      agentCallee: 'POLICY_GATE',
+      pipelineStage: 'POLICY_GATE',
+      decisionRationale: 'SENSITIVE_CATEGORY_AUTO_RESOLVE_BLOCKED',
+      autoResolutionOutcome: 'REJECTED',
+      confidenceAvailable: true,
+      confidenceSource: 'MODEL',
+      retrievalMode: 'HYBRID',
+      retrievedCount: 3,
+      retrievedChunkIds: 'c12,c48,c103',
+      retrievedDocumentIds: 'd3,d4',
+    }
+    assert.deepEqual(redactAttributes(event), event)
+  })
+
+  it('NEGATIVE: an invented vocabulary member is dropped', () => {
+    const dropped = {
+      agentCaller: 'INTAKE_BOT',
+      agentCallee: 'Officer Ramesh',
+      pipelineStage: 'SOMEWHERE',
+      decisionRationale: 'BECAUSE_I_FELT_LIKE_IT',
+      autoResolutionOutcome: 'GRIEVANCE_REJECTED',
+      confidenceSource: 'VIBES',
+      retrievalMode: 'FUZZY',
+    }
+    assert.deepEqual(redactAttributes(dropped), {})
+  })
+
+  it('NEGATIVE: wrong types are dropped rather than coerced', () => {
+    assert.deepEqual(
+      redactAttributes({
+        confidenceAvailable: 'true',
+        retrievedCount: '3',
+        agentCaller: 1,
+        pipelineStage: null,
+      }),
+      {},
+    )
+  })
+
+  it('NEGATIVE: a count outside the permitted range is dropped', () => {
+    assert.deepEqual(redactAttributes({ retrievedCount: -1 }), {})
+    assert.deepEqual(redactAttributes({ retrievedCount: 1001 }), {})
+    assert.deepEqual(redactAttributes({ retrievedCount: 2.5 }), {})
+    assert.deepEqual(redactAttributes({ retrievedCount: 0 }), { retrievedCount: 0 })
+  })
+})
+
+describe('redaction: retrieved identifiers are kind-marked ids and nothing else', () => {
+  it('accepts a well-formed id list', () => {
+    assert.deepEqual(redactAttributes({ retrievedChunkIds: 'c12,c48,c103' }), {
+      retrievedChunkIds: 'c12,c48,c103',
+    })
+    assert.deepEqual(redactAttributes({ retrievedDocumentIds: 'd3,d4' }), {
+      retrievedDocumentIds: 'd3,d4',
+    })
+  })
+
+  it('LEAKAGE REGRESSION: a BARE RUN OF DIGITS is refused', () => {
+    // This is the defect this attribute shipped with on its first draft, and
+    // which the adversarial suite above caught before it could land:
+    // `9876543210` matches a digits-only pattern and is also a perfectly good
+    // Indian mobile number. The one-letter kind marker exists for this reason
+    // and no other, so the case is pinned here by name.
+    const bareNumbers = [
+      '9876543210', // mobile
+      '987654321098', // Aadhaar length
+      '4111111111111111', // card length
+      '12,48,103', // the original, unmarked format
+      '12',
+      '0',
+    ]
+    const accepted = bareNumbers.filter(
+      (value) => Object.keys(redactAttributes({ retrievedChunkIds: value })).length > 0,
+    )
+    assert.deepEqual(accepted, [], `a bare number was accepted as an id: ${accepted.join(', ')}`)
+  })
+
+  it('LEAKAGE: refuses every form of text, in any script', () => {
+    const attacks = [
+      'The road outside House 14 is badly damaged.',
+      'Rekha Sharma',
+      'rekha.sharma@example.invalid',
+      '+91 98765 43210',
+      'पाण्याची पाइपलाइन फुटली आहे',
+      'chunk-12',
+      'c12, c48', // a space is neither a letter, a digit nor a comma
+      'c12;c48',
+      'c12,c48,',
+      ',c12',
+      'c12,,c48',
+      'c-12',
+      'c1.5',
+      'cc12',
+      'C12', // an upper-case marker is not one of the two kinds
+      'c',
+      'Thought: the complaint seems minor.',
+      "'; DROP TABLE kb_chunks; --",
+      '<script>alert(1)</script>',
+      '',
+    ]
+    const accepted = attacks.filter(
+      (value) => Object.keys(redactAttributes({ retrievedChunkIds: value })).length > 0,
+    )
+    assert.deepEqual(accepted, [], `accepted: ${accepted.join(' | ')}`)
+  })
+
+  it('LEAKAGE: refuses a list long enough to smuggle a payload', () => {
+    const tooMany = Array.from({ length: 40 }, (_, i) => `c${i + 1}`).join(',')
+    assert.deepEqual(redactAttributes({ retrievedChunkIds: tooMany }), {})
+    assert.deepEqual(redactAttributes({ retrievedChunkIds: `c${'1'.repeat(300)}` }), {})
+  })
+
+  it('both id lists are identity-sensitive and the mode and count are not', () => {
+    assert.ok(IDENTITY_SENSITIVE_ATTRIBUTES.includes('retrievedChunkIds'))
+    assert.ok(IDENTITY_SENSITIVE_ATTRIBUTES.includes('retrievedDocumentIds'))
+    assert.ok(!IDENTITY_SENSITIVE_ATTRIBUTES.includes('retrievalMode'))
+    assert.ok(!IDENTITY_SENSITIVE_ATTRIBUTES.includes('retrievedCount'))
+  })
+
+  it('identity hiding drops WHICH cases were consulted but not THAT they were', () => {
+    const hidden = redactAttributes(
+      {
+        retrievalMode: 'HYBRID',
+        retrievedCount: 2,
+        retrievedChunkIds: 'c12,c48',
+        retrievedDocumentIds: 'd3',
+        decisionRationale: 'CONFIDENCE_BELOW_THRESHOLD',
+      },
+      { identityHidden: true },
+    )
+    assert.deepEqual(hidden, {
+      retrievalMode: 'HYBRID',
+      retrievedCount: 2,
+      decisionRationale: 'CONFIDENCE_BELOW_THRESHOLD',
+    })
+  })
+})
+
+describe('redaction: the decision path is still not a chain of thought', () => {
+  it('LEAKAGE: every new attribute refuses every PII probe', () => {
+    const offenders = []
+    for (const key of DECISION_EVENT_ATTRIBUTES) {
+      for (const probe of PII_PROBES) {
+        if (Object.keys(redactAttributes({ [key]: probe })).length > 0) {
+          offenders.push(`${key} <- "${probe}"`)
+        }
+      }
+    }
+    assert.deepEqual(offenders, [], offenders.join(', '))
+  })
+
+  it('no attribute exists for reasoning, chain of thought, prompt or evidence text', () => {
+    for (const key of [
+      'reasoning',
+      'rationale',
+      'chainOfThought',
+      'cot',
+      'thought',
+      'prompt',
+      'completion',
+      'evidence',
+      'evidenceText',
+      'retrievedText',
+      'retrievedChunkText',
+      'summary',
+      'decisionSummary',
+    ]) {
+      assert.ok(!ALLOWED_ATTRIBUTES.includes(key), `${key} must not be allowlisted`)
+      assert.deepEqual(redactAttributes({ [key]: 'anything at all' }), {}, key)
+    }
+  })
+
+  it('a rationale that is a SENTENCE is refused; only the code is accepted', () => {
+    // The guard against the obvious future mistake: someone passing the
+    // audit log's prose summary into the trace.
+    assert.deepEqual(
+      redactAttributes({
+        decisionRationale: 'Automated resolution blocked: category C014 is marked sensitive.',
+      }),
+      {},
+    )
+    assert.deepEqual(
+      redactAttributes({ decisionRationale: 'SENSITIVE_CATEGORY_AUTO_RESOLVE_BLOCKED' }),
+      { decisionRationale: 'SENSITIVE_CATEGORY_AUTO_RESOLVE_BLOCKED' },
+    )
   })
 })
