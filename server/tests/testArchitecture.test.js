@@ -231,6 +231,10 @@ describe('architecture: the application opt-in never leaks into tests', () => {
     // Names it only inside source-matching patterns, to prove the ingestion
     // command sets it under --force and nowhere else. It never assigns one.
     'kbIngestCli.test.js': /exactly one assignment, and it is the guarded one/,
+    // The same claim for the embedding backfill command, which additionally
+    // proves the opt-in is set only AFTER every argument has been validated
+    // and BEFORE the first database import.
+    'kbEmbedCli.test.js': /exactly one assignment, and it is the guarded one/,
   })
 
   const ALLOWED_NAMES = Object.freeze(Object.keys(ALLOWED).sort())
@@ -250,12 +254,13 @@ describe('architecture: the application opt-in never leaks into tests', () => {
 
   it('no allowlisted suite actually assigns the opt-in to a live process', () => {
     // The helper self-tests assign it deliberately, to prove it is stripped
-    // again; the ingestion suite must not assign it at all.
-    const source = read(path.join(HERE, 'kbIngestCli.test.js'))
-    assert.ok(
-      !/process\.env\.SAMADHAN_ALLOW_APP_DB\s*=/.test(source),
-      'the ingestion suite must only match on source text, never set the opt-in',
-    )
+    // again; the two COMMAND suites must not assign it at all.
+    for (const name of ['kbIngestCli.test.js', 'kbEmbedCli.test.js']) {
+      assert.ok(
+        !/process\.env\.SAMADHAN_ALLOW_APP_DB\s*=/.test(read(path.join(HERE, name))),
+        `${name} must only match on source text, never set the opt-in`,
+      )
+    }
   })
 
   it('the child-process helper strips it unconditionally, as the LAST step', () => {
@@ -472,7 +477,11 @@ describe('architecture: who may authorize a migration', () => {
     //   kbIngestCli             needs an already-migrated temporary database
     //                           to ingest into, and asserts that the ingestion
     //                           command itself carries NO capability
+    //   kbEmbedCli              needs an already-migrated temporary database
+    //                           to backfill into, and asserts that the
+    //                           embedding command itself carries NO capability
     const ALLOWED = [
+      'kbEmbedCli.test.js',
       'kbIngestCli.test.js',
       'knowledgeBaseSchema.test.js',
       'migrationAuthorization.test.js',
@@ -597,8 +606,15 @@ describe('architecture: Tier B never escapes through a query or a route', () => 
   /** The single module permitted to query the knowledge base for a caller. */
   const RETRIEVAL_SERVICE = path.join(SRC_ROOT, 'data', 'rag.js')
 
-  /** Knowledge-base modules a route must NOT reach around the service for. */
-  const KB_MODULE_PATTERN = /data[/\\](knowledgeBase|kbRetrieval|kbIngest|embeddingProvider)\.js$/
+  /**
+   * Knowledge-base modules a route must NOT reach around the service for.
+   *
+   * kbEmbed is listed for a stronger reason than the others: it WRITES. A
+   * route importing it could start a backfill - a long, provider-contacting,
+   * database-writing operation - from an HTTP request.
+   */
+  const KB_MODULE_PATTERN =
+    /data[/\\](knowledgeBase|kbRetrieval|kbIngest|kbEmbed|embeddingProvider)\.js$/
 
   it('a route reaches the knowledge base ONLY through data/rag.js', () => {
     const offenders = []
@@ -708,6 +724,71 @@ describe('architecture: Tier B never escapes through a query or a route', () => 
     assert.match(source, /THE TIER CONTRACT FOR RETRIEVAL/, 'the contract must stay in the module')
     assert.match(source, /must constrain `tier` IN SQL/)
     assert.match(source, /citizen-facing projections must filter by tier/)
+  })
+
+  // -------------------------------------------------------------------------
+  // Phase 4.6: the narrow append-only exception, enforced rather than trusted.
+  // -------------------------------------------------------------------------
+
+  it('ONLY the backfill module updates kb_chunks, and only three columns', () => {
+    const offenders = []
+
+    for (const file of sourceFiles()) {
+      const relative = relativeToServer(file)
+      const source = stripComments(read(file))
+
+      for (const match of source.matchAll(/UPDATE\s+kb_chunks\b[\s\S]*?(?=`|'|")/gi)) {
+        const statement = match[0]
+        if (relative !== 'src/data/kbEmbed.js') {
+          offenders.push(`${relative}: updates kb_chunks`)
+          continue
+        }
+        // Inside kbEmbed, the SET list may name ONLY the three embedding
+        // columns. Anything that identifies or locates a chunk stays immutable.
+        const assigned = [...statement.matchAll(/(\w+)\s*=\s*\?/g)]
+          .map((m) => m[1])
+          .filter((name) => name !== 'id')
+        for (const column of assigned) {
+          if (!['embedding', 'embedding_model', 'embedding_dim'].includes(column)) {
+            offenders.push(`src/data/kbEmbed.js: updates forbidden column "${column}"`)
+          }
+        }
+      }
+
+      // No module may DELETE from either knowledge-base table, ever.
+      if (/DELETE\s+FROM\s+kb_(documents|chunks)/i.test(source)) {
+        offenders.push(`${relative}: deletes from a knowledge-base table`)
+      }
+      // Only ingestion inserts chunks; the backfill must never behave like one.
+      if (relative === 'src/data/kbEmbed.js' && /INSERT\s+INTO\s+kb_/i.test(source)) {
+        offenders.push('src/data/kbEmbed.js: must never insert into a knowledge-base table')
+      }
+    }
+
+    assert.deepEqual(
+      offenders,
+      [],
+      'kb_chunks is append-only apart from the three embedding columns, which only ' +
+        'data/kbEmbed.js may write - see the doctrine note in data/knowledgeBase.js',
+    )
+  })
+
+  it('the backfill never overwrites an embedding that already exists', () => {
+    // The NULL guard must be in the WRITE, not only in the read: between the
+    // select and the update another process may have embedded the row.
+    const source = stripComments(read(path.join(SRC_ROOT, 'data', 'kbEmbed.js')))
+    assert.match(
+      source,
+      /UPDATE\s+kb_chunks[\s\S]*?WHERE\s+id\s*=\s*\?\s+AND\s+embedding\s+IS\s+NULL/i,
+      'the UPDATE must carry its own embedding IS NULL predicate',
+    )
+  })
+
+  it('the narrow exception is written down where the schema is', () => {
+    const source = read(path.join(SRC_ROOT, 'data', 'knowledgeBase.js'))
+    assert.match(source, /THE ONE NARROW EXCEPTION: THE THREE EMBEDDING COLUMNS/)
+    assert.match(source, /never writes text, tier, ordinal, document_id/)
+    assert.match(source, /AN EXISTING EMBEDDING IS NEVER OVERWRITTEN/)
   })
 
   it('ingestion never reads citizen-written complaint text', () => {

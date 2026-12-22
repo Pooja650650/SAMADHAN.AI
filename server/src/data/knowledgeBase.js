@@ -18,8 +18,8 @@ import { DatabaseSync } from 'node:sqlite'
 //
 // APPEND-ONLY, INCLUDING SUPERSESSION
 //
-// There is no UPDATE and no DELETE in this module, and none anywhere else in
-// src/ against these tables. That is why supersession points FORWARD rather
+// There is no UPDATE and no DELETE in this module, and no DELETE anywhere else
+// in src/ against these tables. That is why supersession points FORWARD rather
 // than backward: a new version carries `supersedes_document_id` naming what it
 // replaces, set once at INSERT.
 //
@@ -29,13 +29,43 @@ import { DatabaseSync } from 'node:sqlite'
 // current version from MAX(version) or from "has no successor" costs one index
 // and keeps the guarantee absolute.
 //
+// THE ONE NARROW EXCEPTION: THE THREE EMBEDDING COLUMNS
+//
+// data/kbEmbed.js updates EXACTLY these columns of kb_chunks, and nothing
+// else, anywhere:
+//
+//     embedding, embedding_model, embedding_dim
+//
+// It never writes text, tier, ordinal, document_id, category_id,
+// department_id, token_count or created_at; it never INSERTs and never
+// DELETEs. The exception is narrow by design and was always anticipated -
+// those three columns are declared nullable and documented below as "NULL
+// until a later stage generates embeddings", because a vector cannot be
+// produced at ingestion time without a provider call that ingestion refuses to
+// make.
+//
+// NOTHING THAT IDENTIFIES OR LOCATES A CHUNK IS MUTABLE. The append-only
+// guarantee that matters - that history cannot be rewritten, that a chunk's
+// text and provenance are what they were when it was written - is unchanged.
+// An embedding is a derived index over text that already exists, not a fact
+// about the grievance; filling one in asserts nothing new about the record.
+// The CHECK constraint below makes a half-written triple impossible, so the
+// column set is either entirely absent or entirely present.
+//
+// AN EXISTING EMBEDDING IS NEVER OVERWRITTEN. kbEmbed carries
+// `embedding IS NULL` in its UPDATE as well as its SELECT, so a row embedded
+// between the two is left alone rather than replaced.
+//
 // FTS5 CONSISTENCY BY CONSTRUCTION
 //
 // kb_chunks_fts is an EXTERNAL CONTENT table over kb_chunks, kept in step by an
-// AFTER INSERT trigger. Because chunks are never updated or deleted, an insert
-// trigger is the only one that can ever be needed - there is no drift to
-// correct and no delete to mirror. Application code cannot forget to index a
-// chunk, because it never indexes one explicitly.
+// AFTER INSERT trigger. The indexed column is `text`, which nothing ever
+// updates - the embedding exception above touches no indexed column - so an
+// insert trigger remains the only one that can ever be needed: there is no
+// drift to correct and no delete to mirror. Verified, not assumed: after a
+// backfill the rowids are unchanged and SQLite's own integrity-check on
+// kb_chunks_fts passes. Application code cannot forget to index a chunk,
+// because it never indexes one explicitly.
 //
 // FTS5 IS OPTIONAL AT MIGRATION TIME. If the runtime lacks it, the two real
 // tables are still created and the migration still succeeds; only the lexical

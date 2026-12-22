@@ -154,9 +154,17 @@ describe('security: only the designated modules query the knowledge base', () =>
       .map(relative)
       .sort()
 
+    // Each entry needs a reason:
+    //
+    //   knowledgeBase  owns the schema and the by-identifier readers
+    //   kbIngest       INSERTs documents and chunks
+    //   kbRetrieval    the two tier-scoped search channels
+    //   kbEmbed        Phase 4.6 backfill - selects rows that have no
+    //                  embedding yet, tier-scoped, and writes ONLY the three
+    //                  embedding columns. It never inserts and never deletes.
     assert.deepEqual(
       queriers,
-      ['data/kbIngest.js', 'data/kbRetrieval.js', 'data/knowledgeBase.js'],
+      ['data/kbEmbed.js', 'data/kbIngest.js', 'data/kbRetrieval.js', 'data/knowledgeBase.js'],
       'a new file querying the knowledge base must justify itself here',
     )
   })

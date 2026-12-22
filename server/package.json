@@ -8,6 +8,7 @@
     "start": "node src/boot.js",
     "migrate": "node src/migrate.js",
     "kb:ingest": "node src/kbIngestCli.js",
+    "kb:embed": "node src/kbEmbedCli.js",
     "test": "node --test"
   },
   "dependencies": {
