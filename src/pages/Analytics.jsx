@@ -102,7 +102,10 @@ export default function Analytics() {
               </div>
               <div>
                 <span className="meta-label">Avg AI confidence</span>
-                <div className="meta-value">{live.avgAiConfidence}%</div>
+                {/* null when no case carries a measured confidence. */}
+                <div className="meta-value">
+                  {typeof live.avgAiConfidence === 'number' ? `${live.avgAiConfidence}%` : '—'}
+                </div>
               </div>
             </div>
           </div>

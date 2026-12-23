@@ -189,8 +189,9 @@ describe('triage: triageWithRules', () => {
 
   it('derives a complete, well-formed result', () => {
     const r = triageWithRules(input())
+    // aiConfidence is deliberately absent - see the dedicated test below.
     assert.deepEqual(Object.keys(r).sort(), [
-      'aiConfidence', 'aiSummary', 'category', 'department', 'priority', 'sentiment', 'source', 'tags',
+      'aiSummary', 'category', 'department', 'priority', 'sentiment', 'source', 'tags',
     ])
     assert.equal(r.source, 'rules')
     assert.equal(r.category, 'Infrastructure')
@@ -222,12 +223,117 @@ describe('triage: triageWithRules', () => {
     assert.equal(r.department, 'Revenue')
   })
 
-  it('confidence stays inside the documented 86..96 band', () => {
-    for (const text of ['', 'a child at school sewage families again night', 'pothole']) {
+  // M0-T3: this replaced a test that asserted "confidence stays inside the
+  // documented 86..96 band". That band was the tell: a value derived from
+  // `86 + min(10, tags.length * 2)` could never drop below 88, so it could
+  // never fall under the 85 auto-resolution threshold, and the confidence gate
+  // it was fed to could never refuse a rule-engine classification. The old
+  // test pinned the defect in place and read as if it proved something.
+  it('reports NO confidence, whatever the text contains', () => {
+    const texts = [
+      '',
+      'a child at school sewage families again night', // every tag signal at once
+      'pothole',
+      'water leak near the school at night again for residents',
+    ]
+    for (const text of texts) {
       const r = triageWithRules(input({ title: text, description: text }))
-      assert.ok(r.aiConfidence >= 86 && r.aiConfidence <= 96, `${r.aiConfidence} for "${text}"`)
-      assert.ok(Number.isInteger(r.aiConfidence))
+      assert.equal(r.aiConfidence, undefined, `"${text}" produced a confidence`)
+      assert.equal(Object.hasOwn(r, 'aiConfidence'), false, 'the key must be absent, not undefined')
     }
+  })
+
+  it('and the tag count cannot be read back out as a confidence by another name', () => {
+    // Renaming the number would relocate the defect, not remove it.
+    const r = triageWithRules(input())
+    const suspects = Object.keys(r).filter((k) => /confidence|score|certainty|probability/i.test(k))
+    assert.deepEqual(suspects, [], `these look like a confidence: ${suspects.join(', ')}`)
+  })
+
+  // -------------------------------------------------------------------------
+  // The LATENT auto-resolution gap this change closes.
+  //
+  // READ THE SCOPE BEFORE READING THE ASSERTIONS. The gate's confidence rules
+  // G6 and P4 live inside `if (action === 'AUTO_RESOLVE')` (policy/gate.js),
+  // and NOTHING IN PRODUCTION REQUESTS AUTO_RESOLVE TODAY - the pipeline asks
+  // for CLASSIFY at pipeline.js:499 and :792. So this test does not describe
+  // what happens to a complaint today; on CLASSIFY the outcome is ALLOW/G8
+  // both before and after this change. What it pins is the hole that WOULD
+  // have opened the moment anything did request automated resolution.
+  //
+  // A RESOLVING LOOKUP FIXTURE IS ESSENTIAL HERE, and its absence is why the
+  // first version of this test was worthless. With `{ lookups: null }` the
+  // category never resolves, rule G4c fires first, and HUMAN_REVIEW comes back
+  // for a reason that has nothing to do with confidence - so the assertions
+  // passed with the fabricated value still in place and could not detect the
+  // defect they were named for. Two real categories are supplied below so the
+  // chain actually reaches the confidence rules.
+  // -------------------------------------------------------------------------
+  describe('the latent AUTO_RESOLVE gap', () => {
+    const category = (id, name, sub) => ({
+      category_id: id,
+      category: name,
+      subcategory: sub,
+      sensitive: false,
+      identity_hiding: false,
+      auto_resolution_allowed: true,
+      sla_days: 5,
+      default_priority: 'medium',
+    })
+
+    const assessAutoResolve = async (aiConfidence) => {
+      const { assessGrievance } = await import('../src/agents/assessment.js')
+      const { buildLookupsFromRows } = await import('../src/data/lookup.js')
+      const lookups = buildLookupsFromRows({
+        categories: [
+          category('C001', 'Pothole', 'Road Surface'),
+          category('C002', 'Tanker', 'Drinking Water'),
+        ],
+        departments: [{ department_id: 'D001', department_name: 'Public Works' }],
+      })
+      return assessGrievance(
+        {
+          title: 'Pothole on the road surface near the junction',
+          description: 'A deep pothole has formed in the road surface.',
+          category: 'Infrastructure',
+          priority: 'medium',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          aiConfidence,
+          status: 'open',
+          timeline: [],
+          requestedAction: 'AUTO_RESOLVE',
+        },
+        { lookups },
+        { now: '2026-01-01T00:00:00.000Z' },
+      )
+    }
+
+    it('the fixture really does resolve a category, or everything below is vacuous', async () => {
+      const assessment = await assessAutoResolve(undefined)
+      assert.equal(assessment.categoryId, 'C001', 'the category must resolve, not fall to G4c')
+      assert.equal(assessment.enforceable, true, 'policy must actually have been applied')
+    })
+
+    it('THE DISCRIMINATOR: the old fabricated value would have been AUTO-RESOLVED', async () => {
+      // 90 is exactly what `86 + Math.min(10, tags.length * 2)` produced for
+      // two tags. If anyone restores that formula, the test below starts
+      // receiving this value and fails - which is the whole point.
+      const assessment = await assessAutoResolve(90)
+      assert.equal(assessment.decision, 'ALLOW')
+      assert.equal(assessment.ruleId, 'G8')
+      assert.equal(assessment.requiresHumanReview, false)
+    })
+
+    it('a rule-engine result now reaches G6 and is refused instead', async () => {
+      const r = triageWithRules(input())
+      const assessment = await assessAutoResolve(r.aiConfidence) // absent, by construction
+
+      assert.equal(assessment.confidence, null, 'no confidence may reach the gate')
+      assert.equal(assessment.confidenceRejected, true)
+      assert.equal(assessment.decision, 'HUMAN_REVIEW')
+      assert.equal(assessment.ruleId, 'G6', 'the confidence rule must be the one that fired')
+      assert.equal(assessment.requiresHumanReview, true)
+    })
   })
 
   it('the summary names the location, tone, priority and SLA target', () => {

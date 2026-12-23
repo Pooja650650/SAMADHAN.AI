@@ -203,6 +203,49 @@ export function triageWithRules(input, { respectExplicit = true } = {}) {
     `Citizen tone: ${sentiment}. Priority: ${priority}. ` +
     `Suggested owner: ${department}, with a ${SLA_BY_PRIORITY[priority]}-hour response target.`
 
+  // NO CONFIDENCE IS REPORTED HERE, AND THAT IS THE POINT.
+  //
+  // This function used to return `aiConfidence: 86 + Math.min(10, tags.length * 2)`
+  // - a number derived from how many TAGS matched, which always landed between
+  // 88 and 96 and measured nothing at all. It was not a confidence; it was a
+  // tag count wearing a confidence's name.
+  //
+  // WHAT THIS ACTUALLY CHANGED, STATED PRECISELY.
+  //
+  // The real, present harm was a FALSE RECORD. The number was written into the
+  // audit record as the problem statement's mandatory `confidence` field, sent
+  // to Langfuse, and shown to admins as `avgAiConfidence`. Three separate
+  // readers were told a measurement had happened when none had, which is what
+  // the responsible-AI rule against presenting scores as verified facts
+  // forbids. Removing it fixes that today.
+  //
+  // The second effect is LATENT, not current, and the distinction matters.
+  // policy/gate.js compares confidence against the auto-resolution threshold
+  // (default 85) in rules G6 and P4 - but BOTH LIVE INSIDE
+  // `if (action === 'AUTO_RESOLVE')`, and nothing in this codebase requests
+  // AUTO_RESOLVE. The pipeline asks for CLASSIFY (pipeline.js), the escalation
+  // clock asks for ESCALATE, notifyPolicy asks for NOTIFY, duplicatePolicy
+  // asks for SUGGEST_DUPLICATE. So the confidence gate is unreachable in
+  // production and WAS ALREADY UNREACHABLE before this change: on CLASSIFY the
+  // outcome is ALLOW/G8 either way.
+  //
+  // What the old value would have done, the moment anything did request
+  // automated resolution, is clear the threshold every single time - it could
+  // never fall below 88 - and silently close cases on the strength of a tag
+  // count. That hole is now closed before anyone can step in it.
+  //
+  // DO NOT READ THIS AS "rule-engine cases now go to a human". They do not;
+  // their policy outcome is unchanged. triageAgent.test.js pins both halves:
+  // the discriminator test shows the old value would have been auto-resolved,
+  // and the G6 test shows the new absence is refused.
+  //
+  // A keyword engine has no calibrated notion of how likely it is to be right,
+  // so the honest report is ABSENCE rather than a number.
+  //
+  // The tag count itself is not re-exported under a new name. Renaming a
+  // meaningless number relocates the problem instead of removing it; `tags` is
+  // already returned, so anything that genuinely wants to know how many signals
+  // matched can count them and call it what it is.
   return {
     category,
     department,
@@ -210,7 +253,6 @@ export function triageWithRules(input, { respectExplicit = true } = {}) {
     sentiment,
     tags,
     aiSummary,
-    aiConfidence: 86 + Math.min(10, tags.length * 2),
     source: 'rules',
   }
 }

@@ -27,6 +27,21 @@ import { buildTriageEvent, triageWithRules } from './triage.js'
 // so the UI can show exactly what the AI did and when.
 
 /**
+ * How a classification describes itself in the activity feed.
+ *
+ * The rule engine reports no confidence at all, so the clause is omitted
+ * rather than rendered as "undefined% confidence" or back-filled with a
+ * number. An officer reading the feed learns that the engine classified the
+ * case and that nothing measured how sure it was - which is the fact.
+ */
+function classificationDetail(triage) {
+  const base = `${triage.priority} priority · ${triage.category}`
+  return typeof triage.aiConfidence === 'number'
+    ? `${base} · ${triage.aiConfidence}% confidence`
+    : `${base} · confidence not assessed`
+}
+
+/**
  * Classify a complaint, recording what actually ran.
  *
  * Only real work is traced. The generation observation is emitted solely when
@@ -100,7 +115,9 @@ async function classify(input, options, trace = null, parentSpanId = null) {
     endMs: Date.now(),
     attributes: {
       classificationSource: 'rules',
-      confidence: result.aiConfidence,
+      // No `confidence` attribute: the rule engine does not produce one. The
+      // policy-gate span reports confidenceAvailable:false / ABSENT, which is
+      // the honest reading and the one a judge needs.
       ...decisionAttributes(null, {
         caller: 'TRIAGE_AGENT',
         callee: 'RULE_ENGINE',
@@ -201,7 +218,7 @@ export async function runIntake(payload, { userId = null } = {}) {
       agent: 'Triage Agent',
       grievanceId: id,
       action: 'classified',
-      detail: `${triage.priority} priority · ${triage.category} · ${triage.aiConfidence}% confidence`,
+      detail: classificationDetail(triage),
       createdAt,
     })
 
@@ -366,7 +383,7 @@ async function retriage(id, grievance, trace, rootSpanId, rootAttributes, finish
     agent: 'Triage Agent',
     grievanceId: id,
     action: 're-analysed',
-    detail: `${triage.priority} priority · ${triage.category} · ${triage.aiConfidence}% confidence`,
+    detail: classificationDetail(triage),
     createdAt: now,
   })
 

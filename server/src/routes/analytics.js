@@ -28,6 +28,21 @@ analyticsRouter.get('/summary', (req, res) => {
 
   const autoResolved = resolved.filter((item) => item.assignedAgent === 'Resolution Agent').length
 
+  // AVERAGED OVER THE CASES THAT ACTUALLY HAVE A CONFIDENCE, AND NO OTHERS.
+  //
+  // This used to read `sum + (item.aiConfidence ?? 0)` over EVERY grievance,
+  // which counted "nothing measured how sure the system was" as "the system
+  // was 0% sure" and divided by the full population. Now that the rule engine
+  // reports no confidence rather than a fabricated one, that would have shown
+  // an admin a collapsing average and invited exactly the wrong conclusion.
+  //
+  // A case with no confidence is not a low-confidence case. It is excluded,
+  // and when none of them has one the answer is null - "not available" - never
+  // a zero that reads like a measurement.
+  const confidences = grievances
+    .map((item) => item.aiConfidence)
+    .filter((value) => typeof value === 'number' && Number.isFinite(value))
+
   res.json({
     data: {
       total: grievances.length,
@@ -39,11 +54,9 @@ analyticsRouter.get('/summary', (req, res) => {
       escalated: grievances.filter((item) => item.escalated).length,
       autoResolved,
       avgResolutionHours,
-      avgAiConfidence: grievances.length
-        ? Math.round(
-            grievances.reduce((sum, item) => sum + (item.aiConfidence ?? 0), 0) / grievances.length,
-          )
-        : 0,
+      avgAiConfidence: confidences.length
+        ? Math.round(confidences.reduce((sum, value) => sum + value, 0) / confidences.length)
+        : null,
       byStatus: countBy(grievances, 'status', STATUS_VALUES),
       byPriority: countBy(grievances, 'priority', PRIORITY_VALUES),
     },

@@ -236,28 +236,143 @@ describe('llm: priority, sentiment and confidence normalisation', () => {
     }
   })
 
-  it('clamps confidence into the 50..99 band', async () => {
-    const cases = [[91, 91], [150, 99], [99, 99], [50, 50], [10, 50], [-5, 50], ['92', 92]]
-    for (const [given, expected] of cases) {
+  // -------------------------------------------------------------------------
+  // M0-T3: these three tests replaced three that asserted the DEFECT.
+  //
+  // The old line was `Math.min(99, Math.max(50, Number(parsed.confidence) || 85))`,
+  // which policy/confidence.js names in its own header as "the bug this module
+  // exists to make impossible". The replaced tests were:
+  //
+  //   'clamps confidence into the 50..99 band'   - pinned the floor and ceiling
+  //   'substitutes 85 for an unusable confidence' - pinned the invented default
+  //   'never returns a confidence outside the band'
+  //
+  // All three passed, and all three described a value the model had not given.
+  // The worst was the default: 85 is exactly POLICY_AUTO_RESOLUTION_THRESHOLD,
+  // so a model that answered nothing was recorded as having answered just
+  // enough to auto-resolve.
+  // -------------------------------------------------------------------------
+
+  it('passes a usable confidence through UNCHANGED - no floor, no ceiling', async () => {
+    for (const given of [0, 2, 10, 50, 91, 99, 100]) {
       const result = await call({}, replyWith({ ...GOOD, confidence: given }))
-      assert.equal(result.aiConfidence, expected, `confidence ${given}`)
+      assert.equal(result.aiConfidence, given, `confidence ${given} must not be rewritten`)
     }
   })
 
-  it('substitutes 85 for an unusable confidence', async () => {
-    // Number(x) || 85, so anything falsy or NaN becomes 85 - including a
-    // literal 0, which cannot be distinguished from "no answer" here.
-    for (const given of [undefined, null, 'abc', '', {}, [], 0, NaN]) {
+  it('a genuine low confidence is reported as low, not raised to 50', async () => {
+    // The specific harm of the old floor: a model saying "10% sure" was
+    // recorded as 50% sure, which is a different claim about the same case.
+    const result = await call({}, replyWith({ ...GOOD, confidence: 10 }))
+    assert.equal(result.aiConfidence, 10)
+  })
+
+  it('an UNUSABLE confidence becomes null - never 85, never anything', async () => {
+    const unusable = [
+      undefined, null, 'abc', '', {}, [], NaN, Infinity, -Infinity,
+      -1, 101, 1000, -1000, true, false,
+      '92', // a string is not an answer to "integer 0-100"
+      0.94, // the ambiguous band: 0.94% or 94%? indistinguishable
+      1,    // 1% or 100%? opposite extremes
+    ]
+    for (const given of unusable) {
       const result = await call({}, replyWith({ ...GOOD, confidence: given }))
-      assert.equal(result.aiConfidence, 85, `confidence ${JSON.stringify(given)}`)
+      assert.equal(
+        result.aiConfidence,
+        null,
+        `confidence ${JSON.stringify(given)} -> ${result.aiConfidence}`,
+      )
     }
   })
 
-  it('never returns a confidence outside the band', async () => {
-    for (const given of [-1000, 1000, 0, 49.5, 99.5, 'x']) {
-      const { aiConfidence } = await call({}, replyWith({ ...GOOD, confidence: given }))
-      assert.ok(aiConfidence >= 50 && aiConfidence <= 99, `${given} -> ${aiConfidence}`)
+  it('the invented default is gone: nothing produces exactly the threshold by accident', async () => {
+    // Non-vacuity for the test above. 85 may still appear - when the MODEL
+    // says 85 - but never as a substitute for silence.
+    const fromSilence = await call({}, replyWith({ ...GOOD, confidence: undefined }))
+    assert.notEqual(fromSilence.aiConfidence, 85)
+    const fromModel = await call({}, replyWith({ ...GOOD, confidence: 85 }))
+    assert.equal(fromModel.aiConfidence, 85, 'a real 85 must still be honoured')
+  })
+
+  // -------------------------------------------------------------------------
+  // The LATENT auto-resolution gap, from the model side.
+  //
+  // SCOPE, STATED FIRST. G6 and P4 only apply when the requested action is
+  // AUTO_RESOLVE, and nothing in production requests it today - the pipeline
+  // asks for CLASSIFY. This pins the hole that the invented `|| 85` default
+  // WOULD have opened, not a path a complaint currently takes.
+  //
+  // THE FIXTURE MATTERS. An earlier version passed `{ lookups: null }`, so the
+  // category never resolved, G4c fired before any confidence rule, and the
+  // assertions passed whether or not the defect was present. Two real
+  // categories are supplied so the chain reaches the confidence rules.
+  // -------------------------------------------------------------------------
+  describe('llm: the latent AUTO_RESOLVE gap', () => {
+    const category = (id, name, sub) => ({
+      category_id: id,
+      category: name,
+      subcategory: sub,
+      sensitive: false,
+      identity_hiding: false,
+      auto_resolution_allowed: true,
+      sla_days: 5,
+      default_priority: 'medium',
+    })
+
+    const assessAutoResolve = async (aiConfidence) => {
+      const { assessGrievance } = await import('../src/agents/assessment.js')
+      const { buildLookupsFromRows } = await import('../src/data/lookup.js')
+      const lookups = buildLookupsFromRows({
+        categories: [
+          category('C001', 'Pothole', 'Road Surface'),
+          category('C002', 'Tanker', 'Drinking Water'),
+        ],
+        departments: [{ department_id: 'D001', department_name: 'Public Works' }],
+      })
+      return assessGrievance(
+        {
+          title: 'Pothole on the road surface near the junction',
+          description: 'A deep pothole has formed in the road surface.',
+          category: 'Infrastructure',
+          priority: 'medium',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          aiConfidence,
+          status: 'open',
+          timeline: [],
+          requestedAction: 'AUTO_RESOLVE',
+        },
+        { lookups },
+        { now: '2026-01-01T00:00:00.000Z' },
+      )
     }
+
+    it('the fixture really does resolve a category, or everything below is vacuous', async () => {
+      const assessment = await assessAutoResolve(null)
+      assert.equal(assessment.categoryId, 'C001', 'the category must resolve, not fall to G4c')
+      assert.equal(assessment.enforceable, true)
+    })
+
+    it('THE DISCRIMINATOR: the invented 85 default would have been AUTO-RESOLVED', async () => {
+      // 85 is what `Number(x) || 85` produced for a model that said nothing,
+      // and it is exactly the default auto-resolution threshold. Restoring
+      // that line makes the test below receive 85 and fail.
+      const assessment = await assessAutoResolve(85)
+      assert.equal(assessment.decision, 'ALLOW')
+      assert.equal(assessment.ruleId, 'G8')
+      assert.equal(assessment.requiresHumanReview, false)
+    })
+
+    it('an unusable model confidence now reaches G6 and is refused instead', async () => {
+      const result = await call({}, replyWith({ ...GOOD, confidence: 'not a number' }))
+      assert.equal(result.aiConfidence, null, 'the bridge must report absence')
+
+      const assessment = await assessAutoResolve(result.aiConfidence)
+      assert.equal(assessment.confidence, null)
+      assert.equal(assessment.confidenceRejected, true)
+      assert.equal(assessment.decision, 'HUMAN_REVIEW')
+      assert.equal(assessment.ruleId, 'G6', 'the confidence rule must be the one that fired')
+      assert.equal(assessment.requiresHumanReview, true)
+    })
   })
 })
 

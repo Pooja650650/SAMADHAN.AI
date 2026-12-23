@@ -5,6 +5,8 @@ import {
   SLA_BY_PRIORITY,
 } from './constants.js'
 import { classifyError, classifyHttpStatus, readTokenUsage } from './observability/redact.js'
+// Pure, no I/O. The one place that decides whether a confidence is usable.
+import { normaliseConfidence } from './policy/confidence.js'
 
 // Optional bridge to any OpenAI-compatible chat-completions endpoint.
 // Set LLM_API_KEY (and optionally LLM_BASE_URL / LLM_MODEL) in server/.env.
@@ -605,7 +607,50 @@ async function triageWithLlmInner(
   const sentiment = ['angry', 'frustrated', 'neutral'].includes(parsed.sentiment)
     ? parsed.sentiment
     : 'neutral'
-  const confidence = Math.min(99, Math.max(50, Number(parsed.confidence) || 85))
+  // CONFIDENCE IS NORMALISED, NEVER MANUFACTURED.
+  //
+  // This line used to read:
+  //
+  //     Math.min(99, Math.max(50, Number(parsed.confidence) || 85))
+  //
+  // which policy/confidence.js names, in its own header, as "the bug this
+  // module exists to make impossible". Three separate inventions lived in it:
+  //
+  //   `|| 85`      turned 0, null, '' and NaN into exactly the default
+  //                auto-resolution threshold, so a model that answered
+  //                nothing was recorded as having answered "just enough".
+  //   Math.max(50) reported a genuine 10% as 50%.
+  //   Math.min(99) capped a real 100 at 99.
+  //
+  // Now the value is handed to the one module that owns this question. It
+  // accepts a real number on the canonical 0-100 scale and rejects everything
+  // else - including the (0, 1] band, where 0.94 cannot be told apart from a
+  // genuine 0.94%. A rejected value becomes null. No default, no floor, no
+  // ceiling.
+  //
+  // WHAT THAT NULL DOES, AND WHAT IT DOES NOT DO. policy/gate.js answers an
+  // absent confidence with rule G6 and human review - but only when the
+  // requested action is AUTO_RESOLVE, because G6 and P4 both sit inside that
+  // branch. NOTHING IN THIS CODEBASE REQUESTS AUTO_RESOLVE: the pipeline asks
+  // for CLASSIFY, the escalation clock for ESCALATE, notifyPolicy for NOTIFY,
+  // duplicatePolicy for SUGGEST_DUPLICATE. So this change does not alter what
+  // happens to a complaint today; on CLASSIFY the outcome is ALLOW/G8 whether
+  // the confidence is present, absent or invented.
+  //
+  // It fixes two things that are real. First, a FALSE RECORD: the invented 85
+  // was written into the audit log, the trace and the admin dashboard as if a
+  // model had reported it. Second, a LATENT GAP: 85 is exactly the default
+  // auto-resolution threshold, so the moment anything did request automated
+  // resolution, a model that answered nothing would have been treated as
+  // having answered just enough to close the case. llmBridge.test.js pins both
+  // halves with a discriminator test and a G6 test.
+  //
+  // STRICT ON PURPOSE, INCLUDING STRINGS. A model that replies "91" instead of
+  // 91 has not answered the question that was asked - the prompt above says
+  // "integer 0-100" - and coercing it here is how `|| 85` arrived in the first
+  // place. The remedy for a model that does this is to fix the integration,
+  // not to let the boundary guess on its behalf.
+  const confidence = normaliseConfidence(parsed.confidence)
 
   return {
     category,
@@ -614,7 +659,9 @@ async function triageWithLlmInner(
     sentiment,
     tags: Array.isArray(parsed.tags) ? parsed.tags.slice(0, 5).map(String) : [category],
     aiSummary: String(parsed.summary ?? '').slice(0, 600),
-    aiConfidence: confidence,
+    // null when the model gave nothing usable. Absence is a real answer here
+    // and must survive as one: the gate routes it to a human.
+    aiConfidence: confidence.value,
     source: 'llm',
     slaHours: SLA_BY_PRIORITY[priority] ?? 48,
     // Observability only. Carries no prompt, no completion and no citizen
