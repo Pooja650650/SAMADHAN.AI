@@ -5,6 +5,8 @@ import {
   CheckCircle2,
   Globe2,
   Loader2,
+  Mic,
+  MicOff,
   Send,
   Sparkles,
   TriangleAlert,
@@ -59,6 +61,82 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
     () => `citizen-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
   )
   const scrollRef = useRef(null)
+
+  // ---- voice input --------------------------------------------------------
+  //
+  // Browser-native speech recognition. No dependency is added and nothing is
+  // sent anywhere by this code: the browser transcribes and hands back text,
+  // which goes into the input box for the citizen to check.
+  //
+  // The recognition LANGUAGE follows the selected one, because a recogniser
+  // told to expect English will mangle Marathi into nonsense words rather
+  // than failing - and nonsense that looks like words is harder to notice
+  // than no result at all.
+  const [listening, setListening] = useState(false)
+  const [voiceError, setVoiceError] = useState('')
+  const recognitionRef = useRef(null)
+  const voiceSupported =
+    typeof window !== 'undefined' &&
+    Boolean(window.SpeechRecognition || window.webkitSpeechRecognition)
+
+  const RECOGNITION_LOCALE = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN' }
+
+  const stopListening = () => {
+    try {
+      recognitionRef.current?.stop()
+    } catch {
+      // Already stopped. Nothing to report to a citizen.
+    }
+    setListening(false)
+  }
+
+  const startListening = () => {
+    setVoiceError('')
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!Recognition) return
+
+    try {
+      const recognition = new Recognition()
+      recognition.lang = RECOGNITION_LOCALE[language] ?? 'en-IN'
+      recognition.interimResults = false
+      recognition.maxAlternatives = 1
+      // One utterance at a time. Continuous dictation into a complaint box
+      // invites a citizen to keep talking while nothing visibly happens.
+      recognition.continuous = false
+
+      recognition.onresult = (event) => {
+        const transcript = event.results?.[0]?.[0]?.transcript ?? ''
+        if (!transcript) return
+        // APPENDED, never replacing what they already typed.
+        setInput((current) => (current ? `${current} ${transcript}` : transcript))
+      }
+      recognition.onerror = (event) => {
+        setListening(false)
+        setVoiceError(
+          event?.error === 'not-allowed'
+            ? 'Microphone access was blocked. You can still type your complaint.'
+            : 'Could not hear that clearly. Please try again, or type instead.',
+        )
+      }
+      recognition.onend = () => setListening(false)
+
+      recognitionRef.current = recognition
+      recognition.start()
+      setListening(true)
+    } catch {
+      setListening(false)
+      setVoiceError('Voice input is unavailable in this browser. Please type instead.')
+    }
+  }
+
+  // Never leave the microphone running when the citizen leaves the page.
+  useEffect(() => () => {
+    try {
+      recognitionRef.current?.abort()
+    } catch {
+      // Nothing to clean up.
+    }
+  }, [])
 
   useEffect(() => {
     api
@@ -398,10 +476,41 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
           aria-label="Message the grievance assistant"
           disabled={sending}
         />
+        {/*
+          VOICE INPUT. Rendered only where the browser really provides
+          SpeechRecognition, so a browser without it shows no button rather
+          than a button that does nothing.
+
+          It dictates INTO THE BOX and never submits. A citizen sees what was
+          transcribed, can correct it, and presses Send themselves - the same
+          confirm-before-submit rule the drafted complaint already follows.
+          Speech recognition mishears, and a complaint filed from a misheard
+          sentence is worse than one typed slowly.
+        */}
+        {voiceSupported && (
+          <button
+            type="button"
+            className={`btn btn-ghost chat-mic ${listening ? 'listening' : ''}`}
+            onClick={listening ? stopListening : startListening}
+            disabled={sending}
+            aria-pressed={listening}
+            aria-label={listening ? 'Stop dictating' : 'Dictate your complaint'}
+            title={listening ? 'Stop dictating' : 'Dictate your complaint'}
+          >
+            {listening ? <MicOff size={14} /> : <Mic size={14} />}
+          </button>
+        )}
         <button type="submit" className="btn btn-primary" disabled={sending || !input.trim()}>
           <Send size={14} /> Send
         </button>
       </form>
+
+      {listening && (
+        <div className="chat-listening" role="status" aria-live="polite">
+          Listening… speak now, then check the text before sending.
+        </div>
+      )}
+      {voiceError && <div className="form-error chat-error">{voiceError}</div>}
 
       {error && <div className="form-error chat-error">{error}</div>}
     </section>

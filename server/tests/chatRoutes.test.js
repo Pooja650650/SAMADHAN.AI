@@ -251,13 +251,46 @@ describe('chat routes: response contract', () => {
   it('the status-lookup payload keeps its documented shape', async () => {
     await withServer(async (base) => {
       const body = await (await say(base, `status of ${ALICE_TICKET}`, alice.token)).json()
+      // `languageDetection` joined this shape with M3-T3. It is reported
+      // rather than applied silently: a citizen whose selected language was
+      // overridden by what they actually wrote can see that it happened.
       assert.deepEqual(Object.keys(body.data).sort(), [
-        'draft', 'intent', 'language', 'missingFields', 'readyToSubmit',
-        'reply', 'source', 'summary', 'ticket',
+        'draft', 'intent', 'language', 'languageDetection', 'missingFields',
+        'readyToSubmit', 'reply', 'source', 'summary', 'ticket',
       ])
       assert.equal(body.data.readyToSubmit, false)
       assert.equal(body.data.draft, null)
       assert.deepEqual(body.data.missingFields, [])
+    })
+  })
+
+  it('the detection block carries codes only, never the citizen’s message', async () => {
+    await withServer(async (base) => {
+      const body = await (await say(base, `status of ${ALICE_TICKET}`, alice.token)).json()
+      const detection = body.data.languageDetection
+      assert.deepEqual(Object.keys(detection).sort(), [
+        'detected', 'overrodeSelection', 'script', 'selected', 'source',
+      ])
+      assert.ok(!JSON.stringify(detection).includes(ALICE_TICKET))
+    })
+  })
+
+  it('a Marathi message is answered in Marathi even on the English default', async () => {
+    await withServer(async (base) => {
+      // The failure M3-T3 exists to fix, at the HTTP boundary: the selector
+      // says English, the citizen wrote Marathi.
+      const res = await fetch(`${base}/api/chat/message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${alice.token}` },
+        body: JSON.stringify({
+          message: `${ALICE_TICKET} ची सद्यस्थिती काय आहे, कृपया सांगा`,
+          language: 'en',
+        }),
+      })
+      const body = await res.json()
+      assert.equal(body.data.language, 'mr', 'the reply language follows what they wrote')
+      assert.equal(body.data.languageDetection.selected, 'en')
+      assert.equal(body.data.languageDetection.overrodeSelection, true)
     })
   })
 

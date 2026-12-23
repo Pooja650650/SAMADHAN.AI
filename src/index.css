@@ -4196,6 +4196,43 @@ svg {
   margin: 0 18px 14px;
 }
 
+/* Voice input. The button is only rendered where the browser really supports
+   speech recognition, so these rules never style a control that does nothing. */
+.chat-mic {
+  flex: 0 0 auto;
+  padding: 0 12px;
+}
+
+.chat-mic.listening {
+  color: #b42318;
+  border-color: #b42318;
+  animation: chat-mic-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes chat-mic-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* Respect a reduced-motion preference: the pulse is decoration, and the
+   label below already says that dictation is running. */
+@media (prefers-reduced-motion: reduce) {
+  .chat-mic.listening {
+    animation: none;
+  }
+}
+
+.chat-listening {
+  margin: 0 18px 10px;
+  font-size: 13px;
+  color: var(--text-muted, #667085);
+}
+
 /* ==========================================================================
    Citizen responsive
    ========================================================================== */

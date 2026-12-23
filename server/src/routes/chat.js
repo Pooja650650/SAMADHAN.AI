@@ -7,6 +7,7 @@ import {
 import { DEPARTMENT_BY_CATEGORY, PRIORITY_VALUES, STATUS_LABELS } from '../constants.js'
 import { HttpError } from '../errors.js'
 import { getGrievance, listGrievances } from '../repository.js'
+import { chooseReplyLanguage, detectLanguage } from '../policy/languageDetector.js'
 import { clean } from '../validation.js'
 
 export const chatRouter = Router()
@@ -145,7 +146,18 @@ chatRouter.post('/message', async (req, res) => {
   const message = clean(body.message, 2000)
   if (!message) throw new HttpError(400, 'Please type a message.')
 
-  const language = normalizeLanguage(body.language)
+  // WHAT THEY WROTE, not only what they selected.
+  //
+  // `body.language` is a toggle in the UI and its default is English, so a
+  // citizen typing Marathi into an untouched form used to be answered in
+  // English and nothing noticed. policy/languageDetector.js reads the message
+  // itself; chooseReplyLanguage decides which wins, and overrides a selection
+  // in one direction only - never towards English.
+  const selectedLanguage = normalizeLanguage(body.language)
+  const detected = detectLanguage(message)
+  const choice = chooseReplyLanguage(detected, selectedLanguage)
+  const language = choice.language
+
   const sessionId = clean(body.sessionId, 80) || `session-${req.user.id}`
   const history = normalizeHistory(body.history)
 
@@ -164,6 +176,15 @@ chatRouter.post('/message', async (req, res) => {
       data: {
         reply,
         language,
+        // Reported, never silent: a citizen whose selection was overridden can
+        // see that it happened and what the message was detected as.
+        languageDetection: {
+          detected: choice.detected,
+          selected: choice.selected,
+          overrodeSelection: choice.overrodeSelection,
+          source: choice.source,
+          script: detected.script,
+        },
         intent: 'status',
         missingFields: [],
         summary: null,
@@ -192,6 +213,14 @@ chatRouter.post('/message', async (req, res) => {
     sessionId,
     message,
     language,
+    // The workflow replies in a language too, so it is told what the citizen
+    // actually wrote in - not only what the toggle said.
+    languageDetection: {
+      detected: choice.detected,
+      selected: choice.selected,
+      script: detected.script,
+      source: choice.source,
+    },
     user: {
       id: req.user.id,
       name: req.user.name,
