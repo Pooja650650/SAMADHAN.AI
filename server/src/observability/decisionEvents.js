@@ -87,6 +87,9 @@ export const AGENTS = Object.freeze([
   // Drafts a resolution for an OFFICER to approve. It resolves nothing: see
   // agents/resolutionProposal.js, which holds no database handle.
   'RESOLUTION_AGENT',
+  // Arithmetic over recorded history. It decides nothing and writes nothing:
+  // see policy/riskModel.js.
+  'RISK_MODEL',
 ])
 
 /** Where in the pipeline an observation belongs. */
@@ -101,6 +104,7 @@ export const PIPELINE_STAGES = Object.freeze([
   'ESCALATION_SWEEP',
   'ESCALATION_DECISION',
   'RESOLUTION_PROPOSAL',
+  'RISK_ALERT',
 ])
 
 /**

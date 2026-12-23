@@ -4,10 +4,12 @@ import { getLookups } from '../data/lookupStore.js'
 import { isLlmEnabled, triageWithLlm } from '../llm.js'
 import { observeDuplicates } from '../duplicatePolicy.js'
 import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
+import { assessCaseBreachRisk, assessDepartmentDelay } from '../policy/riskModel.js'
 import {
   addTimelineEvent,
   appendAudit,
   createGrievance,
+  departmentRiskStats,
   getGrievance,
   listGrievances,
   nextSequence,
@@ -1069,8 +1071,127 @@ function runEscalationSweepInner(now) {
   }
 }
 
+/** The timeline action that records a pre-emptive alert, and makes it idempotent. */
+export const RISK_ALERT_ACTION = 'Flagged as likely to miss its deadline'
+
+/**
+ * Raise a pre-emptive alert on a case that has NOT escalated yet.
+ *
+ * WHAT THE PROBLEM STATEMENT ASKS FOR: "identify cases likely to breach their
+ * deadline... and raise an escalation alert BEFORE the delay occurs." The
+ * escalation clock already acts at 80% of the window, which is early but is
+ * still a reaction to this case's own clock. This is the other half: a case
+ * whose own clock looks fine, in a department whose recorded history says a
+ * case like it does not finish inside the window.
+ *
+ * IT DOES NOT TOUCH ESCALATION, AND THAT IS THE POINT.
+ *
+ * No threshold is lowered, no escalation level is assigned, and
+ * policy/escalationClock.js is not consulted differently. Escalation is the
+ * safety net of the whole system and its timing is pinned by its own suite;
+ * changing when it fires to serve a new feature would put a tested guarantee
+ * at risk for a convenience. This is a SEPARATE, ADDITIVE signal with its own
+ * timeline action, and a case can carry it without being escalated.
+ *
+ * THE CITIZEN IS NOT TOLD. "Your complaint may be late" is not useful to
+ * someone waiting, it is not something the department has decided, and it is
+ * not what the brief asks for - the alert is for the people who can act on it.
+ * It is written to the case and surfaced through /api/insights/at-risk, which
+ * is the supervisor's view.
+ *
+ * ONCE PER CASE. The timeline is checked for an existing alert before writing,
+ * the same way the escalation event makes its own level idempotent - a sweep
+ * runs repeatedly, and an alert repeated every minute is noise that trains a
+ * supervisor to ignore it.
+ *
+ * EVERY FAILURE IS SWALLOWED, as duplicate observation and retrieval already
+ * do. A sweep must complete.
+ */
+function raiseRiskAlertSafely(grievance, assessment, departmentRisk, nowIso, trace, parentSpanId) {
+  try {
+    if (!departmentRisk || departmentRisk.size === 0) return
+    // Only an open case can be at risk of missing a deadline.
+    if (grievance.status === 'resolved') return
+
+    const department = departmentRisk.get(assessment.departmentId ?? null)
+    if (!department || department.level !== 'HIGH') return
+
+    const risk = assessCaseBreachRisk(
+      { createdAt: grievance.createdAt, dueAt: grievance.dueAt },
+      department,
+      { now: nowIso },
+    )
+    // ALREADY_OVERDUE is not pre-emptive, and the escalation clock owns it.
+    if (risk.level !== 'HIGH' || risk.reason === 'ALREADY_OVERDUE') return
+
+    const already = (grievance.timeline ?? []).some(
+      (event) => event?.action === RISK_ALERT_ACTION,
+    )
+    if (already) return
+
+    addTimelineEvent(grievance.id, {
+      at: nowIso,
+      actor: 'Escalation Agent',
+      action: RISK_ALERT_ACTION,
+      // The evidence, in words, and no prediction: a median and an SLA are
+      // both recorded facts. policy/riskModel.js refuses to produce anything
+      // that would read as a probability, and this sentence must not either.
+      note:
+        `This department resolved its last ${department.sampleSize} comparable cases in a ` +
+        `median of ${department.medianDays} days, against an official window of ` +
+        `${department.slaDays} days. Raised before the deadline, for review.`,
+      // 'ai', NOT 'human': policy/reviewState.js discharges a human-review
+      // demand only on an Officer action, and an agent's warning must not be
+      // able to clear a case out of anyone's queue.
+      type: 'ai',
+    })
+
+    recordAgentRun({
+      agent: 'Escalation Agent',
+      grievanceId: grievance.id,
+      action: 'risk-alert',
+      detail: `Median ${department.medianDays}d vs SLA ${department.slaDays}d over ${department.sampleSize} cases.`,
+      createdAt: nowIso,
+    })
+
+    trace?.record({
+      name: 'risk-alert',
+      type: 'span',
+      parentSpanId,
+      startMs: Date.now(),
+      endMs: Date.now(),
+      attributes: {
+        grievanceId: grievance.id,
+        categoryId: assessment.categoryId,
+        slaDays: assessment.slaDays,
+        ...decisionAttributes(null, {
+          caller: 'ESCALATION_AGENT',
+          callee: 'RISK_MODEL',
+          stage: 'RISK_ALERT',
+        }),
+      },
+    })
+  } catch (error) {
+    // A category only. Never the complaint, never the citizen.
+    console.warn(`[risk] alert skipped: ${classifyError(error)}`)
+  }
+}
+
 /** The sweep body. Behaviour is unchanged; the trace is observation only. */
 function sweep({ nowIso, now, lookups, escalated, trace, rootSpanId }) {
+  // Department history, read ONCE for the whole sweep rather than per case.
+  // An empty map when the official history is not loaded, which makes every
+  // alert check below a no-op - the honest behaviour when there is nothing to
+  // reason from.
+  const departmentRisk = new Map()
+  try {
+    for (const entry of departmentRiskStats()) {
+      departmentRisk.set(entry.departmentId, assessDepartmentDelay(entry))
+    }
+  } catch (error) {
+    console.warn(`[risk] department history unavailable: ${classifyError(error)}`)
+  }
+
   for (const grievance of listGrievances()) {
     const assessment = assessGrievance(
       {
@@ -1089,7 +1210,12 @@ function sweep({ nowIso, now, lookups, escalated, trace, rootSpanId }) {
       { now: nowIso },
     )
 
-    if (!assessment.shouldEscalate) continue
+    if (!assessment.shouldEscalate) {
+      // NOT YET ESCALATING - which is exactly when a pre-emptive alert is
+      // worth raising. See raiseRiskAlertSafely.
+      raiseRiskAlertSafely(grievance, assessment, departmentRisk, nowIso, trace, rootSpanId)
+      continue
+    }
 
     // An identity-hidden case must not carry its reference number off-site,
     // and identity hiding is per TRACE, so one such case hides the ids for
