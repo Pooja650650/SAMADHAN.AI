@@ -48,9 +48,12 @@ the same either way.
 
 ### Not built
 
-- **Automated resolution.** Nothing in this system closes a case automatically.
-  The policy gate can refuse an `AUTO_RESOLVE` request, but no code path asks
-  for one, and the Resolution Agent only drafts text for an officer to send.
+- **Automatic closure.** Nothing in this system closes a case automatically.
+  The Resolution Agent now *does* request `AUTO_RESOLVE` from the policy gate
+  on every eligible intake, and a cleared draft is offered to an officer — but
+  a case stays `open` until an authorised officer acts. See *Observability*
+  for how to read `proposalOutcome` and `autoResolutionOutcome` without
+  mistaking either for a resolution.
 - **Voice intake**, and language *detection* — the chat API accepts `en`/`hi`/`mr`
   as a parameter and replies from templates; it does not recognise the language
   a citizen actually wrote in.
@@ -274,53 +277,103 @@ over OTLP/HTTP, with no third-party SDK. The trace carries the **agent handoff
 and the decision path** — who called whom, at which stage, which rule fired, the
 rationale code, and whether confidence was available and where it came from.
 
-It carries **no complaint text, no citizen identity and no model reasoning.**
-Everything exported passes a strict allowlist of 44 attributes, each an
-enumerated code or a bounded number; there is no free-text attribute of any
-kind, and observation input/output is never set. On a case the policy gate
-marks identity-hiding, the reference number is dropped from the whole trace
-while the decision path stays readable.
+It carries **no complaint text, no citizen identity, no model reasoning and no
+drafted resolution.** Everything exported passes a strict allowlist of 47
+attributes, each an enumerated code or a bounded number; there is no free-text
+attribute of any kind, and observation input/output is never set. On a case
+the policy gate marks identity-hiding, the reference number is dropped from
+the whole trace while the decision path stays readable.
 
 Tracing is inert without credentials. Set `LANGFUSE_SECRET_KEY` and
 `LANGFUSE_PROJECT_ID` to enable it.
 
 > **Public trace log:**
-> <https://cloud.langfuse.com/project/cmxmxymxw05zxad0khq4khi8l/traces/30575ef6526fe4aac23d22808b5f477e>
+> <https://cloud.langfuse.com/project/cmxmxymxw05zxad0khq4khi8l/traces/a2e390e770a04d28655a2018acab3830>
 >
-> A publicly shared Langfuse trace of one real intake, no sign-in required,
-> captured with the official datasets loaded and the knowledge base ingested,
-> so the gate is genuinely enforcing and retrieval genuinely runs.
+> A publicly shared Langfuse trace of one intake, no sign-in required, captured
+> with the official datasets loaded, the knowledge base ingested **and
+> embedded**, and a local model configured — so the gate is genuinely
+> enforcing, retrieval is genuinely hybrid, and the Resolution Agent genuinely
+> drafts.
 >
 > ```
-> grievance-intake                                     pipelineStage = INTAKE
-> ├─ rule-engine-triage    TRIAGE_AGENT → RULE_ENGINE  pipelineStage = CLASSIFY
-> ├─ routing-decision      PIPELINE → ROUTING_AGENT    pipelineStage = ROUTING
-> ├─ policy-gate           TRIAGE_AGENT → POLICY_GATE  decision   = ALLOW
-> │                        ruleId     = G8             categoryId = C003
+> grievance-intake                                      pipelineStage = INTAKE
+> │                                                     classificationSource = llm
+> ├─ llm-triage            TRIAGE_AGENT → LLM_PROVIDER  model = qwen2.5:1.5b
+> │                        234 tokens, 11163 ms
+> ├─ routing-decision      PIPELINE → ROUTING_AGENT     pipelineStage = ROUTING
+> ├─ policy-gate           TRIAGE_AGENT → POLICY_GATE   decision   = ALLOW
+> │                        ruleId     = G8              categoryId = C003
 > │                        decisionRationale = NO_RULE_REQUIRED_INTERVENTION
-> │                        enforceable = true          observeOnly = false
-> │                        slaDays = 3 (official)      categoryMatchedOn = KEYWORD
+> │                        enforceable = true           observeOnly = false
+> │                        slaDays = 3 (official)       categoryMatchedOn = KEYWORD
+> │                        confidenceSource = MODEL     confidence = 95
 > │                        autoResolutionOutcome = NOT_REQUESTED
-> │                        confidenceAvailable = false / ABSENT
 > ├─ knowledge-retrieval   PIPELINE → RETRIEVAL_SERVICE
-> │                        retrievalMode  = LEXICAL_ONLY
+> │                        retrievalMode  = HYBRID
 > │                        retrievedCount = 8
 > │                        retrievedChunkIds = c9,c13,c32,c75,c77,c79,c91,c158
-> └─ audit-persist         POLICY_GATE → AUDIT_LOG     auditPersisted = true
+> ├─ resolution-proposal   PIPELINE → RESOLUTION_AGENT  requestedAction = AUTO_RESOLVE
+> │                        decision = ALLOW             ruleId = G8
+> │                        proposalOutcome = OFFERED    proposalOffered = true
+> │                        autoResolutionOutcome = APPROVED
+> │                        confidence = 95              model = qwen2.5:1.5b
+> └─ audit-persist         POLICY_GATE → AUDIT_LOG      auditPersisted = true
 > ```
 >
 > Read it against the rule table above: the category resolved from untrusted
 > text to `C003`, the SLA came from the official master rather than a guess,
-> and `G8` means no rule required intervention. `autoResolutionOutcome` is
-> `NOT_REQUESTED` because intake asks for `CLASSIFY` — nothing asked to close
-> the case. `confidenceAvailable: false` is the rule engine reporting honestly
-> that it measured nothing.
+> and `G8` means no rule required intervention.
 >
 > `knowledge-retrieval` is the span that answers *which cases were retrieved*:
-> eight Tier B precedents, named by identifier only. It runs **after** the gate
-> has decided, which is why a retrieved document cannot change an outcome.
-> `LEXICAL_ONLY` is equally honest — no embeddings are present yet, so the
-> semantic channel is unavailable and says so rather than pretending.
+> eight Tier B precedents, named by identifier only. `HYBRID` means both
+> channels ran — BM25 over the FTS5 index **and** cosine similarity over stored
+> vectors, fused with reciprocal rank fusion. The span records the chunk
+> identifiers, never the retrieved text. Retrieval runs **after** the gate has
+> decided, which is why a retrieved document cannot change an outcome.
+>
+> ---
+>
+> **`resolution-proposal`, and exactly what it does not mean.**
+>
+> The Resolution Agent asked a model to draft a reply for this case and to rate
+> its own draft, and the policy gate was asked whether that draft may be shown
+> to a person. Three attributes are easy to misread, so read them together:
+>
+> - `proposalOutcome = OFFERED` — a draft exists and is **available for officer
+>   review**. It is not sent to the citizen, who cannot see it at all: the
+>   citizen projection in `src/citizen.js` admits only citizen-authored events
+>   and officer status changes.
+> - `autoResolutionOutcome = APPROVED` — **the policy gate approved the
+>   `AUTO_RESOLVE` request**, meaning the draft was allowed to reach an officer.
+>   It does **not** mean the grievance was resolved, closed, or actioned.
+> - **The grievance remains `open`.** It stays open until an authorised officer
+>   takes the appropriate action. No code path in this system closes a case
+>   automatically — `proposeResolutionSafely` in `agents/pipeline.js` writes no
+>   status, and `agents/resolutionProposal.js` holds no database handle with
+>   which it could.
+>
+> This trace shows **proposal generation only.** Officer approval and rejection
+> are implemented and covered by tests, but no officer acted on this case and
+> nothing in this trace demonstrates that step.
+>
+> **The confidence is weakly calibrated, and must not be read as a safety
+> guarantee.** `confidence = 95` is what the model said about its own draft. It
+> is reported honestly and never invented — but benchmarking `qwen2.5:1.5b` on
+> six synthetic complaints returned 90–100 across the board, including **100**
+> for a deliberately impossible demand. The auto-resolution threshold is 85, so
+> gate rule `P4` clears essentially every proposal from this model. The
+> machinery is real; the signal feeding it is not discriminating.
+>
+> **The real control before anything reaches a citizen is an authorised officer
+> approving through `/api/proposals`** — an officer of the owning department,
+> checked against the stored department rather than anything in the request. An
+> admin may read every department and decide nothing. Policy still blocks
+> ahead of all of it: rule `P1` refuses a sensitive category and `P2` a category
+> the official master forbids automating, and both are checked **before** any
+> complaint text reaches a model.
+>
+> ---
 >
 > The reference number IS present on this trace, because the resolved category
 > is not sensitive and carries no identity-hiding flag. On a case where the
