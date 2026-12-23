@@ -1,29 +1,61 @@
 # Samadhan — Agentic AI Grievance Redressal System
 
-A working civic grievance platform with a professional React dashboard and a real
-Node.js API. Citizens report issues; an agent pipeline triages, routes, escalates,
-and drafts responses; human officers keep final control.
+A working civic grievance platform with a React dashboard and a real Node.js
+API. Citizens report issues; an agent pipeline triages, routes, assesses each
+case against official policy, watches the SLA clock and observes duplicates.
+Every automated decision is recorded against a reserved `AI_SYSTEM` actor with
+the exact rule that produced it, and **a human keeps final control of anything
+that closes, merges or resolves a case.**
 
 ![stack](https://img.shields.io/badge/frontend-React%2019%20%2B%20Vite-2563eb)
 ![stack](https://img.shields.io/badge/backend-Express%205%20%2B%20SQLite-16a34a)
 
 ## What works today
 
+This section separates what runs on a clean clone from what is built and tested
+but needs a one-time activation step. The distinction is deliberate: several
+capabilities below are complete in code and covered by tests, yet do nothing
+until data is loaded. Saying so is more useful than a feature list that reads
+the same either way.
+
+### Live on a clean clone
+
 - **Citizen portal** (`/user`) with welcome dashboard, complaint counts, history, and quick actions
 - **Citizen accounts** with registration, login, profile editing, and password change
-- **Role separation**: citizens only see their own complaints; admin APIs reject citizen tokens
-- **Complaint submission and tracking** with unique ticket IDs, progress, admin responses, and reopening
+- **Three roles** — citizen, officer, admin — separated by route mount, not by per-route checks
+- **Complaint submission and tracking** with unique ticket IDs, progress, admin responses, confirm/reopen
 - **Notifications** for submission, status changes, escalations, and reopenings
-- **AI assistant bridge** for Marathi/Hindi/English intake, forwarded to an n8n or AI-agent webhook (no fake AI)
-- **Admin dashboard** with live KPIs, agent pipeline, volume chart, activity feed, and priority queue
-- **Grievance workspace** with URL-synced search and status/priority/category filters
-- **Case detail** with AI assessment, full timeline, internal notes, status actions, re-triage, and a Resolution Agent draft
-- **Intake form** that runs the agent pipeline before the case is shown
-- **Agent network** page with a live log from the backend orchestrator
-- **Analytics** page with demo history plus a live SQLite snapshot
-- **Persistence** in SQLite: cases, timelines, users, sessions, and notifications survive a refresh
-- **SLA monitor** that escalates high-risk cases automatically
-- **Optional LLM triage** through any OpenAI-compatible endpoint
+- **Agent pipeline** on every intake: triage → routing → policy assessment → duplicate observation
+- **Policy gate** with a fixed rule chain; every automated decision is recorded in an append-only `audit_log`
+- **SLA monitor** that escalates at 80% of the official window and again on breach
+- **Duplicate detection** over text, location and a time window, with officer confirm/dismiss
+- **Officer workspace** (`/officer`) and an admin **review queue** for cases the gate sent to a human
+- **Admin dashboard**, grievance workspace, agent network, analytics
+- **Request throttling** and baseline security headers on every response
+- **Persistence** in SQLite: cases, timelines, users, sessions, notifications, audit rows
+- **Langfuse tracing** of the agent handoff and the policy decision — exporter is always on, and exports nothing until credentials are set
+
+### Built and tested, but inert until you activate it
+
+| Capability | What it needs | Until then |
+|---|---|---|
+| Category Master policy enforcement | Load the three CSVs (below) | Observe-only: assessments are recorded, policy does not act |
+| Official SLA days and escalation | Same | The system never invents an SLA |
+| Knowledge base + hybrid retrieval | `npm run migrate`, then `kb:ingest` | `/api/knowledge/search` returns nothing |
+| Semantic (vector) search | A local Ollama + `kb:embed` | Retrieval degrades to lexical and says so |
+| Real model classification | `LLM_API_KEY` | The rule engine classifies and reports **no confidence** |
+| Conversational intake | `CHATBOT_WEBHOOK_URL` | Chat answers ticket-ID lookups only |
+
+### Not built
+
+- **Automated resolution.** Nothing in this system closes a case automatically.
+  The policy gate can refuse an `AUTO_RESOLVE` request, but no code path asks
+  for one, and the Resolution Agent only drafts text for an officer to send.
+- **Voice intake**, and language *detection* — the chat API accepts `en`/`hi`/`mr`
+  as a parameter and replies from templates; it does not recognise the language
+  a citizen actually wrote in.
+- **Prediction.** Escalation uses a configured fraction of the SLA window, not a
+  model trained on historical durations.
 
 ## Requirements
 
@@ -103,6 +135,14 @@ npm run dev
 | `npm run preview` | Preview the production build |
 | `npm run lint` | oxlint static analysis (frontend + server) |
 | `npm --prefix server start` | Run the API without watch mode |
+| `npm --prefix server test` | Full server suite (Node's built-in runner) |
+| `npm run migrate` | Bring the database to the current schema version |
+| `npm --prefix server run kb:ingest` | Ingest documents or history into the knowledge base |
+| `npm --prefix server run kb:embed` | Generate embeddings for ingested chunks |
+
+`migrate`, `kb:ingest` and `kb:embed` are **deliberately separate from boot**.
+An ordinary start carries no migration authority and cannot alter the schema;
+each of these is an explicit, operator-run step.
 
 ## Pages
 
@@ -117,10 +157,13 @@ npm run dev
 | `/user/assistant` | Citizen | AI assistant | Conversation bridge plus ticket-ID status lookup |
 | `/user/notifications` | Citizen | Notifications | Status and escalation updates |
 | `/user/profile` | Citizen | Profile | Edit details and change password |
+| `/officer` | Officer | Officer home | Department-scoped landing page |
+| `/officer/grievances/:id` | Officer | Duplicate review | Confirm or dismiss a suggested duplicate |
 | `/` | Admin | Dashboard | Live KPIs, agent pipeline, volume chart, priority queue |
 | `/grievances` | Admin | Workspace | Search and filter every case |
 | `/grievances/new` | Admin | Intake form | Register a complaint and run the pipeline |
-| `/grievances/:id` | Admin | Case detail | AI assessment, timeline, notes, actions, draft response |
+| `/grievances/:id` | Admin | Case detail | AI assessment, timeline, notes, actions, duplicates, Langfuse trace link |
+| `/review-queue` | Admin | Review queue | Cases the policy gate sent to a human, with the rule that fired |
 | `/agents` | Admin | Agent network | Agent cards, workflow, live backend activity log |
 | `/analytics` | Admin | Analytics | Trends, priority mix, department scorecard, live snapshot |
 
@@ -131,9 +174,13 @@ Browser (React 19 + React Router)
         │  fetch /api/...        (Vite dev proxy → localhost:4000)
         ▼
 Express 5 API
+        │  securityHeaders → rate limiters → requireAuth → role mount
         │
         ├── routes/          HTTP validation and responses
-        ├── agents/          triage → routing → escalation → resolution
+        ├── agents/          triage → routing → assessment → duplicates
+        ├── policy/          the gate, SLA, escalation clock, audit records
+        ├── data/            lookups, knowledge base, retrieval, embeddings
+        ├── observability/   Langfuse exporter + the redaction allowlist
         ├── repository.js    SQL queries in one place
         └── db.js            SQLite schema (node:sqlite)
                 │
@@ -143,12 +190,116 @@ Express 5 API
 
 ### Request flow for a new grievance
 
-1. `POST /api/grievances` validates the form payload.
-2. **Triage Agent** classifies category, priority, and sentiment (rules, or an LLM when configured).
-3. **Routing Agent** picks the least-loaded officer in the responsible department and maps the SLA.
-4. The case and its timeline are written to SQLite in one transaction.
-5. Each step appends an entry to `agent_runs`, which powers the Agents page.
-6. The React provider stores the returned case, so every page updates immediately.
+1. `POST /api/my/grievances` (citizen) or `POST /api/grievances` (admin) validates the payload.
+2. **Triage Agent** classifies category, priority and sentiment — the rule engine, or the model when one is configured.
+3. **Routing Agent** picks the least-loaded officer in the responsible department.
+4. **Policy gate** resolves the official category, applies the rule chain, and returns a decision.
+5. The assessment and an **append-only audit record** are written in one transaction. If the audit cannot be written, neither is.
+6. **Duplicate observation** runs last, after everything the citizen is owed has been committed. It can only suggest.
+7. Each step appends to `agent_runs`, and the whole intake is exported as one Langfuse trace.
+
+### The policy gate
+
+Every automated decision passes through a **first-match rule chain**; the order
+*is* the policy. The rule id that fired is stored on the audit record and
+exported with the trace, so any decision can be explained after the fact.
+
+| Rule | Condition | Outcome |
+|---|---|---|
+| `G1` | Unrecognised action | **BLOCK** |
+| `G2` | Unrecognised actor | **BLOCK** |
+| `A1` | Actor not permitted to perform this action | **BLOCK** |
+| `A2` | Citizen-requested escalation | HUMAN_REVIEW |
+| `G3` | Category policy record malformed or mismatched | HUMAN_REVIEW |
+| `P5` | Duplicate merge — unconditionally | HUMAN_REVIEW |
+| `G4a` | Unknown category + `ESCALATE` | ALLOW *(the one documented exception)* |
+| `G4c` | Unknown category, any other action | HUMAN_REVIEW |
+| `G5a` | Notify without a server-verified recipient | HUMAN_REVIEW |
+| `G5b` | Recipient verification from an untrusted source | HUMAN_REVIEW |
+| `P1` | **Auto-resolve on a sensitive category** | **BLOCK** |
+| `P2` | Auto-resolve not permitted for the category | **BLOCK** |
+| `G6` | Confidence missing or invalid | HUMAN_REVIEW |
+| `P4` | Confidence below the configured threshold | HUMAN_REVIEW |
+| `G8` | Nothing required intervention | ALLOW |
+
+Three properties follow from the chain rather than from discipline:
+
+- **A sensitive case can never be auto-closed.** `P1` is evaluated before `P2`
+  and before the confidence threshold, so lowering the threshold cannot widen
+  its blast radius.
+- **The AI cannot reject a grievance.** The action vocabulary is `CLASSIFY`,
+  `ROUTE`, `SUGGEST_DUPLICATE`, `MERGE_DUPLICATE`, `NOTIFY`, `ESCALATE`,
+  `AUTO_RESOLVE`. There is no `REJECT` and no `CLOSE` to request.
+- **Unknown fails closed.** An unresolved category reaches `G4c`, not a guess.
+
+### Confidence is reported, never invented
+
+The rule engine reports **no confidence at all**, and a model answer that is
+missing or unusable becomes `null` rather than a default. Neither path applies
+a floor, a ceiling or a substitute value. A case with no measured confidence
+shows *"confidence not assessed"* in the UI and is excluded from the average on
+the analytics page — it is not counted as zero.
+
+### Knowledge base and retrieval
+
+Two tiers, which never share a query:
+
+- **Tier A** — policy and procedure documents. Officer-searchable.
+- **Tier B** — resolution text from historical grievances, scoped to the
+  officer's own department. Citizen-written complaint text is **never** ingested.
+
+Retrieval is hybrid: BM25 over an FTS5 index, cosine similarity over stored
+vectors, fused with reciprocal rank fusion. It returns **evidence and citations,
+not answers** — nothing in this system composes prose from retrieved text, and
+retrieved text is treated as untrusted data throughout.
+
+Tier B embeddings are generated by a **loopback-only** provider: the embedding
+path refuses a remote endpoint for Tier B before contacting anything, so
+historical grievance text cannot leave the machine.
+
+**Not yet connected:** the agent pipeline does not consult retrieval during
+triage. `/api/knowledge/search` is an officer-facing search tool today.
+
+### Observability
+
+Every intake, re-triage and escalation sweep is exported as one Langfuse trace
+over OTLP/HTTP, with no third-party SDK. The trace carries the **agent handoff
+and the decision path** — who called whom, at which stage, which rule fired, the
+rationale code, and whether confidence was available and where it came from.
+
+It carries **no complaint text, no citizen identity and no model reasoning.**
+Everything exported passes a strict allowlist of 44 attributes, each an
+enumerated code or a bounded number; there is no free-text attribute of any
+kind, and observation input/output is never set. On a case the policy gate
+marks identity-hiding, the reference number is dropped from the whole trace
+while the decision path stays readable.
+
+Tracing is inert without credentials. Set `LANGFUSE_SECRET_KEY` and
+`LANGFUSE_PROJECT_ID` to enable it.
+
+> **Public trace log:**
+> <https://cloud.langfuse.com/project/cmxmxymxw05zxad0khq4khi8l/traces/6105123186d900e52fbcd37bcb89f150>
+>
+> A publicly shared Langfuse trace of one real intake, no sign-in required.
+>
+> ```
+> grievance-intake                                    pipelineStage = INTAKE
+> ├─ rule-engine-triage   TRIAGE_AGENT → RULE_ENGINE  pipelineStage = CLASSIFY
+> ├─ routing-decision     PIPELINE → ROUTING_AGENT    pipelineStage = ROUTING
+> ├─ policy-gate          TRIAGE_AGENT → POLICY_GATE  decision, ruleId,
+> │                       decisionRationale, autoResolutionOutcome,
+> │                       confidenceAvailable, confidenceSource
+> └─ audit-persist        POLICY_GATE → AUDIT_LOG     auditPersisted
+> ```
+>
+> **What this particular trace shows, and why.** It was captured against a
+> database with the Category Master not loaded, so the gate answers `G4c`
+> — *category unresolved* — and sends the case to a human rather than acting on
+> policy it cannot verify. `observeOnly` and `enforceable` record that honestly,
+> and because the gate also set `anonymiseIdentity`, the reference number is
+> dropped from every span in the trace while the decision path stays fully
+> readable. That is the fail-closed behaviour described above, caught in the
+> act; it is not a broken trace.
 
 ### SLA monitor
 
@@ -209,14 +360,49 @@ role; citizen routes require the `citizen` role.
 | PATCH | `/grievances/:id/status` | Change status (`status`, `note`) |
 | POST | `/grievances/:id/notes` | Add an internal note |
 | POST | `/grievances/:id/triage` | Re-analyse and re-route a case |
-| POST | `/grievances/:id/resolution-draft` | Draft a citizen update |
+| POST | `/grievances/:id/resolution-draft` | Draft a citizen update (drafts only — it changes no status) |
+| GET | `/grievances/review-queue` | Cases the policy gate sent to a human |
+| GET | `/grievances/:id/audit` | The append-only AI decision trail, with a Langfuse trace link |
+| GET | `/grievances/:id/duplicates` | Suggested duplicates for one case (read-only) |
 | GET | `/agents` | Agent roster with run counts |
 | GET | `/agents/runs?limit=25` | Recent orchestrator activity |
 | POST | `/agents/sla-sweep` | Run the SLA monitor now |
 | GET | `/analytics/summary` | Live counts and averages |
+| POST | `/officers` | Provision an officer account and set its department |
+| GET | `/officers` | List officer accounts |
+| GET | `/history` | The synthetic history corpus, paged and filtered |
+| GET | `/datasets/status` | Dataset load state and row counts |
 
-`GET /health` is public. All responses use `{ "data": ... }` and errors use
-`{ "error": "...", "code": "..." }`.
+### Officer routes (role: officer)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/knowledge/search` | Hybrid retrieval. Returns evidence and citations; `answered` is always `false` |
+| GET | `/knowledge/status` | Which retrieval channels are available |
+
+### Duplicate review (roles: officer, admin)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/duplicates/pending` | Suggestions awaiting a decision |
+| GET | `/duplicates/grievance/:grievanceId` | Suggestions for one case |
+| GET | `/duplicates/:suggestionId/history` | Decision history for one suggestion |
+| POST | `/duplicates/:suggestionId/decision` | Confirm or dismiss — **officers only**, within their own department |
+
+An admin may **read** everything here and **decide** nothing; confirming a
+duplicate is an officer action, scoped to their department.
+
+### Shared reference data (any authenticated role)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/categories`, `/categories/:id` | Category Master (redacted for citizens) |
+| GET | `/departments`, `/departments/:id` | Department directory (redacted for citizens) |
+
+`GET /health` is public and exempt from rate limiting. All responses use
+`{ "data": ... }` and errors use `{ "error": "...", "code": "..." }`. A
+throttled request returns **429** with `code: "RATE_LIMITED"` and a
+`Retry-After` header.
 
 Example:
 
@@ -371,6 +557,28 @@ one of `Infrastructure`, `Water Supply`, `Sanitation`, `Electricity`, or
   internal notes. Admin responses and resolution details are exposed deliberately.
 - The React admin routes and citizen routes are guarded by role, so a citizen
   cannot open the admin dashboard even by typing its URL.
+- **Roles are separated by mount, not by per-route checks.** `requireAuth` and
+  the role guard sit in front of the whole router, so no individual route can be
+  reached by forgetting a guard.
+- **Request throttling.** Three buckets, keyed by client address: 20 credential
+  attempts per 15 minutes, 30 agent-pipeline or chat requests per 5 minutes, 600
+  requests per minute overall. Tunable with `RATE_LIMIT_*`. A throttled login
+  returns a response byte-identical for known and unknown accounts, so it is not
+  a way to ask whether an account exists.
+- **The throttling key is never taken from a header.** `X-Forwarded-For` is
+  attacker-controlled; reading it by default would let anyone reset their own
+  counter. A deployment behind a proxy must set Express `trust proxy` explicitly.
+- **Security headers** on every response, health included: `X-Content-Type-Options:
+  nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
+- **The database path is guarded.** The application database can only be opened
+  through a verified path, an ordinary boot carries no migration authority, and
+  the test suite runs against disposable temporary databases.
+
+### What this is not
+
+Throttling here is per-process and per-address. It stops one noisy source and
+credential stuffing; it is not a defence against a distributed flood, which
+belongs to infrastructure in front of the application.
 
 ## Folder structure
 
@@ -418,41 +626,106 @@ agentic-grievance-system/
         ├── seed.js               # first-run demo seed
         ├── llm.js                # optional OpenAI-compatible adapter
         ├── errors.js             # HttpError helper
-        ├── routes/               # auth, my, chat, grievances, agents, analytics
-        └── agents/
-            ├── triage.js         # classification rules
-            ├── routing.js        # workload-based assignment
-            ├── escalation.js     # SLA risk detection
-            ├── resolution.js     # citizen-update playbooks
-            └── pipeline.js       # orchestration
+        ├── rateLimit.js          # fixed-window throttling + security headers
+        ├── migrate.js            # explicit, operator-run schema migration
+        ├── kbIngestCli.js        # knowledge-base ingestion command
+        ├── kbEmbedCli.js         # embedding backfill command
+        ├── routes/               # auth, my, chat, grievances, agents, analytics,
+        │                         #   officers, duplicates, knowledge, master
+        ├── agents/
+        │   ├── triage.js         # classification rules
+        │   ├── routing.js        # workload-based assignment
+        │   ├── assessment.js     # official-policy assessment of one case
+        │   ├── escalation.js     # SLA risk detection
+        │   ├── resolution.js     # citizen-update drafts (never closes a case)
+        │   ├── registry.js       # declarative description of what actually runs
+        │   └── pipeline.js       # orchestration
+        ├── policy/
+        │   ├── gate.js           # the rule chain; the order IS the policy
+        │   ├── rules.js          # actors, actions, decisions, rule ids
+        │   ├── confidence.js     # the one place a confidence is judged usable
+        │   ├── categoryResolver.js   # untrusted text -> official category
+        │   ├── sla.js, escalationClock.js, priority.js, threshold.js
+        │   ├── reviewState.js    # has a human looked at this?
+        │   └── audit.js          # the 18-key append-only audit record
+        ├── data/
+        │   ├── loader.js, lookup.js, lookupStore.js   # official CSVs
+        │   ├── knowledgeBase.js  # kb schema + the narrow-exception doctrine
+        │   ├── kbIngest.js, kbEmbed.js, embeddings.js, embeddingProvider.js
+        │   ├── kbRetrieval.js, rag.js   # hybrid retrieval; evidence, not answers
+        │   ├── duplicateSearch.js, duplicateSuggestions.js, duplicateDecisions.js
+        │   └── auditLog.js, migrations.js, historyQuery.js
+        └── observability/
+            ├── langfuse.js       # OTLP/HTTP exporter, no SDK
+            ├── redact.js         # the strict attribute allowlist
+            └── decisionEvents.js # the vocabularies for the decision path
 ```
 
 ## Data model
 
 `grievances` stores one row per case: citizen details, an optional `user_id`
 linking it to a registered citizen, category, department, location, status,
-priority, channel, SLA hours, due date, AI summary, confidence, tags, and
-assignment. `timeline_events` stores the append-only case history. `agent_runs`
-is the orchestrator activity log. `users` stores citizen and admin accounts with
-scrypt password hashes. `sessions` stores bearer tokens. `notifications` stores
-per-citizen updates with read timestamps.
+priority, channel, SLA hours, due date, AI summary, tags, assignment, and the
+official policy columns written by the assessment. `ai_confidence` is
+**nullable and frequently null** — see *Confidence is reported, never invented*.
 
-## Verifying the build
+`timeline_events` stores the append-only case history. `agent_runs` is the
+orchestrator activity log. `users` stores citizen, officer and admin accounts
+with scrypt password hashes. `sessions` stores bearer tokens. `notifications`
+stores per-citizen updates with read timestamps.
+
+Added by later phases:
+
+| Table | Holds |
+|---|---|
+| `audit_log` | One append-only row per automated decision: actor, action, decision, rule id, model, confidence, timestamp, trace id |
+| `category_master`, `department_directory` | The official policy lookups |
+| `grievance_history` | The synthetic historical corpus |
+| `dataset_loads` | Which dataset load produced the current reference data |
+| `duplicate_suggestions`, `duplicate_decisions` | Observed duplicates and the officer decisions on them |
+| `kb_documents`, `kb_chunks` (+ an FTS5 index) | The two-tier knowledge base and its embeddings |
+
+Two rules hold across all of them: **the audit log is append-only**, and the
+only `UPDATE` anywhere against `kb_chunks` touches the three embedding columns
+and nothing else.
+
+## Verifying the build and the behaviour
 
 ```bash
-npm run lint     # clean
-npm run build    # succeeds; Recharts makes the JS bundle ~810 kB
+npm --prefix server test   # full server suite
+npm run lint               # oxlint, frontend + server
+npm run build              # production frontend build
 ```
 
-The bundle-size warning is expected for a chart-heavy demo. Split the Analytics
-and Dashboard routes with `React.lazy` if you need a smaller initial download.
+The server suite covers the policy gate rule chain, the audit record, tier
+isolation in retrieval, the redaction allowlist, database-path safety,
+migration authority, and request throttling. Several suites are deliberately
+adversarial — they feed real-looking PII and credential-shaped strings at the
+privacy boundary and assert that none of it survives.
+
+There is **no frontend test runner**. UI behaviour is covered only by static
+assertions over the source, which can prove that a component cannot render an
+unsafe link but cannot prove what React paints.
+
+`npm run build` succeeds; Recharts makes the JS bundle roughly 810 kB, and the
+bundle-size warning is expected for a chart-heavy demo. Split the Analytics and
+Dashboard routes with `React.lazy` if you need a smaller initial download.
 
 ## Next steps
 
-- Officer role between citizen and admin, with department-scoped queues
-- File and photo attachments with object storage
-- Duplicate detection and ward-level clustering
-- WebSocket or SSE updates instead of a page refresh
-- PostgreSQL + migrations for production
-- LLM tools with retrieval over department policy documents
-- Deployment: API on Render/Fly.io, frontend on Vercel/Netlify, Postgres on Neon
+Ordered by what blocks a working demonstration.
+
+1. **Activate the data path** — migrate, load the CSVs, ingest, embed. Most of
+   the table in *What works today* collapses into the first section once this
+   is done, without a line of new code, and the published trace stops reading
+   `G4c` and starts exercising the real policy rules.
+2. **Consult retrieval during triage**, so decisions cite the past cases that
+   informed them instead of retrieval being a separate search tool.
+3. **In-process conversational intake** with language detection and a
+   confirm-before-submit flow, replacing the external webhook dependency.
+4. **Holistic priority** from severity, urgency and affected population rather
+   than keyword matching.
+5. **Predictive SLA risk** from observed historical durations, and recurrence
+   detection for chronic hotspots.
+6. **End-to-end and performance testing**; a frontend test runner.
+7. **Deployment**: container image, CI, and a hosted database.
