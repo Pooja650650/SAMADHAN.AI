@@ -356,6 +356,51 @@ export const config = {
   // and hammers the database. A typo in one environment variable must not do
   // that silently, so the result is clamped to [1000, 2147483647] ms.
   slaSweepMs: readSweepIntervalMs('SLA_SWEEP_MS', process.env.SLA_SWEEP_MS, 60_000),
+  // Request throttling. Three buckets, because the costs are not comparable:
+  // a credential attempt is worth brute-forcing, an agent run costs a model
+  // call, and an ordinary read costs a SQLite query.
+  //
+  // THE DEFAULTS ARE CHOSEN TO BE INVISIBLE TO HONEST USE AND FATAL TO A
+  // SCRIPT. Twenty credential attempts in fifteen minutes is far more than a
+  // person mistyping a password needs, and roughly four orders of magnitude
+  // below what credential stuffing requires to be worth attempting.
+  //
+  // There is no kill switch. An operator who wants the limiter effectively
+  // off can raise the numbers, which leaves the reason recorded in their
+  // environment; a boolean would let it be disabled by accident and leave
+  // nothing behind.
+  rateLimit: {
+    credential: {
+      limit: readPositiveInt('RATE_LIMIT_CREDENTIAL', process.env.RATE_LIMIT_CREDENTIAL, 20),
+      windowMs: readPositiveMs(
+        'RATE_LIMIT_CREDENTIAL_WINDOW_MS',
+        process.env.RATE_LIMIT_CREDENTIAL_WINDOW_MS,
+        15 * 60_000,
+      ),
+    },
+    // Routes that run the agent pipeline or call an external workflow.
+    expensive: {
+      limit: readPositiveInt('RATE_LIMIT_EXPENSIVE', process.env.RATE_LIMIT_EXPENSIVE, 30),
+      windowMs: readPositiveMs(
+        'RATE_LIMIT_EXPENSIVE_WINDOW_MS',
+        process.env.RATE_LIMIT_EXPENSIVE_WINDOW_MS,
+        5 * 60_000,
+      ),
+    },
+    // Everything else under /api. Generous on purpose: this is a flood guard,
+    // not a quota, and a dashboard legitimately makes many reads per minute.
+    global: {
+      limit: readPositiveInt('RATE_LIMIT_GLOBAL', process.env.RATE_LIMIT_GLOBAL, 600),
+      windowMs: readPositiveMs(
+        'RATE_LIMIT_GLOBAL_WINDOW_MS',
+        process.env.RATE_LIMIT_GLOBAL_WINDOW_MS,
+        60_000,
+      ),
+    },
+    // Distinct client addresses tracked before the counter map is swept. The
+    // bound is what stops the limiter becoming a memory exhaustion vector.
+    maxKeys: readPositiveInt('RATE_LIMIT_MAX_KEYS', process.env.RATE_LIMIT_MAX_KEYS, 10_000),
+  },
   // Langfuse observability, over OTLP/HTTP. Entirely optional.
   //
   // DISABLED UNLESS BOTH CREDENTIALS ARE PRESENT. With no keys the exporter

@@ -18,6 +18,7 @@ import { knowledgeRouter } from './routes/knowledge.js'
 import { createMasterRouters } from './routes/master.js'
 import { myRouter } from './routes/my.js'
 import { officersRouter } from './routes/officers.js'
+import { createRateLimiter, rateLimit, securityHeaders } from './rateLimit.js'
 import { seedDatabase } from './seed.js'
 
 // src/boot.js calls initializeDatabase() before importing this module. If
@@ -57,6 +58,10 @@ app.use(
 )
 app.use(express.json({ limit: '1mb' }))
 
+// Baseline headers on EVERY response, health included: a header that is only
+// sometimes present is a header nobody can rely on.
+app.use(securityHeaders)
+
 app.get('/api/health', (req, res) => {
   // Dataset block is additive and deliberately coarse: readiness, row counts
   // and a state label. No file paths, no error text, no personal data.
@@ -77,6 +82,43 @@ app.get('/api/health', (req, res) => {
     },
   })
 })
+
+// ---------------------------------------------------------------------------
+// Request throttling.
+//
+// MOUNTED HERE, AFTER /api/health AND BEFORE EVERY ROUTER. Express matches
+// layers in registration order, so the health endpoint above is reached first
+// and is never throttled - a monitor or a load balancer probe must not be able
+// to exhaust the budget that protects logins. Everything below this point
+// passes through the limiters before it reaches a router, which means no
+// individual route can be reached by forgetting to add one.
+//
+// THE CREDENTIAL BUCKET COVERS THE THREE ROUTES THAT ACCEPT A PASSWORD, and
+// not the rest of /api/auth. A tight bucket on the whole mount would throttle
+// GET /api/auth/me, which the frontend calls on every page load, and the first
+// symptom would be users being logged out rather than an attack being stopped.
+// These are the same three paths src/api/client.js already treats specially.
+const credentialLimiter = rateLimit(
+  createRateLimiter({ ...config.rateLimit.credential, maxKeys: config.rateLimit.maxKeys }),
+)
+const expensiveLimiter = rateLimit(
+  createRateLimiter({ ...config.rateLimit.expensive, maxKeys: config.rateLimit.maxKeys }),
+)
+const globalLimiter = rateLimit(
+  createRateLimiter({ ...config.rateLimit.global, maxKeys: config.rateLimit.maxKeys }),
+)
+
+app.use('/api', globalLimiter)
+app.use('/api/auth/login', credentialLimiter)
+app.use('/api/auth/register', credentialLimiter)
+app.use('/api/auth/password', credentialLimiter)
+
+// Submitting a grievance runs the whole agent pipeline, and the chat bridge
+// calls an external workflow. Both cost far more than a read, so both get the
+// expensive bucket. The POST is named explicitly so that READING one's own
+// complaints stays on the ordinary budget.
+app.post('/api/my/grievances', expensiveLimiter)
+app.use('/api/chat', expensiveLimiter)
 
 // Public authentication, then citizen-owned routes.
 app.use('/api/auth', authRouter)

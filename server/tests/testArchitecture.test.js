@@ -804,6 +804,98 @@ describe('architecture: Tier B never escapes through a query or a route', () => 
 })
 
 // ===========================================================================
+// M0-T4: the limiter is in front of everything it is supposed to be
+//
+// rateLimit.test.js proves the limiter BEHAVES. It cannot prove that index.js
+// actually mounts it, because index.js calls app.listen() at module scope and
+// no test may import it. Express matches layers in registration ORDER, so
+// mounting is entirely a question of where these lines sit relative to each
+// other - which is a property of the source, and is checked here.
+// ===========================================================================
+
+describe('architecture: throttling is mounted in front of every router', () => {
+  const INDEX = path.join(SRC_ROOT, 'index.js')
+
+  /** Index of a snippet in index.js, asserted to exist. */
+  const at = (source, needle) => {
+    const i = source.indexOf(needle)
+    assert.notEqual(i, -1, `index.js must contain: ${needle}`)
+    return i
+  }
+
+  it('security headers are applied before any route, health included', () => {
+    const source = read(INDEX)
+    assert.ok(
+      at(source, 'app.use(securityHeaders)') < at(source, "app.get('/api/health'"),
+      'a header that is only sometimes present is a header nobody can rely on',
+    )
+  })
+
+  it('the global limiter is mounted AFTER health, so a probe cannot exhaust it', () => {
+    const source = read(INDEX)
+    assert.ok(
+      at(source, "app.get('/api/health'") < at(source, "app.use('/api', globalLimiter)"),
+      'health must be reached before the limiter layer, or a monitor spends the budget',
+    )
+  })
+
+  it('EVERY authenticated router is mounted after the global limiter', () => {
+    const source = read(INDEX)
+    const limiter = at(source, "app.use('/api', globalLimiter)")
+
+    // Read the mounts out of the source rather than listing them here, so a
+    // router added later is covered without anyone remembering to add it.
+    const mounts = [...source.matchAll(/app\.use\('(\/api\/[a-z]+)',\s*require/g)]
+    assert.ok(mounts.length >= 8, `expected the authenticated mounts, found ${mounts.length}`)
+
+    const early = mounts.filter((m) => m.index < limiter).map((m) => m[1])
+    assert.deepEqual(early, [], `these routers are mounted before the limiter: ${early.join(', ')}`)
+  })
+
+  it('the three credential routes carry the strict bucket', () => {
+    const source = read(INDEX)
+    for (const route of ['/api/auth/login', '/api/auth/register', '/api/auth/password']) {
+      assert.match(
+        source,
+        new RegExp(`app\\.use\\('${route}',\\s*credentialLimiter\\)`),
+        `${route} must be covered by the credential bucket`,
+      )
+    }
+  })
+
+  it('the credential bucket is NOT applied to the whole /api/auth mount', () => {
+    // A tight bucket over the whole mount would throttle GET /api/auth/me,
+    // which the frontend calls on every page load, and the symptom would be
+    // users being logged out rather than an attack being stopped.
+    const source = read(INDEX)
+    assert.ok(
+      !/app\.use\('\/api\/auth',\s*credentialLimiter\)/.test(source),
+      'the strict bucket must cover the password-accepting routes only',
+    )
+  })
+
+  it('the agent-pipeline and chat routes carry the expensive bucket', () => {
+    const source = read(INDEX)
+    assert.match(source, /app\.post\('\/api\/my\/grievances',\s*expensiveLimiter\)/)
+    assert.match(source, /app\.use\('\/api\/chat',\s*expensiveLimiter\)/)
+  })
+
+  it('the limiter reads no request header, in any source file', () => {
+    // The whole guarantee: a bucket chosen by an attacker-controlled header is
+    // worse than no limiter, because it looks like protection.
+    const source = stripComments(read(path.join(SRC_ROOT, 'rateLimit.js')))
+    for (const header of ['x-forwarded-for', 'x-real-ip', 'forwarded', 'req.headers']) {
+      assert.ok(!source.includes(header), `rateLimit.js must not read ${header}`)
+    }
+  })
+
+  it('throttling added no runtime dependency', () => {
+    const manifest = JSON.parse(read(path.join(SERVER_ROOT, 'package.json')))
+    assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['cors', 'csv-parse', 'express'])
+  })
+})
+
+// ===========================================================================
 // A-2: the decision rationale has exactly ONE derivation point
 //
 // WHY THIS RULE EXISTS. The acceptance audit of M0-T1 showed that the
