@@ -34,6 +34,18 @@ const INTRO = {
   mr: 'नमस्कार! तुमची नागरी समस्या इंग्रजी, हिंदी किंवा मराठीत लिहा. मी ती समजून घेण्यास, आवश्यक माहिती विचारण्यास आणि तुमच्या पुष्टीनंतर तक्रार तयार करण्यास मदत करेन. तिकट आयडी लिहून स्थितीही विचारू शकता.',
 }
 
+/**
+ * Shown when detection overrode the citizen's selection.
+ *
+ * Written in the language that was DETECTED, not the one they had selected -
+ * it is the first thing they read in the new language, so it should be in it.
+ */
+const LANGUAGE_NOTE = {
+  en: 'Replying in English, because that is what you wrote in.',
+  hi: 'आपने हिंदी में लिखा है, इसलिए उत्तर हिंदी में है। भाषा आप कभी भी बदल सकते हैं।',
+  mr: 'तुम्ही मराठीत लिहिले आहे, म्हणून उत्तर मराठीत आहे. भाषा तुम्ही कधीही बदलू शकता.',
+}
+
 let messageCounter = 0
 function nextId() {
   messageCounter += 1
@@ -190,7 +202,20 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
         source: response.source,
         text: response.reply,
         missingFields: response.missingFields,
+        // Carried onto the message so the note sits with the reply it
+        // explains, rather than floating at the top of the conversation.
+        languageDetection: response.languageDetection,
       })
+
+      // THE SELECTOR FOLLOWS THE DETECTION, VISIBLY.
+      //
+      // The server already decided which language to reply in and reported
+      // both values. Leaving the toggle on its old setting would show the
+      // citizen a control that disagrees with what they just received, and
+      // their next message would be sent with the stale selection again.
+      if (response.languageDetection?.overrodeSelection && response.language) {
+        setLanguage(response.language)
+      }
 
       if (response.ticket) setStatusTicket(response.ticket)
       else if (response.intent === 'status') setStatusTicket(null)
@@ -319,6 +344,21 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
               {message.missingFields?.length > 0 && (
                 <div className="chat-missing">
                   <TriangleAlert size={13} /> Needs: {message.missingFields.join(', ')}
+                </div>
+              )}
+              {/*
+                SHOWN ONLY WHEN THE SELECTION WAS OVERRIDDEN.
+                The server detects a language on every message, but saying so
+                each time is noise. What a citizen needs to know is the one
+                case where the reply did not follow the button they pressed -
+                otherwise the override is silent, which is exactly what the
+                server takes care to avoid reporting.
+              */}
+              {message.languageDetection?.overrodeSelection && (
+                <div className="chat-language-note">
+                  <Globe2 size={13} />{' '}
+                  {LANGUAGE_NOTE[message.languageDetection.detected] ??
+                    'Replying in the language you wrote in.'}
                 </div>
               )}
             </div>
