@@ -60,6 +60,8 @@ import {
   CONFIDENCE_SOURCES,
   DECISION_RATIONALE_CODES,
   PIPELINE_STAGES,
+  PROPOSAL_OUTCOME_VALUES,
+  PROPOSAL_REASON_VALUES,
   RETRIEVAL_MODES,
   RETRIEVED_IDS_MAX_LENGTH,
   RETRIEVED_IDS_PATTERN,
@@ -145,6 +147,15 @@ const ATTRIBUTE_RULES = Object.freeze({
   actor: enumOf(ACTORS),
   requiresHumanReview: bool(),
   anonymiseIdentity: bool(),
+
+  // --- automated-resolution proposal (M2-T1) ------------------------------
+  // Codes from a closed vocabulary, never free text and never the draft. The
+  // proposed resolution itself is citizen-facing prose about one person's
+  // case; it is stored for an officer and is not an observability value, so
+  // there is deliberately no attribute here through which it could travel.
+  proposalOutcome: enumOf(PROPOSAL_OUTCOME_VALUES),
+  proposalReason: enumOf(PROPOSAL_REASON_VALUES),
+  proposalOffered: bool(),
 
   // --- provenance ---------------------------------------------------------
   observeOnly: bool(),

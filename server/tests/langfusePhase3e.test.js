@@ -443,16 +443,26 @@ describe('3E: no PII and no input/output fields reach the trace', () => {
   it('every exported attribute key is on the existing allowlist', async () => {
     const { ALLOWED_ATTRIBUTES } = await import('../src/observability/redact.js')
 
-    // 33 before M0-T1; 44 after. The widening was deliberate and is the only
-    // one: eleven decision-event attributes added so judges can reconstruct
-    // the agent handoff and the policy decision, which the official problem
-    // statement makes mandatory.
+    // 33 before M0-T1; 44 after; 47 after M2-T1. Both widenings were
+    // deliberate and both are recorded here:
+    //
+    //   M0-T1  +11  decision-event attributes, so judges can reconstruct the
+    //              agent handoff and the policy decision, which the official
+    //              problem statement makes mandatory.
+    //   M2-T1  +3   proposalOutcome, proposalReason, proposalOffered - what
+    //              became of an automated-resolution attempt and why. All
+    //              three are CLOSED VOCABULARIES of upper-case codes. The
+    //              drafted resolution itself is deliberately NOT here and has
+    //              no attribute anywhere: it is prose about one citizen's
+    //              case, it belongs in their access-controlled timeline, and
+    //              langfuseRedaction.test.js asserts it cannot be exported
+    //              under any key name.
     //
     // The count is pinned rather than relaxed to a lower bound because its
-    // whole job is to make a twelfth addition a conscious act. Anyone raising
+    // whole job is to make the next addition a conscious act. Anyone raising
     // it owes an entry in this comment and an adversarial test in
     // langfuseRedaction.test.js.
-    assert.equal(ALLOWED_ATTRIBUTES.length, 44, 'the allowlist was widened without a decision')
+    assert.equal(ALLOWED_ATTRIBUTES.length, 47, 'the allowlist was widened without a decision')
 
     // And the widening is EXACTLY the decision-event set - nothing else crept
     // in alongside it.

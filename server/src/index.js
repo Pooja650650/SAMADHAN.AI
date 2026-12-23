@@ -16,6 +16,7 @@ import { duplicatesRouter } from './routes/duplicates.js'
 import { grievancesRouter } from './routes/grievances.js'
 import { knowledgeRouter } from './routes/knowledge.js'
 import { createMasterRouters } from './routes/master.js'
+import { proposalsRouter } from './routes/proposals.js'
 import { myRouter } from './routes/my.js'
 import { officersRouter } from './routes/officers.js'
 import { createRateLimiter, rateLimit, securityHeaders } from './rateLimit.js'
@@ -141,6 +142,13 @@ app.use('/api/officers', requireAuth, requireAdmin, officersRouter)
 // and decide nothing, an officer may act only inside their own department.
 // A citizen is refused at this mount and has no equivalent route anywhere.
 app.use('/api/duplicates', requireAuth, requireRole('admin', 'officer'), duplicatesRouter)
+
+// M2-T1 automated-resolution proposals. Admitted for the same two roles and
+// separated the same way: an admin reads every department and decides nothing,
+// an officer answers only inside their own. A citizen is refused at this mount
+// and has no equivalent route anywhere - a drafted resolution is officer-facing
+// until a person approves it.
+app.use('/api/proposals', requireAuth, requireRole('admin', 'officer'), proposalsRouter)
 
 // Phase 4.4 knowledge retrieval. OFFICER ONLY, and officer only by MOUNT, so
 // no individual route can be reached by anyone else through a forgotten guard.

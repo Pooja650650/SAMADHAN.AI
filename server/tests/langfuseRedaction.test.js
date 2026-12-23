@@ -614,3 +614,84 @@ describe('redaction: the decision path is still not a chain of thought', () => {
     )
   })
 })
+
+// ---------------------------------------------------------------------------
+// M2-T1: the three proposal attributes, attacked.
+//
+// langfusePhase3e.test.js raised the pinned allowlist count from 44 to 47 and
+// its comment says the raise owes an adversarial test here. This is it.
+//
+// The attack that matters is not a malformed enum - it is the DRAFTED
+// RESOLUTION, which is model-written prose about one citizen's case. It is
+// stored in that citizen's access-controlled timeline on purpose. There must
+// be no key name, allowlisted or invented, under which it reaches Langfuse.
+// ---------------------------------------------------------------------------
+
+describe('redaction: an automated-resolution proposal leaks nothing', () => {
+  const DRAFT =
+    'Dear Rekha Sharma, the ward crew will attend House 14, Sector 7, Nanded ' +
+    'and repair the road surface within five days.'
+
+  it('accepts the three proposal codes, and only real members of each vocabulary', () => {
+    const ok = redactAttributes({
+      proposalOutcome: 'OFFERED',
+      proposalReason: 'GATE_ALLOWED',
+      proposalOffered: true,
+    })
+    assert.deepEqual(ok, {
+      proposalOutcome: 'OFFERED',
+      proposalReason: 'GATE_ALLOWED',
+      proposalOffered: true,
+    })
+
+    // A plausible-looking value that is not in the vocabulary is dropped, not
+    // passed through. RESOLVED is the one to test: no such outcome exists, and
+    // a trace must never be able to claim it.
+    for (const bad of ['RESOLVED', 'offered', 'OK', '', 'OFFERED ']) {
+      assert.deepEqual(redactAttributes({ proposalOutcome: bad }), {}, `${bad} must be dropped`)
+    }
+    for (const bad of ['APPROVED_BY_OFFICER', 'because the model said so', 'G8']) {
+      assert.deepEqual(redactAttributes({ proposalReason: bad }), {})
+    }
+    // Strictly boolean, like every other flag on the boundary.
+    for (const bad of ['true', 1, 'yes', null]) {
+      assert.deepEqual(redactAttributes({ proposalOffered: bad }), {})
+    }
+  })
+
+  it('THE DRAFT CANNOT BE EXPORTED, under any key name at all', () => {
+    const attempts = {
+      // the obvious ones
+      proposedText: DRAFT,
+      proposedResolution: DRAFT,
+      resolution: DRAFT,
+      draft: DRAFT,
+      // smuggled under the keys that DO exist
+      proposalOutcome: DRAFT,
+      proposalReason: DRAFT,
+      proposalOffered: DRAFT,
+      // and under unrelated allowlisted keys
+      model: DRAFT,
+      slaSource: DRAFT,
+      escalationReason: DRAFT,
+    }
+    const out = redactAttributes(attempts)
+    const serialised = JSON.stringify(out)
+    for (const probe of [...PII_PROBES, 'ward crew', 'repair the road surface', DRAFT]) {
+      assert.ok(!serialised.includes(probe), `the draft survived as: ${probe}`)
+    }
+  })
+
+  it('the proposal attributes are not identity-sensitive, because they name nobody', () => {
+    // They are closed-vocabulary codes about a decision, not about a person,
+    // so they stay readable on an identity-hidden trace - which is the whole
+    // point of hiding identity rather than hiding the decision path.
+    for (const key of ['proposalOutcome', 'proposalReason', 'proposalOffered']) {
+      assert.ok(ALLOWED_ATTRIBUTES.includes(key), `${key} must be allowlisted`)
+      assert.ok(
+        !IDENTITY_SENSITIVE_ATTRIBUTES.includes(key),
+        `${key} must not be marked identity-sensitive`,
+      )
+    }
+  })
+})

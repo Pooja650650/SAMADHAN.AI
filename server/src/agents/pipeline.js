@@ -6,6 +6,7 @@ import { observeDuplicates } from '../duplicatePolicy.js'
 import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import {
   addTimelineEvent,
+  appendAudit,
   createGrievance,
   getGrievance,
   listGrievances,
@@ -21,6 +22,7 @@ import { startTrace } from '../observability/langfuse.js'
 import { KNOWLEDGE_TIERS, retrieveKnowledge } from '../data/rag.js'
 import { assessGrievance, toAuditContext } from './assessment.js'
 import { buildEscalationEvent } from './escalation.js'
+import { PROPOSAL_OUTCOMES, proposeResolution } from './resolutionProposal.js'
 import { routeGrievance } from './routing.js'
 import { buildTriageEvent, triageWithRules } from './triage.js'
 
@@ -276,6 +278,11 @@ export async function runIntake(payload, { userId = null } = {}) {
     // has already decided - see consultKnowledgeSafely for why that ordering
     // is a safety property rather than an accident.
     await consultKnowledgeSafely(routed, assessed, trace, rootSpanId)
+
+    // A drafted resolution for an officer to approve or reject. It writes an
+    // audit row and, when the gate allows it, a timeline note - and it NEVER
+    // changes status. See proposeResolutionSafely.
+    await proposeResolutionSafely(routed, assessed, trace, rootSpanId, createdAt)
 
     // Observe-only duplicate detection. LAST, and deliberately so: everything
     // that owes the citizen something has already happened and been committed.
@@ -553,6 +560,186 @@ async function consultKnowledgeSafely(grievance, assessed, trace, parentSpanId) 
     })
     return null
   }
+}
+
+/**
+ * Draft a resolution for an officer, and never let it cost the citizen anything.
+ *
+ * WHAT THIS DOES, IN ONE SENTENCE: it asks a model for a draft, asks the
+ * policy gate whether that draft may be shown to a person, and writes down
+ * both answers. IT DOES NOT RESOLVE ANYTHING.
+ *
+ * THE GUARANTEE THAT MATTERS MOST. There is no call to updateGrievance here
+ * and no status in any object this function builds. A case leaves this
+ * function in exactly the state it entered: `open`. The only way a grievance
+ * becomes resolved anywhere in this system is an authenticated officer acting
+ * through routes/grievances.js, and resolutionProposal.test.js asserts that by
+ * reading the status back rather than by trusting this comment.
+ *
+ * WHY IT RUNS HERE, AFTER EVERYTHING ELSE. The citizen already has their
+ * reference number, the policy decision is already audited and the case is
+ * already routed. Like duplicate observation, this is enrichment: if the model
+ * is down, the provider is slow or the reply is nonsense, the intake has
+ * already succeeded and the officer simply reviews the case without a draft -
+ * which is what happened before this existed.
+ *
+ * WHAT IS WRITTEN, AND WHAT IS NOT.
+ *
+ *   an audit row     for every ELIGIBLE case, recording the AUTO_RESOLVE
+ *                    request and the gate's answer. A refusal is a decision
+ *                    and deserves a record: without one, a reader cannot tell
+ *                    "we never asked" from "we asked and the answer was no".
+ *   a timeline event ONLY when the gate allowed a draft. The draft is written
+ *                    into the note, where the officer reads it.
+ *   nothing at all   for an ineligible case. No model was called, so there is
+ *                    no attempt to report.
+ *
+ * THE DRAFT NEVER REACHES THE TRACE. observability/redact.js has no attribute
+ * that would carry it, and this function passes only codes and booleans. The
+ * draft is prose about one citizen's case; it belongs in their timeline, which
+ * is access-controlled, not in an external observability system.
+ *
+ * @returns {Promise<object|null>} the proposal outcome, or null when nothing ran
+ */
+async function proposeResolutionSafely(grievance, assessed, trace, parentSpanId, at) {
+  if (assessed?.ok !== true) return null
+
+  const startedAt = Date.now()
+  let outcome = null
+
+  try {
+    outcome = await proposeResolution(grievance, assessed.assessment, { lookups: getLookups() })
+  } catch (error) {
+    // The proposal module swallows its own failures, so this is a programming
+    // error rather than a provider problem. A category only - never the draft,
+    // never the complaint.
+    console.warn(`[resolution] proposal skipped: ${classifyError(error)}`)
+    trace?.record({
+      name: 'resolution-proposal',
+      type: 'span',
+      parentSpanId,
+      startMs: startedAt,
+      endMs: Date.now(),
+      attributes: {
+        errorCategory: classifyError(error),
+        ...decisionAttributes(null, {
+          caller: 'PIPELINE',
+          callee: 'RESOLUTION_AGENT',
+          stage: 'RESOLUTION_PROPOSAL',
+        }),
+      },
+      failed: true,
+    })
+    return null
+  }
+
+  // NO SPAN FOR WORK THAT DID NOT RUN.
+  //
+  // An ineligible case never reached a model and never reached the gate on
+  // this path, so there is nothing to report and a span would assert that an
+  // attempt was made. langfuseHierarchy.test.js pins the exact span set for
+  // precisely this reason, and knowledge-retrieval already follows the same
+  // rule when there is no department to scope a search to.
+  if (outcome.gate === null) return outcome
+
+  const offered = outcome.outcome === PROPOSAL_OUTCOMES.OFFERED
+
+  trace?.record({
+    name: 'resolution-proposal',
+    type: 'span',
+    parentSpanId,
+    startMs: startedAt,
+    endMs: Date.now(),
+    attributes: {
+      grievanceId: grievance.id,
+      proposalOutcome: outcome.outcome,
+      proposalReason: outcome.reason,
+      proposalOffered: offered,
+      // The gate's answer, stated on the span itself. decisionAttributes
+      // derives the rationale and the auto-resolution outcome but does not
+      // emit these four - the policy-gate span sets them the same way.
+      requestedAction: 'AUTO_RESOLVE',
+      decision: outcome.gate.decision,
+      ruleId: outcome.gate.ruleId,
+      requiresHumanReview: outcome.gate.requiresHumanReview,
+      // The model's confidence in its OWN draft, or absent. Never the
+      // category-match confidence, and never a substitute for a missing one.
+      confidence: outcome.confidence ?? undefined,
+      // The model that wrote the draft, or absent when none did.
+      model: outcome.model ?? undefined,
+      categoryId: outcome.gate.categoryId,
+      // The gate's own answer, through the same derivation every other
+      // decision uses. On this path requestedAction is AUTO_RESOLVE, so
+      // autoResolutionOutcome finally reports something other than
+      // NOT_REQUESTED - which is the whole point of the M2 work.
+      ...decisionAttributes({ ...outcome.gate, requestedAction: 'AUTO_RESOLVE' }, {
+        caller: 'PIPELINE',
+        callee: 'RESOLUTION_AGENT',
+        stage: 'RESOLUTION_PROPOSAL',
+      }),
+    },
+  })
+
+  // --- the audit row ------------------------------------------------------
+  //
+  // Append-only, and separate from the CLASSIFY row written by
+  // persistAssessment. It must NOT go through saveAssessmentWithAudit, which
+  // would overwrite the grievance's policy columns with this AUTO_RESOLVE
+  // decision and lose the classification that actually governs the case.
+  try {
+    appendAudit(
+      {
+        actor: 'AI_SYSTEM',
+        at,
+        action: 'AUTO_RESOLVE',
+        decision: outcome.gate.decision,
+        ruleId: outcome.gate.ruleId,
+        requiresHumanReview: outcome.gate.requiresHumanReview,
+        anonymiseIdentity: outcome.gate.anonymiseIdentity,
+        agent: 'resolution-agent',
+        // The model that produced the draft, or null. Never invented: a
+        // refusal for want of a model names no model.
+        model: outcome.model,
+        confidence: outcome.confidence ?? undefined,
+        categoryId: outcome.gate.categoryId,
+        recordId: grievance.id,
+        traceId: trace?.correlationId() ?? null,
+      },
+      { grievanceId: grievance.id },
+    )
+  } catch (error) {
+    // Reported, never swallowed silently - the same stance persistAssessment
+    // takes. The citizen's case is unaffected either way.
+    console.error(`[audit] resolution proposal NOT recorded for ${grievance.id}: ${error.message}`)
+  }
+
+  // --- the draft, for the officer -----------------------------------------
+  if (!offered || outcome.proposedText === null) return outcome
+
+  try {
+    addTimelineEvent(grievance.id, {
+      at,
+      actor: 'Resolution Agent',
+      action: 'Proposed a resolution for officer approval',
+      note: outcome.proposedText,
+      // 'ai', NOT 'human'. policy/reviewState.js discharges a human-review
+      // demand only on a type:'human' event from an Officer, so labelling an
+      // agent's draft as human would let the agent clear a case out of the
+      // review queue with nobody having looked at it.
+      type: 'ai',
+    })
+    recordAgentRun({
+      agent: 'Resolution Agent',
+      grievanceId: grievance.id,
+      action: 'proposed-resolution',
+      detail: `Draft awaiting officer approval (${outcome.gate.decision}/${outcome.gate.ruleId}).`,
+      createdAt: at,
+    })
+  } catch (error) {
+    console.warn(`[resolution] draft not stored for ${grievance.id}: ${classifyError(error)}`)
+  }
+
+  return outcome
 }
 
 function observeDuplicatesSafely(grievance, assessed, at) {

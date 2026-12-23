@@ -7,6 +7,7 @@ import {
 } from './data/duplicateDecisions.js'
 import { listDuplicateSuggestions } from './data/duplicateSuggestions.js'
 import { requireDatabase } from './db.js'
+import { deriveProposalState } from './policy/proposalState.js'
 import { deriveReviewState } from './policy/reviewState.js'
 
 // All SQL lives here. Routes and agents call these functions instead of
@@ -567,6 +568,110 @@ export function listReviewQueue() {
   }
 
   return queue
+}
+
+const selectProposalCandidates = db.prepare(`
+  SELECT grievance_id AS id
+  FROM audit_log
+  WHERE action = 'AUTO_RESOLVE' AND grievance_id IS NOT NULL
+  GROUP BY grievance_id
+`)
+
+/**
+ * Grievances with a drafted resolution still awaiting an officer's answer.
+ *
+ * SCOPED BY DEPARTMENT, and the scope is applied in SQL against the stored
+ * `department_id` - never against anything a request body supplied. Pass null
+ * to see every department; routes/proposals.js allows that only for an admin,
+ * who may read everything and decide nothing, exactly as the duplicate queue
+ * already works.
+ *
+ * The pending filter is applied AFTER deriveProposalState rather than being
+ * re-expressed as SQL, for the same reason listReviewQueue does it that way: a
+ * second copy of the rule is a second thing that can drift.
+ */
+export function listProposalQueue(departmentId = null, limit = 100) {
+  const candidates = selectProposalCandidates.all().map((row) => row.id)
+  if (candidates.length === 0) return []
+
+  const placeholders = candidates.map(() => '?').join(', ')
+
+  // Complete audit history for the candidates - no LIMIT, because a truncated
+  // history could hide the proposal that is actually outstanding.
+  const auditByGrievance = new Map()
+  for (const row of db
+    .prepare(`SELECT * FROM audit_log WHERE grievance_id IN (${placeholders}) ORDER BY id ASC`)
+    .all(...candidates)) {
+    const bucket = auditByGrievance.get(row.grievance_id)
+    if (bucket) bucket.push(row)
+    else auditByGrievance.set(row.grievance_id, [row])
+  }
+
+  const timelineByGrievance = new Map()
+  for (const row of db
+    .prepare(
+      `SELECT grievance_id, at, actor, action, note, type FROM timeline_events
+       WHERE grievance_id IN (${placeholders}) ORDER BY at ASC, id ASC`,
+    )
+    .all(...candidates)) {
+    const { grievance_id: owner, ...event } = row
+    const bucket = timelineByGrievance.get(owner)
+    if (bucket) bucket.push(event)
+    else timelineByGrievance.set(owner, [event])
+  }
+
+  const scoped =
+    typeof departmentId === 'string' && departmentId !== ''
+      ? db
+          .prepare(
+            `SELECT * FROM grievances
+             WHERE id IN (${placeholders}) AND department_id = ?
+             ORDER BY created_at DESC`,
+          )
+          .all(...candidates, departmentId)
+      : db
+          .prepare(
+            `SELECT * FROM grievances WHERE id IN (${placeholders}) ORDER BY created_at DESC`,
+          )
+          .all(...candidates)
+
+  const queue = []
+  for (const row of scoped) {
+    const timeline = timelineByGrievance.get(row.id) ?? []
+    const proposal = deriveProposalState({
+      auditRecords: auditByGrievance.get(row.id) ?? [],
+      timeline,
+    })
+    if (!proposal || !proposal.pending) continue
+
+    const grievance = attachTimeline(mapRow(row), timeline)
+    grievance.proposal = proposal
+    queue.push(grievance)
+    if (queue.length >= limit) break
+  }
+
+  return queue
+}
+
+/**
+ * The proposal state for one grievance, or null when none was ever attempted.
+ *
+ * Reads the complete audit history, not a page of it: the decision route uses
+ * this to refuse a second answer, and a truncated read could miss the first.
+ */
+export function getProposalState(grievanceId) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return null
+  const auditRecords = db
+    .prepare('SELECT * FROM audit_log WHERE grievance_id = ? ORDER BY id ASC')
+    .all(grievanceId)
+  if (auditRecords.length === 0) return null
+  const timeline = db
+    .prepare(
+      `SELECT at, actor, action, note, type FROM timeline_events
+       WHERE grievance_id = ? ORDER BY at ASC, id ASC`,
+    )
+    .all(grievanceId)
+  return deriveProposalState({ auditRecords, timeline })
 }
 
 /**

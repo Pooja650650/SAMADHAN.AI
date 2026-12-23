@@ -192,10 +192,21 @@ describe('an intake still does exactly what it always did', () => {
   })
 })
 
+// M2-T1 NOTE, and it applies to every exact action list in this suite.
+//
+// An intake now also records an AUTO_RESOLVE row: the Resolution Agent asks
+// the policy gate whether a drafted resolution may be shown to an officer, and
+// the gate's answer is audited whether it is yes or no. These lists are kept
+// EXACT rather than relaxed to "contains SUGGEST_DUPLICATE", because their job
+// is to make a new audit action a conscious act - which is exactly how this
+// one was noticed.
+//
+// Ordering is the pipeline's: CLASSIFY, then AUTO_RESOLVE, then
+// SUGGEST_DUPLICATE, because duplicate observation runs last of all.
 describe('what the new step adds, and only that', () => {
   it('a first complaint produces no duplicate suggestion', async () => {
     const first = await runIntake(payload(POTHOLE))
-    assert.deepEqual(actionsFor(first.id), ['CLASSIFY'])
+    assert.deepEqual(actionsFor(first.id), ['CLASSIFY', 'AUTO_RESOLVE'])
   })
 
   it('a different problem in the SAME category and location is not suggested', async () => {
@@ -207,14 +218,14 @@ describe('what the new step adds, and only that', () => {
     assert.equal(rawRow(first.id).category_id, 'C001')
     assert.equal(rawRow(other.id).category_id, 'C001')
     assert.equal(rawRow(other.id).location, rawRow(first.id).location)
-    assert.deepEqual(actionsFor(other.id), ['CLASSIFY'])
+    assert.deepEqual(actionsFor(other.id), ['CLASSIFY', 'AUTO_RESOLVE'])
   })
 
   it('a repeat of the same problem produces exactly one suggestion row', async () => {
     const first = await runIntake(payload(POTHOLE))
     const second = await runIntake(payload(POTHOLE_AGAIN))
 
-    assert.deepEqual(actionsFor(second.id), ['CLASSIFY', 'SUGGEST_DUPLICATE'])
+    assert.deepEqual(actionsFor(second.id), ['CLASSIFY', 'AUTO_RESOLVE', 'SUGGEST_DUPLICATE'])
     const suggestion = auditRows(second.id).find((row) => row.action === 'SUGGEST_DUPLICATE')
     assert.equal(suggestion.actor, 'AI_SYSTEM')
     assert.equal(suggestion.agent, 'duplicate-agent')
@@ -238,13 +249,13 @@ describe('what the new step adds, and only that', () => {
     await runIntake(payload(POTHOLE_AGAIN))
     await runIntake(payload(POTHOLE_AGAIN))
     const all = db.prepare('SELECT DISTINCT action FROM audit_log').all().map((r) => r.action)
-    assert.deepEqual(all.sort(), ['CLASSIFY', 'SUGGEST_DUPLICATE'])
+    assert.deepEqual(all.sort(), ['AUTO_RESOLVE', 'CLASSIFY', 'SUGGEST_DUPLICATE'])
   })
 
   it('a complaint in a different location is not suggested as a duplicate', async () => {
     await runIntake(payload(POTHOLE))
     const elsewhere = await runIntake(payload(POTHOLE_AGAIN, { location: 'Ward 12' }))
-    assert.deepEqual(actionsFor(elsewhere.id), ['CLASSIFY'])
+    assert.deepEqual(actionsFor(elsewhere.id), ['CLASSIFY', 'AUTO_RESOLVE'])
   })
 })
 

@@ -84,6 +84,9 @@ export const AGENTS = Object.freeze([
   'AUDIT_LOG',
   'LLM_PROVIDER',
   'RULE_ENGINE',
+  // Drafts a resolution for an OFFICER to approve. It resolves nothing: see
+  // agents/resolutionProposal.js, which holds no database handle.
+  'RESOLUTION_AGENT',
 ])
 
 /** Where in the pipeline an observation belongs. */
@@ -97,6 +100,37 @@ export const PIPELINE_STAGES = Object.freeze([
   'AUDIT_PERSIST',
   'ESCALATION_SWEEP',
   'ESCALATION_DECISION',
+  'RESOLUTION_PROPOSAL',
+])
+
+/**
+ * What became of an automated-resolution attempt, and why.
+ *
+ * DECLARED HERE rather than imported from agents/resolutionProposal.js, for
+ * exactly the reason RETRIEVAL_MODES above is declared rather than imported:
+ * that module reaches assessment.js and from there the whole policy stack, and
+ * agents/pipeline.js loads this file on every intake. Drift is not left to
+ * discipline - decisionEvents.test.js imports the real vocabularies and
+ * asserts these lists equal them exactly.
+ */
+export const PROPOSAL_OUTCOME_VALUES = Object.freeze([
+  'OFFERED',
+  'NOT_ELIGIBLE',
+  'BLOCKED',
+  'HUMAN_REVIEW',
+])
+
+export const PROPOSAL_REASON_VALUES = Object.freeze([
+  'POLICY_FORBIDS_AUTO_RESOLUTION',
+  'SENSITIVE_CATEGORY',
+  'POLICY_NOT_ENFORCEABLE',
+  'MODEL_DISABLED',
+  'MODEL_UNAVAILABLE',
+  'MODEL_OUTPUT_INVALID',
+  'CONFIDENCE_ABSENT',
+  'CONFIDENCE_BELOW_THRESHOLD',
+  'GATE_BLOCKED',
+  'GATE_ALLOWED',
 ])
 
 /**
