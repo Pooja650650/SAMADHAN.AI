@@ -25,11 +25,13 @@ the same either way.
 - **Three roles** — citizen, officer, admin — separated by route mount, not by per-route checks
 - **Complaint submission and tracking** with unique ticket IDs, progress, admin responses, confirm/reopen
 - **Notifications** for submission, status changes, escalations, and reopenings
-- **Agent pipeline** on every intake: triage → routing → policy assessment → duplicate observation
+- **Agent pipeline** on every intake: triage → routing → policy assessment → retrieval → resolution proposal → duplicate observation
 - **Policy gate** with a fixed rule chain; every automated decision is recorded in an append-only `audit_log`
+- **Language detection** — the chat reads what a citizen actually wrote, and never overrides their choice with English
+- **Voice input** in the citizen chat, browser-native, dictating into the box and never submitting
 - **SLA monitor** that escalates at 80% of the official window and again on breach
 - **Duplicate detection** over text, location and a time window, with officer confirm/dismiss
-- **Officer workspace** (`/officer`) and an admin **review queue** for cases the gate sent to a human
+- **Officer workspace** (`/officer`) — duplicate review, drafted resolutions to approve, and delay insights
 - **Admin dashboard**, grievance workspace, agent network, analytics
 - **Request throttling** and baseline security headers on every response
 - **Persistence** in SQLite: cases, timelines, users, sessions, notifications, audit rows
@@ -44,7 +46,9 @@ the same either way.
 | Knowledge base + hybrid retrieval | `npm run migrate`, then `kb:ingest` | `/api/knowledge/search` returns nothing |
 | Semantic (vector) search | A local Ollama + `kb:embed` | Retrieval degrades to lexical and says so |
 | Real model classification | `LLM_API_KEY` | The rule engine classifies and reports **no confidence** |
-| Conversational intake | `CHATBOT_WEBHOOK_URL` | Chat answers ticket-ID lookups only |
+| **Drafted resolutions** | A model — `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | Every proposal is refused at rule `G6` for want of a measured confidence, and the refusal is audited |
+| **Predictive insights** | Load the CSVs (the history is the input) | Every department reports `INSUFFICIENT_DATA` rather than looking healthy |
+| Conversational intake | `CHATBOT_WEBHOOK_URL` | Chat answers ticket-ID lookups only; language detection and voice still work |
 
 ### Not built
 
@@ -55,11 +59,21 @@ the same either way.
   before, and never by any intake path. Sensitive categories never reach a
   model at all. See *Observability* for how to read `proposalOutcome` and
   `autoResolutionOutcome` without mistaking either for a resolution.
-- **Voice intake**, and language *detection* — the chat API accepts `en`/`hi`/`mr`
-  as a parameter and replies from templates; it does not recognise the language
-  a citizen actually wrote in.
-- **Prediction.** Escalation uses a configured fraction of the SLA window, not a
-  model trained on historical durations.
+- **A trained predictive model.** Delay and recurrence risk are computed by
+  arithmetic over the official history — a median against an SLA, a count in a
+  window — and reported with the numbers that produced them. Nothing here is
+  fitted, and nothing emits a probability. See *Predictive insights*.
+- **Outbound workflow dispatch.** The Department Directory carries a
+  `mock_webhook_id` and nothing posts to it. Risk alerts are recorded on the
+  case and surfaced through `/api/insights/at-risk`; they are not pushed to an
+  external system.
+- **A Tier A corpus.** The knowledge base holds historical resolutions
+  (Tier B) only. No policy or procedure document has been ingested, so Tier A
+  searches return nothing.
+- **Retrieval citations in the audit record.** The trace names the chunks that
+  informed a decision; `GET /api/grievances/:id/audit` does not.
+- **Device and screen-reader testing.** The citizen and officer screens are
+  verified by build, lint and suite, not on real hardware.
 
 ## Requirements
 
@@ -163,6 +177,8 @@ each of these is an explicit, operator-run step.
 | `/user/profile` | Citizen | Profile | Edit details and change password |
 | `/officer` | Officer | Officer home | Department-scoped landing page |
 | `/officer/grievances/:id` | Officer | Duplicate review | Confirm or dismiss a suggested duplicate |
+| `/officer/proposals` | Officer | Drafted resolutions | **The only screen in this system where a case can be closed.** Approve or reject an agent's draft |
+| `/officer/insights` | Officer | Delays & risk | Department bottlenecks, and open cases heading for a breach |
 | `/` | Admin | Dashboard | Live KPIs, agent pipeline, volume chart, priority queue |
 | `/grievances` | Admin | Workspace | Search and filter every case |
 | `/grievances/new` | Admin | Intake form | Register a complaint and run the pipeline |
@@ -407,6 +423,101 @@ Tracing is inert without credentials. Set `LANGFUSE_SECRET_KEY` and
 > gate sets `anonymiseIdentity`, it is dropped from every span in the trace
 > while the decision path stays fully readable.
 
+### Drafted resolutions, and who closes a case
+
+The Resolution Agent asks a model to draft a reply during intake and to rate
+**its own draft**. The policy gate then decides whether that draft may be
+shown to a person at all. Three things are worth being precise about.
+
+**Eligibility is checked before the model is called.** A sensitive category,
+or one the official master forbids automating, is refused in
+`agents/resolutionProposal.js` *before the prompt is built* — so no complaint
+text for such a case ever reaches a provider, and no draft exists for anyone
+to approve. The gate re-checks both flags itself (`P1`, `P2`); the pre-filter
+is privacy, not authority.
+
+**The confidence is the model's, about its own draft.** It is never the
+category-match confidence, which `agents/assessment.js` marks *provenance
+only, NOT gate input* — being certain which department owns a pothole is not
+evidence that a repair plan is right. An absent confidence is answered by rule
+`G6` and a below-threshold one by `P4`, both of which send the case to a human
+and never reach an officer's queue.
+
+**Only an officer closes a case.** Approving through `POST
+/api/proposals/:id/decision` writes `status = resolved`, records the deciding
+officer in an append-only timeline event, and sends the citizen the approved
+text. Rejecting leaves the case `open`. No intake path writes a status —
+`proposalIntake.test.js` reads it back out of the database to prove it — and
+an admin, another department's officer and a citizen are all refused.
+
+> ⚠️ **The confidence is weakly calibrated, and is not a safety control.**
+> Benchmarked on six synthetic complaints, `qwen2.5:1.5b` returned 90–100
+> across all of them, including **100** for a deliberately impossible demand,
+> against a threshold of 85. Rule `P4` therefore clears essentially every
+> proposal this model makes. The machinery is real; the signal feeding it is
+> not discriminating. What actually stands between a draft and a citizen is
+> the officer, and the two policy flags that are checked before any text
+> reaches a model.
+
+### Predictive insights
+
+The 800-row Mock Grievance History carries real submission and resolution
+dates. `data/riskStats.js` reads them and `policy/riskModel.js` interprets
+them, for two questions the problem statement asks:
+
+- **Which departments are slow?** Median and p90 resolution time against the
+  SLA each case was actually held to — not today's, so the breach count cannot
+  include breaches that never happened.
+- **Which open cases are heading for a breach, and which complaints keep
+  recurring?** The first compares a case's own clock with its department's
+  recorded pace; the second counts how often the same category has come from
+  the same place, with `policy/locationResolver.js` matching a citizen's free
+  text against official place names — `Nanded` resolves, `Nandd` does not, and
+  two places named at once resolves to nothing.
+
+**It is arithmetic, and it refuses to pretend otherwise.** There is no
+probability, no score and no confidence in any of it; `riskModel.test.js`
+asserts those words cannot appear in the output. What a caller gets is the
+comparison itself — *this department resolved its last 8 cases in a median of
+9 days against a 3-day window* — so a supervisor who disagrees can see what
+produced the answer.
+
+**It refuses to answer three ways.** Below five resolved cases the level is
+`INSUFFICIENT_DATA` and never `LOW`, because three data points cannot tell
+anyone whether a department is slow. An unreadable clock is not risk in either
+direction. A recurrence query with no location returns `null`, not `0` —
+*"we could not ask"* and *"there are no repeats"* are different claims, and
+only one of them is reassuring. Departments that cannot be judged are returned
+in their own list rather than dropped, and the officer screen colours them
+grey rather than green.
+
+A **pre-emptive alert** is raised during the SLA sweep on a case whose own
+clock still looks fine but whose department's history says otherwise. It is a
+separate, additive signal: no escalation threshold is lowered, the citizen is
+not told, and `riskAlert.test.js` pins that a slow department does not
+escalate a case early.
+
+### Conversational intake, in three languages
+
+`policy/languageDetector.js` reads the message rather than trusting the
+selector. Script is asserted confidently — Devanagari text is not English.
+Language is harder: Hindi and Marathi share a script, so the separation rests
+on distinctive markers, and when they do not lean either way the module
+returns the **script** and a **null language** rather than picking the more
+common one.
+
+Detection overrides the citizen's selection in **one direction only**: when it
+is confident and the detected language is not English. A selection is never
+overridden *with* English — someone who chose Marathi and typed an English
+sentence has said which language they want to read. Both values are returned
+in `languageDetection`, so an override is visible rather than silent.
+
+**Voice** is browser-native `SpeechRecognition`: no dependency, nothing sent
+anywhere by it, rendered only where the browser really provides it. It
+dictates into the box and never submits — speech recognition mishears, and the
+confirm-before-submit rule applies at least as strongly to a sentence nobody
+typed.
+
 ### SLA monitor
 
 Every 60 seconds the API checks open cases. Overdue cases, and high/critical cases
@@ -485,6 +596,25 @@ role; citizen routes require the `citizen` role.
 | --- | --- | --- |
 | POST | `/knowledge/search` | Hybrid retrieval. Returns evidence and citations; `answered` is always `false` |
 | GET | `/knowledge/status` | Which retrieval channels are available |
+
+### Drafted resolutions (roles: officer, admin)
+
+An admin reads every department and decides nothing; an officer answers only
+inside their own. The department is read from the database on every request,
+never from the body.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/proposals` | Drafts awaiting a decision. Officer: own department. Admin: all |
+| GET | `/proposals/:grievanceId` | The proposal state for one case |
+| POST | `/proposals/:grievanceId/decision` | **Officer only.** `APPROVED` resolves the case and sends the citizen the draft; `REJECTED` leaves it open. `409` if the gate never cleared it, or it was already decided |
+
+### Predictive insights (roles: officer, admin)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/insights/departments` | Delay ranking, plus a separate list of departments with too little history to judge |
+| GET | `/insights/at-risk` | Open cases flagged on two grounds: departmental pace, and local recurrence. Carries no complaint text, citizen or location |
 
 ### Duplicate review (roles: officer, admin)
 
@@ -737,13 +867,15 @@ agentic-grievance-system/
         ├── kbIngestCli.js        # knowledge-base ingestion command
         ├── kbEmbedCli.js         # embedding backfill command
         ├── routes/               # auth, my, chat, grievances, agents, analytics,
-        │                         #   officers, duplicates, knowledge, master
+        │                         #   officers, duplicates, knowledge, master,
+        │                         #   proposals, insights
         ├── agents/
         │   ├── triage.js         # classification rules
         │   ├── routing.js        # workload-based assignment
         │   ├── assessment.js     # official-policy assessment of one case
         │   ├── escalation.js     # SLA risk detection
         │   ├── resolution.js     # citizen-update drafts (never closes a case)
+        │   ├── resolutionProposal.js  # model drafts, gate disposes; holds no DB handle
         │   ├── registry.js       # declarative description of what actually runs
         │   └── pipeline.js       # orchestration
         ├── policy/
@@ -753,6 +885,10 @@ agentic-grievance-system/
         │   ├── categoryResolver.js   # untrusted text -> official category
         │   ├── sla.js, escalationClock.js, priority.js, threshold.js
         │   ├── reviewState.js    # has a human looked at this?
+        │   ├── proposalState.js  # derived, never stored: who answered a draft
+        │   ├── riskModel.js      # delay and recurrence levels; no probabilities
+        │   ├── locationResolver.js    # free text -> an official taluka, or nothing
+        │   ├── languageDetector.js    # what they wrote, not what they selected
         │   └── audit.js          # the 18-key append-only audit record
         ├── data/
         │   ├── loader.js, lookup.js, lookupStore.js   # official CSVs
@@ -760,6 +896,7 @@ agentic-grievance-system/
         │   ├── kbIngest.js, kbEmbed.js, embeddings.js, embeddingProvider.js
         │   ├── kbRetrieval.js, rag.js   # hybrid retrieval; evidence, not answers
         │   ├── duplicateSearch.js, duplicateSuggestions.js, duplicateDecisions.js
+        │   ├── riskStats.js      # durations and recurrence counts; the SQL side
         │   └── auditLog.js, migrations.js, historyQuery.js
         └── observability/
             ├── langfuse.js       # OTLP/HTTP exporter, no SDK
@@ -821,18 +958,29 @@ Dashboard routes with `React.lazy` if you need a smaller initial download.
 
 Ordered by what blocks a working demonstration.
 
-1. **Activate the data path** — migrate, load the CSVs, ingest, embed. Most of
-   the table in *What works today* collapses into the first section once this
-   is done, without a line of new code, and the published trace stops reading
-   `G4c` and starts exercising the real policy rules.
+1. **Activate the data path** — migrate, load the CSVs, ingest, embed, and
+   point `LLM_*` at a local model. Most of the table in *What works today*
+   collapses into the first section once this is done, without a line of new
+   code: policy starts enforcing, retrieval becomes hybrid, and proposals stop
+   being refused at `G6` for want of a model.
 2. **Carry the retrieved citations into the audit record**, so the decision
    trail an officer reads names the past cases that informed it, not only the
    trace. Retrieval already runs; this is the second half of it.
-3. **In-process conversational intake** with language detection and a
-   confirm-before-submit flow, replacing the external webhook dependency.
-4. **Holistic priority** from severity, urgency and affected population rather
+3. **In-process conversational intake**, replacing the external webhook
+   dependency. Language detection and the confirm-before-submit flow are
+   already here; what is missing is the extraction that currently lives in an
+   unconfigured n8n workflow.
+4. **Dispatch the mock webhook** on route, resolve and escalate. The
+   Department Directory already carries `mock_webhook_id`; nothing posts to
+   it, and doing so needs a base URL this configuration does not have.
+5. **Ingest a Tier A corpus** — a real policy or procedure document. Tier A is
+   empty, and the Tier B history is demo boilerplate: 435 chunks hold only 32
+   distinct sentences, so retrieval demonstrates the mechanism rather than the
+   evidence.
+6. **Holistic priority** from severity, urgency and affected population rather
    than keyword matching.
-5. **Predictive SLA risk** from observed historical durations, and recurrence
-   detection for chronic hotspots.
-6. **End-to-end and performance testing**; a frontend test runner.
-7. **Deployment**: container image, CI, and a hosted database.
+7. **A better-calibrated model** for resolution drafts, or a different basis
+   for the confidence `P4` weighs — see the warning under *Drafted
+   resolutions*.
+8. **End-to-end, device and screen-reader testing**; a frontend test runner.
+9. **Deployment**: container image, CI, and a hosted database.
