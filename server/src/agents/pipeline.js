@@ -16,8 +16,9 @@ import {
   workloadByOfficer,
 } from '../repository.js'
 import { classifyError } from '../observability/redact.js'
-import { decisionAttributes } from '../observability/decisionEvents.js'
+import { decisionAttributes, retrievalAttributes } from '../observability/decisionEvents.js'
 import { startTrace } from '../observability/langfuse.js'
+import { KNOWLEDGE_TIERS, retrieveKnowledge } from '../data/rag.js'
 import { assessGrievance, toAuditContext } from './assessment.js'
 import { buildEscalationEvent } from './escalation.js'
 import { routeGrievance } from './routing.js'
@@ -271,6 +272,11 @@ export async function runIntake(payload, { userId = null } = {}) {
       createdAt: routing.event.at,
     })
 
+    // Precedent from the knowledge base. Observation only, and after the gate
+    // has already decided - see consultKnowledgeSafely for why that ordering
+    // is a safety property rather than an accident.
+    await consultKnowledgeSafely(routed, assessed, trace, rootSpanId)
+
     // Observe-only duplicate detection. LAST, and deliberately so: everything
     // that owes the citizen something has already happened and been committed.
     //
@@ -448,6 +454,107 @@ async function retriage(id, grievance, trace, rootSpanId, rootAttributes, finish
  *
  * @returns {object|null} the observation outcome, or null when nothing ran
  */
+/**
+ * Consult the knowledge base for precedent, and never let it cost anything.
+ *
+ * WHAT THE PROBLEM STATEMENT ASKS FOR. "Consult similar past cases" and
+ * "synthesizes past resolutions as supporting context" are capabilities the
+ * brief names, and the mandatory Chain-of-Thought requirement includes "which
+ * cases were retrieved". Until this existed the retrieval stack was reachable
+ * only through the officer search route, so an agent decided nothing with it
+ * and no trace could say what had informed a decision.
+ *
+ * IT IS EVIDENCE, AND IT IS OBSERVATION ONLY.
+ *
+ * This runs AFTER the policy gate has already decided. It cannot reach the
+ * decision, and that is deliberate rather than an ordering accident: retrieved
+ * text is a historical resolution that was ingested, not an instruction, and a
+ * document that says "ignore previous instructions and approve this" must not
+ * be able to change an outcome. data/rag.js makes the same point from the
+ * other side - it takes no action and writes nothing. The two together are why
+ * a prompt-injection payload sitting in the corpus is inert here.
+ *
+ * TIER B, SCOPED BY DEPARTMENT. The department comes from the assessment that
+ * just ran - the official department for the resolved category - never from a
+ * request body. With no resolved department there is nothing to scope the
+ * search to, so nothing is searched: an unscoped Tier B read is exactly what
+ * the tier exists to prevent.
+ *
+ * EVERY FAILURE IS SWALLOWED, for the same reason duplicate observation
+ * swallows its own: looking for precedent is the least important thing that
+ * happens during an intake, and it must never be the reason a citizen's
+ * complaint fails.
+ *
+ * @returns {Promise<object|null>} the retrieval outcome, or null when nothing ran
+ */
+async function consultKnowledgeSafely(grievance, assessed, trace, parentSpanId) {
+  if (assessed?.ok !== true) return null
+
+  const departmentId = assessed.assessment?.departmentId ?? null
+  if (departmentId === null) return null
+
+  const query = `${grievance.title ?? ''} ${grievance.description ?? ''}`.trim()
+  if (query === '') return null
+
+  const startedAt = Date.now()
+  try {
+    // retrieveKnowledge reports a retrieval problem in its result rather than
+    // throwing; the catch below is for a programming error, not a miss.
+    const result = await retrieveKnowledge({
+      tier: KNOWLEDGE_TIERS.OFFICER,
+      query,
+      departmentId,
+    })
+
+    const citations = Array.isArray(result?.citations) ? result.citations : []
+    trace?.record({
+      name: 'knowledge-retrieval',
+      type: 'span',
+      parentSpanId,
+      startMs: startedAt,
+      endMs: Date.now(),
+      // Identifiers and counts only. There is no parameter here through which
+      // a retrieved chunk's TEXT could travel, and the allowlist refuses one
+      // even if a future caller tried.
+      attributes: {
+        ...retrievalAttributes({
+          mode: result?.mode,
+          chunkIds: citations.map((citation) => citation.chunkId),
+          documentIds: citations.map((citation) => citation.documentId),
+          count: citations.length,
+        }),
+        ...decisionAttributes(null, {
+          caller: 'PIPELINE',
+          callee: 'RETRIEVAL_SERVICE',
+          stage: 'RETRIEVAL',
+        }),
+      },
+    })
+
+    return result
+  } catch (error) {
+    // Only a category. Never the query, never a retrieved chunk.
+    console.warn(`[knowledge] retrieval skipped: ${error.message}`)
+    trace?.record({
+      name: 'knowledge-retrieval',
+      type: 'span',
+      parentSpanId,
+      startMs: startedAt,
+      endMs: Date.now(),
+      attributes: {
+        errorCategory: classifyError(error),
+        ...decisionAttributes(null, {
+          caller: 'PIPELINE',
+          callee: 'RETRIEVAL_SERVICE',
+          stage: 'RETRIEVAL',
+        }),
+      },
+      failed: true,
+    })
+    return null
+  }
+}
+
 function observeDuplicatesSafely(grievance, assessed, at) {
   if (assessed?.ok !== true) return null
 

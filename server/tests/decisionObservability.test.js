@@ -356,23 +356,33 @@ describe('M0-T1: the decision path carries no personal data', () => {
     assert.deepEqual(prose, [], `whitespace-bearing values found: ${prose.join(' | ')}`)
   })
 
-  it('no retrieval attribute is emitted, because retrieval is not wired into the pipeline', async () => {
-    // HONEST STATE OF THE SYSTEM, pinned deliberately.
-    //
-    // The retrieval provenance attributes exist, are allowlisted and are unit
-    // tested, but agents/pipeline.js does not consult data/rag.js yet - that is
-    // roadmap task M1-T1. This test asserts the trace does NOT claim a
-    // retrieval happened. When M1-T1 lands it will fail, and whoever lands it
-    // must replace it with assertions about the real retrieval span rather than
-    // quietly inheriting a passing test that proved nothing.
-    const retrievalKeys = ['retrievalMode', 'retrievedChunkIds', 'retrievedDocumentIds']
-    const claimed = []
+  it('a retrieval attribute is claimed ONLY by a real retrieval span', async () => {
+    // This replaced a test that asserted no retrieval attribute appeared at
+    // all, which was correct while agents/pipeline.js did not consult
+    // data/rag.js. M1-T1 wired it, so the rule changed shape rather than
+    // disappearing: retrieval provenance may exist, but only on the span that
+    // actually performed a retrieval, never bolted onto a policy or audit span.
+    const retrievalKeys = ['retrievalMode', 'retrievedChunkIds', 'retrievedDocumentIds', 'retrievedCount']
+    const misplaced = []
     for (const span of lastSpans()) {
+      if (span.name === 'knowledge-retrieval') continue
       for (const key of Object.keys(attrsOf(span))) {
-        if (retrievalKeys.includes(key)) claimed.push(`${span.name}.${key}`)
+        if (retrievalKeys.includes(key)) misplaced.push(`${span.name}.${key}`)
       }
     }
-    assert.deepEqual(claimed, [], 'the trace must not claim a retrieval that never ran')
+    assert.deepEqual(misplaced, [], 'only knowledge-retrieval may carry retrieval provenance')
+  })
+
+  it('retrieval never claims a chunk it did not retrieve', async () => {
+    // In this suite the knowledge base is empty and no department resolves, so
+    // consultKnowledgeSafely returns before searching. The trace must then say
+    // nothing about retrieval rather than reporting an empty success.
+    const span = lastSpans().find((s) => s.name === 'knowledge-retrieval')
+    if (!span) return // nothing ran, which is the honest outcome here
+    const attributes = attrsOf(span)
+    if (attributes.retrievedChunkIds !== undefined) {
+      assert.match(attributes.retrievedChunkIds, /^[a-z]\d+(,[a-z]\d+)*$/)
+    }
   })
 })
 

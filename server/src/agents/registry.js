@@ -150,7 +150,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['intake', 're-triage'],
-    invokedFrom: ['src/agents/pipeline.js:173', 'src/agents/pipeline.js:341'],
+    invokedFrom: ['src/agents/pipeline.js:174', 'src/agents/pipeline.js:347'],
   }),
 
   path({
@@ -184,7 +184,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['intake', 're-triage'],
-    invokedFrom: ['src/agents/pipeline.js:226', 'src/agents/pipeline.js:352'],
+    invokedFrom: ['src/agents/pipeline.js:227', 'src/agents/pipeline.js:358'],
   }),
 
   path({
@@ -225,7 +225,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['escalation-sweep'],
-    invokedFrom: ['src/agents/pipeline.js:810'],
+    invokedFrom: ['src/agents/pipeline.js:917'],
   }),
 
   path({
