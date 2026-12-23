@@ -278,28 +278,36 @@ Tracing is inert without credentials. Set `LANGFUSE_SECRET_KEY` and
 `LANGFUSE_PROJECT_ID` to enable it.
 
 > **Public trace log:**
-> <https://cloud.langfuse.com/project/cmxmxymxw05zxad0khq4khi8l/traces/6105123186d900e52fbcd37bcb89f150>
+> <https://cloud.langfuse.com/project/cmxmxymxw05zxad0khq4khi8l/traces/c2a482b98b58ac7c93b8baad0495b9ca>
 >
-> A publicly shared Langfuse trace of one real intake, no sign-in required.
+> A publicly shared Langfuse trace of one real intake, no sign-in required,
+> captured with the Category Master loaded so the gate is genuinely enforcing.
 >
 > ```
 > grievance-intake                                    pipelineStage = INTAKE
 > ├─ rule-engine-triage   TRIAGE_AGENT → RULE_ENGINE  pipelineStage = CLASSIFY
 > ├─ routing-decision     PIPELINE → ROUTING_AGENT    pipelineStage = ROUTING
-> ├─ policy-gate          TRIAGE_AGENT → POLICY_GATE  decision, ruleId,
-> │                       decisionRationale, autoResolutionOutcome,
-> │                       confidenceAvailable, confidenceSource
-> └─ audit-persist        POLICY_GATE → AUDIT_LOG     auditPersisted
+> ├─ policy-gate          TRIAGE_AGENT → POLICY_GATE  decision   = ALLOW
+> │                       ruleId     = G8             categoryId = C001
+> │                       decisionRationale = NO_RULE_REQUIRED_INTERVENTION
+> │                       enforceable = true          observeOnly = false
+> │                       slaDays = 5 (official)      categoryMatchedOn = KEYWORD
+> │                       autoResolutionOutcome = NOT_REQUESTED
+> │                       confidenceAvailable = false / ABSENT
+> └─ audit-persist        POLICY_GATE → AUDIT_LOG     auditPersisted = true
 > ```
 >
-> **What this particular trace shows, and why.** It was captured against a
-> database with the Category Master not loaded, so the gate answers `G4c`
-> — *category unresolved* — and sends the case to a human rather than acting on
-> policy it cannot verify. `observeOnly` and `enforceable` record that honestly,
-> and because the gate also set `anonymiseIdentity`, the reference number is
-> dropped from every span in the trace while the decision path stays fully
-> readable. That is the fail-closed behaviour described above, caught in the
-> act; it is not a broken trace.
+> Read it against the rule table above: the category resolved from untrusted
+> text to `C001`, the SLA came from the official master rather than a guess,
+> and `G8` means no rule required intervention. `autoResolutionOutcome` is
+> `NOT_REQUESTED` because intake asks for `CLASSIFY` — nothing asked to close
+> the case. `confidenceAvailable: false` is the rule engine reporting honestly
+> that it measured nothing.
+>
+> The reference number IS present on this trace, because the resolved category
+> is not sensitive and carries no identity-hiding flag. On a case where the
+> gate sets `anonymiseIdentity`, it is dropped from every span in the trace
+> while the decision path stays fully readable.
 
 ### SLA monitor
 
