@@ -48,12 +48,13 @@ the same either way.
 
 ### Not built
 
-- **Automatic closure.** Nothing in this system closes a case automatically.
-  The Resolution Agent now *does* request `AUTO_RESOLVE` from the policy gate
-  on every eligible intake, and a cleared draft is offered to an officer — but
-  a case stays `open` until an authorised officer acts. See *Observability*
-  for how to read `proposalOutcome` and `autoResolutionOutcome` without
-  mistaking either for a resolution.
+- **Automatic closure.** Nothing in this system closes a case without a person.
+  The Resolution Agent requests `AUTO_RESOLVE` from the policy gate on every
+  eligible intake and drafts a reply, and a cleared draft resolves the case
+  **when an authorised officer of the owning department approves it** — never
+  before, and never by any intake path. Sensitive categories never reach a
+  model at all. See *Observability* for how to read `proposalOutcome` and
+  `autoResolutionOutcome` without mistaking either for a resolution.
 - **Voice intake**, and language *detection* — the chat API accepts `en`/`hi`/`mr`
   as a parameter and replies from templates; it does not recognise the language
   a citizen actually wrote in.
@@ -347,11 +348,11 @@ Tracing is inert without credentials. Set `LANGFUSE_SECRET_KEY` and
 > - `autoResolutionOutcome = APPROVED` — **the policy gate approved the
 >   `AUTO_RESOLVE` request**, meaning the draft was allowed to reach an officer.
 >   It does **not** mean the grievance was resolved, closed, or actioned.
-> - **The grievance remains `open`.** It stays open until an authorised officer
->   takes the appropriate action. No code path in this system closes a case
->   automatically — `proposeResolutionSafely` in `agents/pipeline.js` writes no
+> - **The grievance remains `open` at this point in the trace.** Intake never
+>   closes a case: `proposeResolutionSafely` in `agents/pipeline.js` writes no
 >   status, and `agents/resolutionProposal.js` holds no database handle with
->   which it could.
+>   which it could. The case is closed later, or not at all, by an officer —
+>   see *The approval step* below.
 >
 > This trace shows **proposal generation only.** Officer approval and rejection
 > are implemented and covered by tests, but no officer acted on this case and
@@ -372,6 +373,32 @@ Tracing is inert without credentials. Set `LANGFUSE_SECRET_KEY` and
 > ahead of all of it: rule `P1` refuses a sensitive category and `P2` a category
 > the official master forbids automating, and both are checked **before** any
 > complaint text reaches a model.
+>
+> ---
+>
+> **The approval step, and what it closes.**
+>
+> `POST /api/proposals/:id/decision` is where a case is actually resolved.
+> Approving writes `status = resolved`, records the officer's decision as an
+> append-only timeline event carrying their user id, sets `assignedAgent` to
+> `Resolution Agent` — which is what `/api/analytics/summary` counts as
+> `autoResolved` — and sends the citizen the approved text. **Rejecting leaves
+> the case `open`**, because a draft that was not good enough does not answer
+> the complaint.
+>
+> This is an agent completing real work, not automatic closure:
+>
+> | | |
+> |---|---|
+> | Who decides | a **named, authenticated officer of the owning department** |
+> | Who may not | another department's officer, an admin, a citizen — all `403` |
+> | What cannot be approved | anything the gate refused; `P1`/`P2`/`G6`/`P4` never reach an officer, and the route answers `409` |
+> | Sensitive categories | **never reach a model at all** — eligibility refuses them before the prompt is built, so no draft exists to approve |
+>
+> `proposalRoute.test.js` asserts the consequences rather than the status
+> codes: that a refused proposal leaves the case `open`, and that an
+> unauthorised caller — wrong department, admin, or citizen — cannot close
+> a citizen's case.
 >
 > ---
 >

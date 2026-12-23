@@ -317,8 +317,13 @@ describe('M2-T1: an officer cannot answer what was never asked', () => {
 // 3. approving is not resolving
 // ===========================================================================
 
-describe('M2-T1: approving a draft does NOT resolve the grievance', () => {
-  it('THE STATUS IS READ BACK, and it is still open', async () => {
+describe('M3-T1: approving resolves the case; rejecting does not', () => {
+  // This group replaced one that asserted an approval leaves the case open.
+  // That was correct while approving only recorded a judgement. M3-T1 closes
+  // the case on approval, so the rule changed shape rather than disappearing:
+  // the case may now be closed, but ONLY by an officer, and never by anything
+  // an intake does. proposalIntake.test.js still pins the intake half.
+  it('THE STATUS IS READ BACK, and an approval resolved it', async () => {
     const id = makeCase({ departmentId: 'D001' })
     const officer = makeUser(ROLES.OFFICER, 'D001')
     assert.equal(getGrievance(id).status, 'open', 'precondition')
@@ -331,8 +336,147 @@ describe('M2-T1: approving a draft does NOT resolve the grievance', () => {
     })
 
     const after_ = getGrievance(id)
-    assert.equal(after_.status, 'open', 'an approval records a judgement, it does not close a case')
-    assert.equal(after_.resolvedAt ?? null, null)
+    assert.equal(after_.status, 'resolved', 'an officer approval closes the case')
+    assert.equal(
+      after_.assignedAgent,
+      'Resolution Agent',
+      'and records which agent produced the text that was sent',
+    )
+  })
+
+  it('REJECTING leaves the case open and assigned to nobody new', async () => {
+    const id = makeCase({ departmentId: 'D001' })
+    const officer = makeUser(ROLES.OFFICER, 'D001')
+    const before = getGrievance(id).assignedAgent ?? null
+
+    await withServer(async (base) => {
+      const res = await post(base, `/api/proposals/${id}/decision`, officer.token, {
+        decision: 'REJECTED',
+      })
+      assert.equal(res.status, 200)
+    })
+
+    const after_ = getGrievance(id)
+    assert.equal(after_.status, 'open', 'a rejected draft leaves the complaint unanswered')
+    assert.equal(after_.assignedAgent ?? null, before, 'and credits no agent with a resolution')
+  })
+
+  it('A REFUSED PROPOSAL CANNOT BE TURNED INTO A CLOSURE', async () => {
+    // The gate said HUMAN_REVIEW, so nothing was offered. The 409 below is the
+    // only thing standing between "the model was not confident enough" and a
+    // closed case, so it is asserted against the STATUS, not just the code.
+    const id = makeCase({ gateDecision: 'HUMAN_REVIEW', ruleId: 'G6', departmentId: 'D001' })
+    const officer = makeUser(ROLES.OFFICER, 'D001')
+
+    await withServer(async (base) => {
+      const res = await post(base, `/api/proposals/${id}/decision`, officer.token, {
+        decision: 'APPROVED',
+      })
+      assert.equal(res.status, 409)
+    })
+
+    assert.equal(getGrievance(id).status, 'open', 'a refused proposal must not close anything')
+  })
+
+  it('AN UNAUTHORISED CALLER CANNOT CLOSE A CASE', async () => {
+    // The authorization tests above assert the status code; this one asserts
+    // the consequence, because a 403 that still wrote the status would pass
+    // those and fail a citizen.
+    const id = makeCase({ departmentId: 'D001' })
+    const intruder = makeUser(ROLES.OFFICER, 'D002')
+    const admin = makeUser(ROLES.ADMIN, null)
+    const citizen = makeUser(ROLES.CITIZEN, null)
+
+    await withServer(async (base) => {
+      for (const who of [intruder, admin, citizen]) {
+        await post(base, `/api/proposals/${id}/decision`, who.token, { decision: 'APPROVED' })
+      }
+    })
+
+    assert.equal(getGrievance(id).status, 'open', 'none of them may close a citizen’s case')
+  })
+
+  it('THE CITIZEN CAN SEE WHY THEIR CASE CLOSED', async () => {
+    // REGRESSION, found by running the flow for real. The case went to
+    // `resolved` and the notification arrived, but the citizen's own view of
+    // the complaint showed no resolution text and no officer entry, because
+    // src/citizen.js admits an officer event only when its action starts with
+    // "Status changed". A citizen told their case is resolved, with nothing
+    // on the page explaining it, is worse than not closing it.
+    const { toCitizenGrievance } = await import('../src/citizen.js')
+
+    const id = makeCase({ departmentId: 'D001' })
+    const officer = makeUser(ROLES.OFFICER, 'D001')
+    await withServer(async (base) => {
+      const res = await post(base, `/api/proposals/${id}/decision`, officer.token, {
+        decision: 'APPROVED',
+      })
+      assert.equal(res.status, 200)
+    })
+
+    const view = toCitizenGrievance(getGrievance(id))
+    assert.equal(view.status, 'resolved')
+    assert.ok(
+      view.resolutionDetails,
+      'the citizen must be able to read what the resolution was',
+    )
+    assert.ok(
+      view.resolutionDetails.includes('ward crew'),
+      'and it must be the APPROVED DRAFT, not a placeholder',
+    )
+    const officerEvents = view.timeline.filter((event) => event.actor === 'Officer')
+    assert.equal(officerEvents.length, 1, 'exactly one officer entry reaches the citizen')
+    assert.match(officerEvents[0].action, /^Status changed to Resolved$/)
+
+    // And the officer-facing decision event, which carries an internal user
+    // id, is NOT among them.
+    for (const event of view.timeline) {
+      assert.ok(!String(event.note ?? '').includes(officer.id), 'no internal id reaches a citizen')
+      assert.notEqual(event.action, DECISION_ACTIONS.APPROVED)
+    }
+  })
+
+  it('a REJECTED case gains no citizen-visible officer entry', async () => {
+    const { toCitizenGrievance } = await import('../src/citizen.js')
+    const id = makeCase({ departmentId: 'D001' })
+    const officer = makeUser(ROLES.OFFICER, 'D001')
+    await withServer(async (base) => {
+      await post(base, `/api/proposals/${id}/decision`, officer.token, { decision: 'REJECTED' })
+    })
+    const view = toCitizenGrievance(getGrievance(id))
+    assert.equal(view.status, 'open')
+    assert.equal(view.resolutionDetails, null, 'a rejected draft is not a resolution')
+    assert.deepEqual(
+      view.timeline.filter((e) => e.actor === 'Officer'),
+      [],
+      'a rejection is internal; the citizen is not told a draft was considered',
+    )
+  })
+
+  it('the citizen is notified, and the approved draft reaches them', async () => {
+    // The draft was deliberately invisible to the citizen while it was only a
+    // proposal. Approval is the moment that changes.
+    const id = makeCase({ departmentId: 'D001' })
+    const owner = makeUser(ROLES.CITIZEN, null)
+    db.prepare('UPDATE grievances SET user_id = ? WHERE id = ?').run(owner.id, id)
+    const officer = makeUser(ROLES.OFFICER, 'D001')
+
+    await withServer(async (base) => {
+      const res = await post(base, `/api/proposals/${id}/decision`, officer.token, {
+        decision: 'APPROVED',
+      })
+      assert.equal(res.status, 200)
+    })
+
+    const notes = db
+      .prepare('SELECT title, message FROM notifications WHERE user_id = ? ORDER BY id DESC')
+      .all(owner.id)
+    assert.ok(notes.length > 0, 'the citizen must be told their case was resolved')
+    assert.match(notes[0].title, /resolved/i)
+    assert.ok(
+      notes[0].message.includes('ward crew'),
+      'and the approved draft is what they receive',
+    )
   })
 
   it('the decision is an append-only timeline event by an Officer', async () => {
