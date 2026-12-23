@@ -16,6 +16,7 @@ import { duplicatesRouter } from './routes/duplicates.js'
 import { grievancesRouter } from './routes/grievances.js'
 import { knowledgeRouter } from './routes/knowledge.js'
 import { createMasterRouters } from './routes/master.js'
+import { insightsRouter } from './routes/insights.js'
 import { proposalsRouter } from './routes/proposals.js'
 import { myRouter } from './routes/my.js'
 import { officersRouter } from './routes/officers.js'
@@ -149,6 +150,12 @@ app.use('/api/duplicates', requireAuth, requireRole('admin', 'officer'), duplica
 // and has no equivalent route anywhere - a drafted resolution is officer-facing
 // until a person approves it.
 app.use('/api/proposals', requireAuth, requireRole('admin', 'officer'), proposalsRouter)
+
+// M3-T2 predictive insights. Same two roles, separated per route: an admin
+// reads every department, an officer only their own. Not citizen-facing -
+// departmental performance and other people's at-risk cases are not a
+// citizen's view of their own complaint.
+app.use('/api/insights', requireAuth, requireRole('admin', 'officer'), insightsRouter)
 
 // Phase 4.4 knowledge retrieval. OFFICER ONLY, and officer only by MOUNT, so
 // no individual route can be reached by anyone else through a forgotten guard.

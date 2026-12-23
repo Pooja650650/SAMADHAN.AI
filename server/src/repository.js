@@ -9,6 +9,11 @@ import { listDuplicateSuggestions } from './data/duplicateSuggestions.js'
 import { requireDatabase } from './db.js'
 import { deriveProposalState } from './policy/proposalState.js'
 import { deriveReviewState } from './policy/reviewState.js'
+import {
+  departmentDurationStats,
+  historyAvailable,
+  recurrenceCount,
+} from './data/riskStats.js'
 
 // All SQL lives here. Routes and agents call these functions instead of
 // writing queries themselves, which keeps the data access in one place.
@@ -672,6 +677,64 @@ export function getProposalState(grievanceId) {
     )
     .all(grievanceId)
   return deriveProposalState({ auditRecords, timeline })
+}
+
+// ---------------------------------------------------------------------------
+// Predictive risk reads (M3-T2).
+//
+// Thin wrappers that supply the handle and nothing else. The SQL lives in
+// data/riskStats.js and the judgement in policy/riskModel.js; neither reaches
+// db.js, which is what keeps the policy layer testable without a fixture
+// database and is asserted by tests/testArchitecture.test.js.
+// ---------------------------------------------------------------------------
+
+/** Resolution-duration statistics per department, from the official history. */
+export function departmentRiskStats() {
+  if (!historyAvailable(db)) return []
+  return departmentDurationStats(db)
+}
+
+/** How often this category has come from this place lately. */
+export function historyRecurrence(input = {}) {
+  if (!historyAvailable(db)) return { count: null, windowDays: 90, since: null }
+  return recurrenceCount(db, input)
+}
+
+/** Whether there is any history to reason from at all. */
+export function isHistoryAvailable() {
+  return historyAvailable(db)
+}
+
+/**
+ * Open cases, with the official department, for risk analysis only.
+ *
+ * ITS OWN PROJECTION, AND DELIBERATELY NOT mapRow's.
+ *
+ * `department_id` is one of the raw policy fields the admin grievance shape
+ * keeps out on purpose - escalationProjection.test.js asserts that by name,
+ * alongside `sensitive` and `identityHiding` - because those are read through
+ * lookups rather than carried on the record. Adding it to mapRow to serve this
+ * feature would have widened a public API shape for an internal query, and the
+ * suite caught exactly that attempt.
+ *
+ * So this returns the narrow set routes/insights.js needs and nothing else.
+ * There is no description, no citizen, no contact detail and no location here:
+ * an at-risk list is a view of OTHER people's open cases, and the fields it
+ * cannot carry are the ones it must not leak.
+ */
+export function listOpenCasesForRisk(departmentId = null, limit = 500) {
+  const scoped = typeof departmentId === 'string' && departmentId.trim() !== ''
+  const sql = `
+    SELECT id, title, department, department_id AS departmentId, category_id AS categoryId,
+           priority, status, created_at AS createdAt, due_at AS dueAt
+      FROM grievances
+     WHERE status <> 'resolved'
+       ${scoped ? 'AND department_id = ?' : ''}
+     ORDER BY due_at ASC
+     LIMIT ?`
+  return scoped
+    ? db.prepare(sql).all(departmentId.trim(), limit)
+    : db.prepare(sql).all(limit)
 }
 
 /**
