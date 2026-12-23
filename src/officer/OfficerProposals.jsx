@@ -35,13 +35,12 @@ export default function OfficerProposals() {
 
   const canDecide = user?.role === 'officer'
 
-  // `showLoading` is false on the first run: the component already starts in
-  // the loading state, and setting it again synchronously inside the effect
-  // would start a second render for no reason. A reload after a decision does
-  // want the spinner back.
-  const load = (showLoading = true) => {
-    if (showLoading) setState('loading')
-    return api
+  // One fetch, used by the first render and by the reload after a decision.
+  // The component already starts in the loading state, so this never sets it
+  // again on mount - which is also what keeps the effect below from starting
+  // a second render for nothing.
+  const load = () =>
+    api
       .getProposalQueue()
       .then((response) => {
         setRows(Array.isArray(response?.data) ? response.data : [])
@@ -51,7 +50,6 @@ export default function OfficerProposals() {
         setError(caught?.message ?? 'Unable to load drafted resolutions.')
         setState('failed')
       })
-  }
 
   useEffect(() => {
     let cancelled = false
@@ -78,10 +76,16 @@ export default function OfficerProposals() {
     try {
       await api.decideProposal(grievanceId, decision)
       setDone({ id: grievanceId, decision })
-      // Reload rather than removing the row locally: the queue is derived
+      // AWAITED, so the buttons stay disabled until the queue agrees with the
+      // decision. Releasing them earlier left a decided row on screen with
+      // live controls, and a second click on it answers a proposal that is no
+      // longer pending - the server refuses with 409, so nothing is corrupted,
+      // but the officer is shown an error for doing something reasonable.
+      //
+      // Reloading rather than removing the row locally: the queue is derived
       // server-side from the audit trail and the timeline, and guessing at the
       // new state here could show something the database does not agree with.
-      load()
+      await load()
     } catch (caught) {
       setError(caught?.message ?? 'The decision could not be recorded.')
     } finally {
@@ -109,11 +113,20 @@ export default function OfficerProposals() {
 
         <div className="card-body">
           {done && (
-            <div className="inline-success" role="status">
+            <div className="inline-success" role="status" aria-live="polite">
               {done.id} — {done.decision === 'APPROVED' ? 'approved and resolved.' : 'rejected; the case stays open.'}
             </div>
           )}
-          {error && <div className="form-error">{error}</div>}
+          {/*
+            Rendered ONCE. The failed branch below used to repeat the same
+            message, so a load failure showed it twice. This is the single
+            place an error appears, and it is announced rather than only shown.
+          */}
+          {error && (
+            <div className="form-error" role="status" aria-live="polite">
+              {error}
+            </div>
+          )}
 
           {!canDecide && state === 'ready' && (
             <p className="muted-text">
@@ -123,9 +136,13 @@ export default function OfficerProposals() {
           )}
 
           {state === 'loading' ? (
-            <p className="muted-text">Loading…</p>
+            <p className="muted-text" role="status" aria-live="polite">
+              Loading…
+            </p>
           ) : state === 'failed' ? (
-            <p className="muted-text">{error}</p>
+            // The message itself is rendered once, above. Repeating it here
+            // showed a failed load twice over.
+            <p className="muted-text">Drafted resolutions could not be loaded.</p>
           ) : rows.length === 0 ? (
             <p className="muted-text">No drafted resolution is waiting for a decision.</p>
           ) : (

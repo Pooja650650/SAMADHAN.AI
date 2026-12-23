@@ -69,7 +69,14 @@ export default function OfficerInsights() {
         <OfficerNav />
         <section className="card">
           <div className="card-body">
-            <p className="muted-text">{state === 'loading' ? 'Loading…' : error}</p>
+            {/*
+              Announced, not only shown. A screen-reader user waiting on this
+              page would otherwise hear nothing when the state changes, and
+              this is the branch they are most likely to be stuck in.
+            */}
+            <p className="muted-text" role="status" aria-live="polite">
+              {state === 'loading' ? 'Loading…' : error}
+            </p>
           </div>
         </section>
       </div>

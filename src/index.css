@@ -4249,24 +4249,24 @@ svg {
   align-items: center;
   gap: 6px;
   padding: 8px 14px;
-  border: 1px solid var(--border, #e4e7ec);
+  border: 1px solid var(--border);
   border-radius: 999px;
   font-size: 13px;
   font-weight: 500;
-  color: var(--text-muted, #667085);
+  color: var(--muted);
   text-decoration: none;
-  background: #fff;
+  background: var(--surface);
 }
 
 .officer-tab:hover {
-  border-color: var(--primary, #1570ef);
-  color: var(--primary, #1570ef);
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 .officer-tab.active {
-  background: var(--primary, #1570ef);
-  border-color: var(--primary, #1570ef);
-  color: #fff;
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--surface);
 }
 
 /* ---- drafted resolutions ---- */
@@ -4277,10 +4277,10 @@ svg {
 }
 
 .proposal-card {
-  border: 1px solid var(--border, #e4e7ec);
+  border: 1px solid var(--border);
   border-radius: 10px;
   padding: 16px;
-  background: #fff;
+  background: var(--surface);
 }
 
 .proposal-head {
@@ -4297,7 +4297,7 @@ svg {
   gap: 20px;
   margin: 0 0 12px;
   padding: 10px 12px;
-  background: var(--surface-muted, #f9fafb);
+  background: var(--surface-soft);
   border-radius: 8px;
 }
 
@@ -4305,7 +4305,7 @@ svg {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--text-muted, #667085);
+  color: var(--muted);
 }
 
 .proposal-meta dd {
@@ -4315,7 +4315,7 @@ svg {
 }
 
 .proposal-draft {
-  border-left: 3px solid var(--primary, #1570ef);
+  border-left: 3px solid var(--primary);
   padding: 2px 0 2px 12px;
   margin-bottom: 14px;
 }
@@ -4327,7 +4327,7 @@ svg {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--text-muted, #667085);
+  color: var(--muted);
 }
 
 .proposal-draft p {
@@ -4349,7 +4349,7 @@ svg {
 
 .insight-row {
   padding: 10px 12px;
-  border: 1px solid var(--border, #e4e7ec);
+  border: 1px solid var(--border);
   border-radius: 8px;
 }
 
@@ -4364,7 +4364,7 @@ svg {
 .insight-unknown {
   margin-top: 18px;
   padding-top: 14px;
-  border-top: 1px dashed var(--border, #e4e7ec);
+  border-top: 1px dashed var(--border);
 }
 
 .risk-pill {
@@ -4378,26 +4378,52 @@ svg {
 }
 
 .risk-danger {
-  background: #fee4e2;
-  color: #b42318;
+  background: var(--red-soft);
+  color: var(--red);
 }
 
 .risk-warn {
-  background: #fef0c7;
-  color: #b54708;
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .risk-ok {
-  background: #d1fadf;
-  color: #027a48;
+  background: var(--green-soft);
+  color: var(--green);
 }
 
 /* "Not enough history" is deliberately grey, not green: it is the absence of
    an answer, and colouring it like a pass would be the exact misreading the
    separate list exists to prevent. */
 .risk-muted {
-  background: #f2f4f7;
-  color: #475467;
+  background: var(--surface-soft);
+  color: var(--muted);
+}
+
+/* Narrow viewports.
+   .proposal-head and .proposal-actions are the only two rules in this block
+   that lay out horizontally without wrapping; everything else already sets
+   flex-wrap or uses grid. At 320px the two decision buttons - one of them
+   reading "Approve & resolve" - do not fit side by side, so they stack and
+   span the full width, which also gives each a larger touch target. */
+@media (max-width: 480px) {
+  .proposal-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .proposal-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .proposal-actions .btn {
+    justify-content: center;
+  }
+
+  .proposal-meta {
+    gap: 12px;
+  }
 }
 
 /* ==========================================================================

@@ -52,14 +52,34 @@ describe('M3-T4: an officer can reach every surface they are allowed', () => {
   })
 
   it('NO PAGE CAN STRAND AN OFFICER in a loading or error state', () => {
-    // OfficerInsights returns early while loading and on failure. Those
-    // branches must still carry the navigation, or an officer who hits an
-    // error has no way to leave.
-    const earlyReturns = insights.slice(0, insights.indexOf('return (\n    <div className="page-stack">\n      <OfficerNav />'))
-    const loadingBranch = insights.match(/state === 'loading' \|\| state === 'failed'[\s\S]{0,400}/)
-    assert.ok(loadingBranch, 'the early return must exist')
-    assert.ok(loadingBranch[0].includes('<OfficerNav />'), 'and must include the navigation')
-    assert.ok(earlyReturns.length >= 0)
+    // OfficerInsights returns early while loading and on failure. That branch
+    // must carry the navigation, or an officer who hits an error has no way
+    // to leave the page.
+    //
+    // BOUND TO THE EARLY RETURN, NOT TO A WINDOW OF CHARACTERS. An earlier
+    // version of this test matched 400 characters after the condition and
+    // asserted a nav appeared somewhere inside them. It passed with the
+    // early-return nav deleted, because that window reached as far as the
+    // MAIN return's nav 384 characters later - an assertion that looked like
+    // protection and was not. The branch is now sliced exactly.
+    const conditionAt = insights.indexOf("state === 'loading' || state === 'failed'")
+    assert.notEqual(conditionAt, -1, 'the combined loading/error branch must exist')
+
+    const mainReturnAt = insights.lastIndexOf('return (')
+    assert.ok(mainReturnAt > conditionAt, 'the main return must follow the early one')
+
+    // Everything between the condition and the start of the main return is
+    // the early-return branch, and nothing else.
+    const earlyBranch = insights.slice(conditionAt, mainReturnAt)
+    assert.ok(
+      earlyBranch.includes('<OfficerNav />'),
+      'the loading/error branch itself must render the navigation',
+    )
+
+    // And the count is pinned, so neither nav can be removed without failing:
+    // one in the early branch, one in the main return.
+    const navCount = (insights.match(/<OfficerNav \/>/g) ?? []).length
+    assert.equal(navCount, 2, 'exactly one navigation per return path')
   })
 
   it('the navigation links only to surfaces an officer is authorised for', () => {
