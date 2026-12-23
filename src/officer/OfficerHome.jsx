@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { ShieldCheck } from 'lucide-react'
 import { api } from '../api/client'
 import { useAuth } from '../context/useAuth'
+import OfficerNav from './OfficerNav'
 
 // ---------------------------------------------------------------------------
 // The officer's landing page: duplicate suggestions in their own department
@@ -43,6 +44,7 @@ export default function OfficerHome() {
 
   return (
     <div className="page-stack">
+      <OfficerNav />
       <section className="card">
         <div className="card-header">
           <div>

@@ -22,6 +22,8 @@ import UserNotifications from './user/UserNotifications'
 import UserProfile from './user/UserProfile'
 import OfficerHome from './officer/OfficerHome'
 import OfficerDuplicates from './officer/OfficerDuplicates'
+import OfficerInsights from './officer/OfficerInsights'
+import OfficerProposals from './officer/OfficerProposals'
 
 export default function App() {
   return (
@@ -56,6 +58,14 @@ export default function App() {
             <Route path="officer" element={<RequireAuth role="officer" />}>
               <Route index element={<OfficerHome />} />
               <Route path="grievances/:id" element={<OfficerDuplicates />} />
+              {/*
+                M2-T1 and M3-T2. Approving a drafted resolution is the only
+                place in the whole system where a case can be closed, and it
+                is an HTTP call that no trace can show - so this screen is the
+                only place a human decision is visible at all.
+              */}
+              <Route path="proposals" element={<OfficerProposals />} />
+              <Route path="insights" element={<OfficerInsights />} />
             </Route>
             {/* Existing admin dashboard — unchanged, now behind an admin session. */}
             <Route element={<RequireAuth role="admin" />}>

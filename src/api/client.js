@@ -170,6 +170,35 @@ export const api = {
       body: { decision, requestKey },
     }),
 
+  // --- M2-T1: drafted resolutions awaiting an officer -----------------------
+  //
+  // Admin and officer both reach these and the SERVER decides what each may
+  // do: an admin reads every department and may decide nothing, an officer
+  // answers only inside their own. Rendering a button is never what authorises
+  // a decision - the route re-checks the department from the database on every
+  // request.
+  getProposalQueue: () => request('/proposals'),
+
+  getProposal: (grievanceId) => request(`/proposals/${encodeURIComponent(grievanceId)}`),
+
+  // Officer only, own department only. APPROVING RESOLVES THE CASE; rejecting
+  // leaves it open. See routes/proposals.js for why that is not automatic
+  // closure.
+  decideProposal: (grievanceId, decision) =>
+    request(`/proposals/${encodeURIComponent(grievanceId)}/decision`, {
+      method: 'POST',
+      body: { decision },
+    }),
+
+  // --- M3-T2: predictive insights -------------------------------------------
+  //
+  // Arithmetic over the official history, not a prediction. Every entry
+  // carries the sample size, median and SLA that produced its level, and a
+  // department with too little history is reported as unjudgeable rather than
+  // as low risk.
+  getDepartmentInsights: () => request('/insights/departments'),
+  getAtRiskCases: () => request('/insights/at-risk'),
+
   // Admin only. Officer onboarding.
   createOfficer: (payload) => request('/officers', { method: 'POST', body: payload }),
   listOfficers: () => request('/officers'),

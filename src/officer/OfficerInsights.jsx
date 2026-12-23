@@ -1,0 +1,198 @@
+import { useEffect, useState } from 'react'
+import { Activity, HelpCircle, TrendingUp } from 'lucide-react'
+import { api } from '../api/client'
+import PriorityBadge from '../components/PriorityBadge'
+import OfficerNav from './OfficerNav'
+
+// ---------------------------------------------------------------------------
+// Where the delays are, and which open cases are heading for one.
+//
+// THE WORD THIS SCREEN AVOIDS. Nothing here is a prediction, and the wording
+// is chosen so a supervisor is never invited to read it as one. Every level
+// comes with the arithmetic that produced it - "9 days median against a 3-day
+// window, over 8 resolved cases" - because a level alone is an opinion and a
+// level with its evidence is a measurement someone can disagree with.
+//
+// THE THIRD COLUMN NOBODY USUALLY BUILDS. Departments with too little history
+// are shown in their own list rather than dropped or sorted to the bottom. A
+// supervisor who sees four departments ranked and assumes the fifth is fine
+// has been misled by an omission; saying "not enough history yet" costs one
+// section and prevents that.
+// ---------------------------------------------------------------------------
+
+const LEVEL_LABEL = {
+  HIGH: 'High',
+  ELEVATED: 'Elevated',
+  LOW: 'Low',
+  INSUFFICIENT_DATA: 'Not enough history',
+}
+
+function LevelPill({ level }) {
+  const tone =
+    level === 'HIGH' ? 'danger' : level === 'ELEVATED' ? 'warn' : level === 'LOW' ? 'ok' : 'muted'
+  return <span className={`risk-pill risk-${tone}`}>{LEVEL_LABEL[level] ?? level}</span>
+}
+
+export default function OfficerInsights() {
+  const [departments, setDepartments] = useState({ ranked: [], unknown: [] })
+  const [atRisk, setAtRisk] = useState([])
+  const [meta, setMeta] = useState({ historyLoaded: true })
+  const [state, setState] = useState('loading')
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([api.getDepartmentInsights(), api.getAtRiskCases()])
+      .then(([depts, risky]) => {
+        if (cancelled) return
+        setDepartments(depts?.data ?? { ranked: [], unknown: [] })
+        setAtRisk(Array.isArray(risky?.data) ? risky.data : [])
+        setMeta(depts?.meta ?? {})
+        setState('ready')
+      })
+      .catch((caught) => {
+        if (cancelled) return
+        setError(caught?.message ?? 'Unable to load insights.')
+        setState('failed')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // The navigation is rendered in EVERY state, including these two. An
+  // officer looking at a loading spinner or an error message still has to be
+  // able to leave the page.
+  if (state === 'loading' || state === 'failed') {
+    return (
+      <div className="page-stack">
+        <OfficerNav />
+        <section className="card">
+          <div className="card-body">
+            <p className="muted-text">{state === 'loading' ? 'Loading…' : error}</p>
+          </div>
+        </section>
+      </div>
+    )
+  }
+
+  return (
+    <div className="page-stack">
+      <OfficerNav />
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">
+              <TrendingUp size={16} /> Where the delays are
+            </h2>
+            <p className="card-subtitle">
+              Measured from resolved cases in the official history, against the response window
+              each case was actually held to. This is arithmetic, not a forecast.
+            </p>
+          </div>
+        </div>
+
+        <div className="card-body">
+          {meta.historyLoaded === false ? (
+            <p className="muted-text">
+              The official grievance history is not loaded, so there is nothing to measure. This
+              is not the same as every department performing well.
+            </p>
+          ) : departments.ranked.length === 0 && departments.unknown.length === 0 ? (
+            <p className="muted-text">No department has enough resolved history yet.</p>
+          ) : (
+            <>
+              <div className="insight-list">
+                {departments.ranked.map((row) => (
+                  <div key={row.departmentId} className="insight-row">
+                    <div className="insight-main">
+                      <strong>{row.departmentId}</strong>
+                      <LevelPill level={row.level} />
+                    </div>
+                    <div className="muted-text">
+                      median <strong>{row.medianDays} days</strong> against a{' '}
+                      <strong>{row.slaDays}-day</strong> window, over {row.sampleSize} resolved
+                      cases
+                      {typeof row.breachRate === 'number' && (
+                        <> · {Math.round(row.breachRate * 100)}% missed it</>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {departments.unknown.length > 0 && (
+                <div className="insight-unknown">
+                  <p className="muted-text">
+                    <HelpCircle size={13} /> Not enough history to judge yet (fewer than{' '}
+                    {meta.minSample ?? 5} resolved cases). These are <strong>not</strong> reported
+                    as performing well:
+                  </p>
+                  <div className="insight-list">
+                    {departments.unknown.map((row) => (
+                      <div key={row.departmentId} className="insight-row">
+                        <div className="insight-main">
+                          <strong>{row.departmentId}</strong>
+                          <LevelPill level={row.level} />
+                        </div>
+                        <div className="muted-text">{row.sampleSize} resolved cases on record</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">
+              <Activity size={16} /> Open cases heading for a breach
+            </h2>
+            <p className="card-subtitle">
+              Flagged on two separate grounds: the department&rsquo;s recorded pace, and how often
+              this kind of complaint recurs in the same place.
+            </p>
+          </div>
+        </div>
+
+        <div className="card-body">
+          {atRisk.length === 0 ? (
+            <p className="muted-text">No open case is currently flagged.</p>
+          ) : (
+            <div className="insight-list">
+              {atRisk.map((row) => (
+                <div key={row.id} className="insight-row">
+                  <div className="insight-main">
+                    <strong>{row.id}</strong> · {row.title}
+                    <PriorityBadge priority={row.priority} />
+                  </div>
+                  <div className="muted-text">
+                    <LevelPill level={row.risk?.level} /> deadline:{' '}
+                    {row.risk?.reason === 'ALREADY_OVERDUE'
+                      ? 'already passed'
+                      : typeof row.risk?.hoursRemaining === 'number'
+                        ? `${Math.round(row.risk.hoursRemaining)}h left`
+                        : 'unknown'}
+                    {typeof row.risk?.departmentMedianDays === 'number' && (
+                      <>
+                        {' '}
+                        · department median {row.risk.departmentMedianDays}d vs {row.risk.slaDays}d
+                      </>
+                    )}
+                    {row.recurrence?.level === 'HIGH' || row.recurrence?.level === 'ELEVATED' ? (
+                      <> · {row.recurrence.count} similar reports here in {row.recurrence.windowDays} days</>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  )
+}
