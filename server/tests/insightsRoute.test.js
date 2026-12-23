@@ -107,7 +107,7 @@ addHistory('D007', 2, 5)
 
 // ---- open grievances -------------------------------------------------------
 let gseq = 0
-function makeOpenCase(departmentId, { dueAt = FUTURE, status = 'open' } = {}) {
+function makeOpenCase(departmentId, { dueAt = FUTURE, status = 'open', location = 'House 14, Sector 7, Nanded' } = {}) {
   gseq += 1
   const id = `GRV-2026-${7000 + gseq}`
   createGrievance({
@@ -120,7 +120,7 @@ function makeOpenCase(departmentId, { dueAt = FUTURE, status = 'open' } = {}) {
     phone: '+91 98765 43210',
     category: 'Water Supply',
     department: 'Water Supply Department',
-    location: 'House 14, Sector 7, Nanded',
+    location,
     status,
     priority: 'high',
     channel: 'Web',
@@ -255,22 +255,29 @@ describe('M3-T2: at-risk open cases', () => {
     })
   })
 
-  it('a case in a coping department is not listed', async () => {
+  it('a case in a coping department carries NO breach risk of its own', async () => {
     const admin = makeUser(ROLES.ADMIN, null)
     await withServer(async (base) => {
       const body = await (await get(base, '/api/insights/at-risk', admin.token)).json()
-      assert.ok(!body.data.some((row) => row.id === fastCase))
+      const entry = body.data.find((row) => row.id === fastCase)
+      // It may still be listed - see the recurrence group below, which is a
+      // SEPARATE ground - but its department is not the reason.
+      if (entry) assert.equal(entry.risk.level, 'LOW')
     })
   })
 
-  it('a case whose department cannot be judged is not listed as at risk', async () => {
+  it('a case whose department cannot be judged is never listed FOR THAT REASON', async () => {
     const admin = makeUser(ROLES.ADMIN, null)
     await withServer(async (base) => {
       const body = await (await get(base, '/api/insights/at-risk', admin.token)).json()
-      assert.ok(
-        !body.data.some((row) => row.id === unknownCase),
-        'an unanswerable question is not a warning',
-      )
+      const entry = body.data.find((row) => row.id === unknownCase)
+      if (entry) {
+        assert.equal(entry.risk.level, 'INSUFFICIENT_DATA')
+        assert.ok(
+          entry.recurrence.level === 'HIGH' || entry.recurrence.level === 'ELEVATED',
+          'if it is listed at all, recurrence must be why',
+        )
+      }
     })
   })
 
@@ -305,8 +312,51 @@ describe('M3-T2: at-risk open cases', () => {
       const body = await (await get(base, '/api/insights/at-risk', admin.token)).json()
       const entry = body.data.find((row) => row.id === slowCase)
       assert.deepEqual(Object.keys(entry).sort(), [
-        'createdAt', 'department', 'departmentId', 'dueAt', 'id', 'priority', 'risk', 'status', 'title',
+        'createdAt', 'department', 'departmentId', 'dueAt', 'id', 'priority',
+        'recurrence', 'risk', 'status', 'title',
       ])
+      assert.equal(entry.location, undefined, 'the citizen’s address is not an insight')
+    })
+  })
+})
+
+// ===========================================================================
+// 3. recurrence as a second, independent ground
+// ===========================================================================
+
+describe('M3-T2: recurrence is asked for every case, from the official place name', () => {
+  it('a chronic local pattern is reported, with the OFFICIAL name resolved', async () => {
+    const admin = makeUser(ROLES.ADMIN, null)
+    await withServer(async (base) => {
+      const body = await (await get(base, '/api/insights/at-risk', admin.token)).json()
+      const entry = body.data.find((row) => row.id === slowCase)
+      assert.ok(entry.recurrence, 'every listed case carries a recurrence answer')
+      assert.equal(entry.recurrence.matchedOn, 'OFFICIAL_NAME')
+      assert.equal(entry.recurrence.level, 'HIGH', '16 past C003 cases at Nanded is chronic')
+      assert.equal(entry.recurrence.windowDays, 90)
+    })
+  })
+
+  it('A CASE NAMING NO OFFICIAL PLACE IS NOT REPORTED AS HAVING NO REPEATS', async () => {
+    // The whole point of the null-vs-zero distinction, at the HTTP boundary.
+    const id = makeOpenCase('D001', { location: 'behind the big tree' })
+    const admin = makeUser(ROLES.ADMIN, null)
+    await withServer(async (base) => {
+      const body = await (await get(base, '/api/insights/at-risk', admin.token)).json()
+      const entry = body.data.find((row) => row.id === id)
+      // Not listed at all, because neither ground is serious - and crucially
+      // it was NOT listed as LOW recurrence, which would claim the place was
+      // checked and found clean.
+      assert.equal(entry, undefined)
+    })
+  })
+
+  it('the citizen’s own words never become the place name', async () => {
+    const admin = makeUser(ROLES.ADMIN, null)
+    await withServer(async (base) => {
+      const raw = await (await get(base, '/api/insights/at-risk', admin.token)).text()
+      assert.ok(!raw.includes('House 14'), 'their address is not a district')
+      assert.ok(!raw.includes('Sector 7'))
     })
   })
 })

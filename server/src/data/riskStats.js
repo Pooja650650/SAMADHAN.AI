@@ -198,6 +198,32 @@ export function recurrenceCount(db, input = {}) {
   return { count: Number.isInteger(row?.n) ? row.n : 0, windowDays, since }
 }
 
+/**
+ * The official place names the history actually uses.
+ *
+ * The vocabulary policy/locationResolver.js matches a citizen's free text
+ * against. Read from the dataset rather than hard-coded, so it can never name
+ * a place the history does not contain - a name with no rows behind it could
+ * only ever resolve to a count of zero and read as "no repeats here".
+ */
+export function knownTalukas(db, limit = 1000) {
+  try {
+    return db
+      .prepare(
+        `SELECT DISTINCT TRIM(broad_location_taluka) AS taluka
+           FROM grievance_history
+          WHERE broad_location_taluka IS NOT NULL
+            AND TRIM(broad_location_taluka) <> ''
+          ORDER BY taluka
+          LIMIT ?`,
+      )
+      .all(limit)
+      .map((row) => row.taluka)
+  } catch {
+    return []
+  }
+}
+
 /** Whether the history table exists and holds anything to reason from. */
 export function historyAvailable(db) {
   try {

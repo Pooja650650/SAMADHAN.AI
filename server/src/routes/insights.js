@@ -1,12 +1,20 @@
 import { Router } from 'express'
 import { ROLES } from '../auth.js'
 import { HttpError } from '../errors.js'
+import { resolveTaluka } from '../policy/locationResolver.js'
 import {
   assessCaseBreachRisk,
   assessDepartmentDelay,
+  assessRecurrence,
   rankBottlenecks,
 } from '../policy/riskModel.js'
-import { departmentRiskStats, isHistoryAvailable, listOpenCasesForRisk } from '../repository.js'
+import {
+  departmentRiskStats,
+  historyRecurrence,
+  isHistoryAvailable,
+  knownTalukaNames,
+  listOpenCasesForRisk,
+} from '../repository.js'
 
 // ---------------------------------------------------------------------------
 // Supervisor insights (M3-T2).
@@ -110,12 +118,35 @@ insightsRouter.get('/at-risk', (req, res) => {
   // department's rows at all.
   const open = listOpenCasesForRisk(scope)
 
+  // The official place vocabulary, read once. A live complaint carries free
+  // text where the history carries a taluka; policy/locationResolver.js is
+  // the only thing that bridges them, and it matches rather than guesses.
+  const talukas = isHistoryAvailable() ? knownTalukaNames() : []
+
   const assessed = []
   for (const grievance of open) {
     const departmentId = grievance.departmentId ?? null
     const department = byDepartment.get(departmentId) ?? { departmentId, level: 'INSUFFICIENT_DATA' }
     const risk = assessCaseBreachRisk(grievance, department, { now })
-    if (risk.level !== 'HIGH' && risk.level !== 'ELEVATED') continue
+
+    // RECURRENCE IS ASKED FOR EVERY CASE, NOT ONLY THE AT-RISK ONES, because a
+    // chronic local pattern is a reason to list a case that its own clock has
+    // not yet made urgent. The brief names breach AND recurrence as separate
+    // grounds, and treating recurrence as a tie-breaker would lose the second.
+    const place = resolveTaluka(grievance.location ?? '', talukas)
+    const recurrence = assessRecurrence(
+      historyRecurrence({
+        categoryId: grievance.categoryId,
+        // null when the text names no official place, or names two. That is
+        // reported as INSUFFICIENT_DATA, never as "no repeats".
+        locationKey: place.taluka === null ? null : place.taluka.toLowerCase(),
+        windowDays: 90,
+        now,
+      }),
+    )
+
+    const serious = (level) => level === 'HIGH' || level === 'ELEVATED'
+    if (!serious(risk.level) && !serious(recurrence.level)) continue
 
     assessed.push({
       id: grievance.id,
@@ -127,14 +158,19 @@ insightsRouter.get('/at-risk', (req, res) => {
       createdAt: grievance.createdAt,
       dueAt: grievance.dueAt,
       risk,
+      // The OFFICIAL name that was matched, never the citizen's own words -
+      // "MG Road, Ward 7" is their address, "Nanded" is a district.
+      recurrence: { ...recurrence, matchedOn: place.matchedOn },
     })
   }
 
+  // Worst of the two grounds first, then by how much of the case's own window
+  // has gone. A case listed only for recurrence still ranks by its clock.
   const severity = { HIGH: 2, ELEVATED: 1 }
+  const worst = (row) =>
+    Math.max(severity[row.risk.level] ?? 0, severity[row.recurrence.level] ?? 0)
   assessed.sort(
-    (a, b) =>
-      (severity[b.risk.level] ?? 0) - (severity[a.risk.level] ?? 0) ||
-      (b.risk.elapsedFraction ?? 0) - (a.risk.elapsedFraction ?? 0),
+    (a, b) => worst(b) - worst(a) || (b.risk.elapsedFraction ?? 0) - (a.risk.elapsedFraction ?? 0),
   )
 
   res.json({

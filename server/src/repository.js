@@ -12,6 +12,7 @@ import { deriveReviewState } from './policy/reviewState.js'
 import {
   departmentDurationStats,
   historyAvailable,
+  knownTalukas,
   recurrenceCount,
 } from './data/riskStats.js'
 
@@ -705,6 +706,12 @@ export function isHistoryAvailable() {
   return historyAvailable(db)
 }
 
+/** The official place names the history uses, for locationResolver.js. */
+export function knownTalukaNames() {
+  if (!historyAvailable(db)) return []
+  return knownTalukas(db)
+}
+
 /**
  * Open cases, with the official department, for risk analysis only.
  *
@@ -726,7 +733,7 @@ export function listOpenCasesForRisk(departmentId = null, limit = 500) {
   const scoped = typeof departmentId === 'string' && departmentId.trim() !== ''
   const sql = `
     SELECT id, title, department, department_id AS departmentId, category_id AS categoryId,
-           priority, status, created_at AS createdAt, due_at AS dueAt
+           location, priority, status, created_at AS createdAt, due_at AS dueAt
       FROM grievances
      WHERE status <> 'resolved'
        ${scoped ? 'AND department_id = ?' : ''}
