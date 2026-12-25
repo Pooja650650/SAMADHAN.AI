@@ -4,9 +4,19 @@ import { AuthContext } from './authStore'
 
 const USER_KEY = 'samadhan.user'
 
+// The cached profile follows the token into sessionStorage - see the note in
+// api/client.js. Keeping it in localStorage would have been worse than
+// pointless: a tab signed in as an officer would have read the admin's cached
+// profile on mount, rendered the admin's name and role, and only corrected
+// itself once the me() call below returned. The two must share a scope.
+//
+// This is a cache for the first paint, never an authority. The effect below
+// revalidates it against GET /auth/me on every mount and on every token
+// change, and a failure clears the session outright.
+
 function readStoredUser() {
   try {
-    const raw = localStorage.getItem(USER_KEY)
+    const raw = sessionStorage.getItem(USER_KEY)
     return raw ? JSON.parse(raw) : null
   } catch {
     return null
@@ -15,8 +25,8 @@ function readStoredUser() {
 
 function persistUser(user) {
   try {
-    if (user) localStorage.setItem(USER_KEY, JSON.stringify(user))
-    else localStorage.removeItem(USER_KEY)
+    if (user) sessionStorage.setItem(USER_KEY, JSON.stringify(user))
+    else sessionStorage.removeItem(USER_KEY)
   } catch {
     // Storage is optional; React state still holds the session.
   }

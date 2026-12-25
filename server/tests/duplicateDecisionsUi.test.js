@@ -86,11 +86,27 @@ describe('officer UI: decisions are gated and never imply a merge', () => {
   })
 
   it('only CONFIRMED and DISMISSED can be submitted', () => {
-    const calls = [...officerDuplicates.matchAll(/decide\(row\.id,\s*'([A-Z_]+)'\)/g)].map(
+    // THE PROPERTY IS UNCHANGED; WHERE IT IS READ FROM MOVED.
+    //
+    // Neither control calls decide() straight from onClick any more - both now
+    // open a confirmation dialog first, because recording a judgement about
+    // two citizens' complaints cannot be undone. So the two decisions this
+    // screen can offer are read from the values it stages, and the single
+    // place that submits one is checked separately below.
+    const offered = [...officerDuplicates.matchAll(/decision:\s*'([A-Z_]+)'\s*\}\)/g)].map(
       (match) => match[1],
     )
-    assert.deepEqual(calls.sort(), ['CONFIRMED', 'DISMISSED'])
+    assert.deepEqual(offered.sort(), ['CONFIRMED', 'DISMISSED'])
     assert.ok(!officerDuplicates.includes('MERGE'), 'no merge may be offered')
+  })
+
+  it('and exactly one place submits one, carrying the staged decision', () => {
+    // A second submit path is how a third decision value gets in without the
+    // assertion above noticing.
+    const submits = [...officerDuplicates.matchAll(/decide\([^)]*\)/g)]
+      .map((match) => match[0])
+      .filter((call) => !call.startsWith('decide(suggestionId'))
+    assert.deepEqual(submits, ['decide(pending.row.id, pending.decision, pending.other)'])
   })
 
   it('a retry carries an idempotency key', () => {

@@ -46,6 +46,24 @@ const LANGUAGE_NOTE = {
   mr: 'तुम्ही मराठीत लिहिले आहे, म्हणून उत्तर मराठीत आहे. भाषा तुम्ही कधीही बदलू शकता.',
 }
 
+/**
+ * Who wrote each reply, said accurately.
+ *
+ * "AI assistant" is reserved for turns a model actually generated. The guided
+ * intake replies are written sentences chosen by the server, and labelling
+ * those as AI output would be a claim about this product that is not true.
+ */
+const SOURCE_LABEL = {
+  'ai-agent': 'AI assistant',
+  'in-process-model': 'AI assistant',
+  'status-lookup': 'Ticket lookup',
+  'assistant-intake': 'Samadhan assistant',
+  'assistant-guidance': 'Samadhan assistant',
+  'assistant-unavailable': 'Samadhan',
+  system: 'Samadhan',
+  portal: 'Samadhan',
+}
+
 let messageCounter = 0
 function nextId() {
   messageCounter += 1
@@ -150,11 +168,19 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
     }
   }, [])
 
+  const [modelAvailable, setModelAvailable] = useState(null)
+
   useEffect(() => {
     api
       .getChatStatus()
-      .then((result) => setConfigured(result.configured))
-      .catch(() => setConfigured(false))
+      .then((result) => {
+        setConfigured(result.configured)
+        setModelAvailable(result.modelAvailable ?? false)
+      })
+      .catch(() => {
+        setConfigured(false)
+        setModelAvailable(false)
+      })
   }, [])
 
   useEffect(() => {
@@ -184,9 +210,23 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
     setShowSetup(false)
     setSending(true)
 
+    // WHAT IS WORTH SENDING BACK AS CONTEXT.
+    //
+    // The citizen's own turns, and replies that were part of the conversation.
+    // Not the language-switch intro, which is a banner rather than something
+    // anyone said, and which cost a few hundred tokens of prompt evaluation on
+    // every message for no benefit. Six turns rather than eight for the same
+    // reason: on this hardware prompt evaluation is measurable time a citizen
+    // spends watching a spinner.
     const history = messages
-      .filter((item) => item.role === 'user' || item.source === 'ai-agent')
-      .slice(-8)
+      .filter(
+        (item) =>
+          item.role === 'user' ||
+          item.source === 'ai-agent' ||
+          item.source === 'in-process-model' ||
+          item.source === 'assistant-intake',
+      )
+      .slice(-6)
       .map((item) => ({ role: item.role, text: item.text }))
 
     try {
@@ -195,6 +235,14 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
         language,
         sessionId,
         history,
+        // THE DRAFT GOES BACK WITH EVERY MESSAGE.
+        //
+        // The conversation is stateless on the server, so the complaint being
+        // assembled travels with the request and the server re-validates it
+        // each turn. Nothing is trusted because it came from here: which
+        // question was last asked and whether the draft was shown are both
+        // worked out on the server from the draft's own contents.
+        draft,
       })
 
       addMessage({
@@ -205,6 +253,7 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
         // Carried onto the message so the note sits with the reply it
         // explains, rather than floating at the top of the conversation.
         languageDetection: response.languageDetection,
+        truncated: response.truncated,
       })
 
       // THE SELECTOR FOLLOWS THE DETECTION, VISIBLY.
@@ -217,15 +266,31 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
         setLanguage(response.language)
       }
 
-      if (response.ticket) setStatusTicket(response.ticket)
-      else if (response.intent === 'status') setStatusTicket(null)
+      // THE TICKET CARD BELONGS TO THE REPLY THAT CARRIED IT, AND NOTHING ELSE.
+      //
+      // It used to be cleared only when a reply had intent 'status' and no
+      // ticket. Every intake reply has intent 'draft', so a card from an
+      // earlier lookup stayed on screen indefinitely - sitting beside an
+      // unrelated half-finished complaint, where a real ticket number looks
+      // very much like a number the portal has just issued for it.
+      setStatusTicket(response.ticket ?? null)
 
-      if (response.draft && response.readyToSubmit) {
-        setDraft(response.draft)
-        setDraftSummary(response.summary ?? '')
-        setMissingFields([])
-      } else {
-        setMissingFields(response.missingFields ?? [])
+      // THE SERVER'S DRAFT IS THE DRAFT.
+      //
+      // It used to be adopted only when readyToSubmit was already true, which
+      // meant a half-finished complaint was never shown and never sent back on
+      // the next turn - so the conversation could not build one up at all. The
+      // card now appears as soon as there is something in it, and says what is
+      // still missing.
+      setDraft(response.draft ?? null)
+      setDraftSummary(response.summary ?? '')
+      setMissingFields(response.missingFields ?? [])
+
+      // The citizen said yes, in words, and the server confirmed that against
+      // a draft it had already shown them. Filing still happens here, through
+      // the ordinary authenticated route - the chat endpoint writes nothing.
+      if (response.confirmed && response.readyToSubmit && response.draft) {
+        await submitComplaint(response.draft)
       }
     } catch (requestError) {
       if (requestError.code === 'CHATBOT_NOT_CONFIGURED') {
@@ -244,10 +309,29 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
     }
   }
 
-  async function confirmDraft() {
-    if (!draft) return
-    if (!draft.title || !draft.description || !draft.location) {
+  /**
+   * File the complaint through the ordinary authenticated route.
+   *
+   * Takes the draft as an argument rather than reading state, because it is
+   * called both from the Confirm button and straight out of a reply where the
+   * citizen typed "yes" - and in that second case the state holding the draft
+   * has not been applied yet.
+   */
+  async function submitComplaint(candidate) {
+    if (!candidate) return
+    if (!candidate.title || !candidate.description || !candidate.location) {
       setError('The draft still needs a title, description, and location.')
+      return
+    }
+    // THE DEPARTMENT IS NEVER GUESSED HERE.
+    //
+    // This used to fall back to 'Infrastructure' when the category was still
+    // unknown, which quietly filed complaints against a department nobody had
+    // chosen. The assistant does not finish a draft without a category, so an
+    // empty one means something went wrong and the citizen should say which it
+    // is rather than have one picked for them.
+    if (!candidate.category) {
+      setError('Please tell the assistant what kind of problem this is before filing.')
       return
     }
 
@@ -255,11 +339,11 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
     setError('')
     try {
       const created = await api.createMyGrievance({
-        title: draft.title,
-        description: draft.description,
-        location: draft.location,
-        category: draft.category ?? 'Infrastructure',
-        priority: draft.priority ?? 'medium',
+        title: candidate.title,
+        description: candidate.description,
+        location: candidate.location,
+        category: candidate.category,
+        priority: candidate.priority ?? 'medium',
         channel: 'AI Assistant',
         email: user?.email,
         phone: user?.phone,
@@ -309,16 +393,31 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
         </div>
       </div>
 
+      {/*
+        WHAT THIS INDICATOR NOW CLAIMS.
+
+        It used to say "AI workflow connected" or not, as though the whole
+        assistant hung on one webhook. It did not: complaint intake is decided
+        on the server and phrased from written text, so the conversation works
+        with no model reachable at all. The two facts are now reported
+        separately, because "the assistant is ready" and "a model is answering
+        open questions" are different things and conflating them is how a
+        working portal ended up labelled broken.
+      */}
       <div className="chat-status-row">
         <span className={`chat-conn ${configured ? 'online' : 'offline'}`}>
           <span className="live-dot" aria-hidden="true" />
           {configured === null
-            ? 'Checking AI workflow…'
+            ? 'Checking assistant…'
             : configured
-              ? 'AI workflow connected'
-              : 'AI workflow not configured'}
+              ? 'Assistant ready'
+              : 'Assistant unavailable'}
         </span>
-        <span className="chat-hint">Ticket-ID status lookup always available</span>
+        <span className="chat-hint">
+          {modelAvailable === false
+            ? 'Guided complaint intake · ticket lookup · no AI model connected'
+            : 'Guided complaint intake · ticket lookup · AI answers'}
+        </span>
       </div>
 
       <div className="chat-body" ref={scrollRef}>
@@ -332,15 +431,19 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
             </span>
             <div className="chat-bubble-wrap">
               <span className="chat-source">
-                {message.role === 'user'
-                  ? 'You'
-                  : message.source === 'ai-agent'
-                    ? 'AI assistant'
-                    : message.source === 'status-lookup'
-                      ? 'Ticket lookup'
-                      : 'Samadhan'}
+                {message.role === 'user' ? 'You' : (SOURCE_LABEL[message.source] ?? 'Samadhan')}
               </span>
               <div className="chat-bubble">{message.text}</div>
+              {/*
+                The model stopped at its output ceiling, so this reply is cut
+                short. Said rather than hidden: a sentence that stops mid-word
+                is otherwise indistinguishable from a finished one.
+              */}
+              {message.truncated && (
+                <div className="chat-missing">
+                  <TriangleAlert size={13} /> This answer was cut short. Ask again for the rest.
+                </div>
+              )}
               {message.missingFields?.length > 0 && (
                 <div className="chat-missing">
                   <TriangleAlert size={13} /> Needs: {message.missingFields.join(', ')}
@@ -394,10 +497,13 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
         )}
 
         {draft && (
-          <div className="chat-draft">
+          <div className="chat-draft" role="group" aria-label="Complaint draft">
             <div className="chat-draft-head">
               <span>
-                <Sparkles size={14} /> Complaint summary — please confirm
+                <Sparkles size={14} />{' '}
+                {missingFields.length > 0
+                  ? 'Complaint draft — still being prepared'
+                  : 'Complaint draft — please confirm'}
               </span>
             </div>
             <div className="chat-draft-body">
@@ -433,8 +539,11 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  onClick={confirmDraft}
-                  disabled={submitting}
+                  onClick={() => submitComplaint(draft)}
+                  // Disabled while anything is still missing, rather than
+                  // enabled and then refused. A button that files an
+                  // incomplete complaint is worse than one that waits.
+                  disabled={submitting || missingFields.length > 0}
                 >
                   <CheckCircle2 size={14} /> {submitting ? 'Submitting…' : 'Confirm & submit'}
                 </button>

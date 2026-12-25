@@ -44,7 +44,10 @@ export default function ReviewQueue() {
       .getReviewQueue()
       .then((response) => {
         if (cancelled) return
-        setRows(Array.isArray(response?.data) ? response.data : [])
+        // The client unwraps { data, meta }, so `response` IS the queue array.
+        // Reading response.data gave undefined and this page reported "nothing
+        // needs attention" however many demands were outstanding.
+        setRows(Array.isArray(response) ? response : [])
         setLoading(false)
       })
       .catch((requestError) => {

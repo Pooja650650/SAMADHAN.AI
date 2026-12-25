@@ -6,9 +6,34 @@ import {
 } from '../citizen.js'
 import { DEPARTMENT_BY_CATEGORY, PRIORITY_VALUES, STATUS_LABELS } from '../constants.js'
 import { HttpError } from '../errors.js'
-import { getGrievance, listGrievances } from '../repository.js'
+import { getGrievance, knownTalukaNames, listGrievances } from '../repository.js'
 import { chooseReplyLanguage, detectLanguage } from '../policy/languageDetector.js'
 import { clean } from '../validation.js'
+import { converseWithLlm, isLlmEnabled } from '../llm.js'
+import { buildCitizenSystem, fallbackFor, toModelMessages } from '../agents/conversation.js'
+import {
+  REQUIRED_FIELDS,
+  extractCategory,
+  isConfirmation,
+  isDraftComplete,
+  isRefusal,
+  mergeDraft,
+  missingFields as missingDraftFields,
+  nextQuestionFor,
+} from '../agents/complaintDraft.js'
+import { looksLikeGeneralQuestion } from '../agents/citizenIntent.js'
+import {
+  acknowledgement,
+  confirmPrompt,
+  confirmedReply,
+  declinedReply,
+  guidanceFor,
+  modelMayWrite,
+  notUnderstood,
+  opener,
+  questionFor,
+  smallTalkFor,
+} from '../agents/citizenReplies.js'
 
 export const chatRouter = Router()
 
@@ -127,13 +152,33 @@ function normalizeAiResponse(raw, { language, userId, message }) {
   }
 }
 
-// GET /api/chat/status — lets the UI show whether the AI workflow is connected.
+// GET /api/chat/status — lets the UI show whether the assistant can answer.
+//
+// TWO TRANSPORTS NOW, AND THE ORDER MATTERS. An external workflow, if one is
+// configured, still takes precedence: a deployment that has wired n8n to its
+// own tooling should keep using it. Otherwise the conversation is generated in
+// this process by the model the rest of the pipeline already uses.
+//
+// `configured` is the question the UI actually asks - "will a reply arrive?" -
+// so it is true for either transport. The old field reported only the webhook,
+// which is why a working local model still rendered as "not connected".
 chatRouter.get('/status', (req, res) => {
+  const webhook = Boolean(config.chatbot.webhookUrl)
+  const local = isLlmEnabled()
   res.json({
     data: {
-      configured: Boolean(config.chatbot.webhookUrl),
+      // ALWAYS TRUE NOW, AND THAT IS NOT A WHITE LIE.
+      //
+      // The question this field answers is "will a reply arrive?". Complaint
+      // intake is decided in agents/complaintDraft.js and phrased from written
+      // sentences, so the assistant holds a complete conversation - including
+      // preparing a complaint and asking for confirmation - with no model and
+      // no workflow reachable at all. What a missing model costs is the
+      // open-ended answer, which `modelAvailable` reports separately.
+      configured: true,
       languages: LANGUAGES,
-      transport: config.chatbot.webhookUrl ? 'n8n-webhook' : 'none',
+      transport: webhook ? 'n8n-webhook' : local ? 'in-process-model' : 'deterministic',
+      modelAvailable: webhook || local,
     },
   })
 })
@@ -165,6 +210,19 @@ chatRouter.post('/message', async (req, res) => {
   const lookup = findStatusTicket(message, req.user.id)
   if (lookup) {
     const ticket = lookup.found ? toCitizenSummary(lookup.found) : null
+
+    // A STATUS LOOKUP MUST NOT DESTROY A COMPLAINT IN PROGRESS.
+    //
+    // This branch used to answer with `draft: null`, and the client adopts the
+    // server's draft on every reply. So a citizen half-way through describing
+    // a problem who paused to check an older ticket lost everything they had
+    // typed, silently and with no way back.
+    //
+    // The held draft is echoed back untouched: re-validated through the same
+    // normalizeDraft as every other branch, never merged with the ticket id
+    // they just typed, and reported with its own outstanding fields so the
+    // card on screen stays accurate.
+    const heldForStatus = normalizeDraft(body.draft)
     const reply = ticket
       ? statusReply(lookup.found, language)
       : language === 'hi'
@@ -186,27 +244,337 @@ chatRouter.post('/message', async (req, res) => {
           script: detected.script,
         },
         intent: 'status',
-        missingFields: [],
+        missingFields: heldForStatus ? missingDraftFields(heldForStatus) : [],
         summary: null,
         readyToSubmit: false,
-        draft: null,
+        confirmed: false,
+        // Still waiting on a yes if one was already pending, so checking a
+        // ticket mid-confirmation does not quietly cancel it either.
+        awaitingConfirmation: isDraftComplete(heldForStatus),
+        draft: heldForStatus,
         ticket,
         source: 'status-lookup',
       },
     })
   }
 
-  if (!config.chatbot.webhookUrl) {
-    throw new HttpError(
-      503,
-      'The AI assistant is not connected yet. Set CHATBOT_WEBHOOK_URL on the server to your n8n or AI-agent workflow. You can still check a ticket by typing its ID (for example GRV-2026-1048).',
-      { code: 'CHATBOT_NOT_CONFIGURED' },
-    )
-  }
-
   const complaints = listGrievances({ userId: req.user.id })
     .slice(0, 20)
     .map(toCitizenSummary)
+
+  // -------------------------------------------------------------------------
+  // IN-PROCESS CONVERSATION, when no external workflow is configured.
+  //
+  // This is the fix for an assistant that never answered. The route used to
+  // stop here with CHATBOT_NOT_CONFIGURED whenever CHATBOT_WEBHOOK_URL was
+  // unset, and it always was: the conversational part of this product lived in
+  // an n8n workflow that is not in this repository. A local model being
+  // installed changed nothing, because nothing on this path ever called one.
+  //
+  // THE VALIDATION IS NOT BYPASSED - IT IS REUSED. Whatever the model writes
+  // goes through the same normalizeAiResponse the webhook reply went through,
+  // so the category allowlist, the own-property guard, the readiness rule and
+  // the ticket-ownership re-check all still apply. A model that invented a
+  // category, claimed a complaint was submitted, or named someone else's case
+  // is corrected here exactly as a misbehaving workflow would have been.
+  // -------------------------------------------------------------------------
+  if (!config.chatbot.webhookUrl) {
+    const detectionNote = {
+      detected: choice.detected,
+      selected: choice.selected,
+      overrodeSelection: choice.overrodeSelection,
+      source: choice.source,
+      script: detected.script,
+    }
+
+    /** Every citizen reply has the same shape, whoever wrote the sentence. */
+    const envelope = (fields) =>
+      res.json({
+        data: {
+          language,
+          languageDetection: detectionNote,
+          intent: 'chat',
+          missingFields: [],
+          summary: null,
+          readyToSubmit: false,
+          confirmed: false,
+          awaitingConfirmation: false,
+          draft: null,
+          ticket: null,
+          truncated: false,
+          ...fields,
+        },
+      })
+
+    // -----------------------------------------------------------------------
+    // THE DRAFT THE CONVERSATION IS CARRYING.
+    //
+    // Sent back by the client each turn and re-validated here through the same
+    // normalizeDraft the external workflow's output goes through, so the
+    // category allowlist and the own-property guard apply to it exactly as
+    // before. Nothing about trust changes by holding it client-side: this is
+    // the citizen's own text on its way back to the citizen, and filing it
+    // still goes through the authenticated create-grievance route with its own
+    // validation. A client that skipped this conversation entirely could call
+    // that route directly, which is why nothing here is a gate.
+    //
+    // WHAT IS NOT TAKEN FROM THE CLIENT is which question was last asked, or
+    // whether the draft was shown. Both are derived below from the draft's own
+    // contents, so a crafted request cannot talk the assistant into treating a
+    // sentence as a confirmation of something it never displayed.
+    // -----------------------------------------------------------------------
+    const heldDraft = normalizeDraft(body.draft)
+    const draftComplete = isDraftComplete(heldDraft)
+    // The field whose turn it was to be asked. Derived, never supplied.
+    const expecting = heldDraft ? nextQuestionFor(heldDraft) : null
+
+    // PLACE NAMES THE PORTAL ALREADY KNOWS, from the official grievance
+    // history. Used only to RECOGNISE a place the citizen typed - never to
+    // suggest one and never to fill a field they left empty. Best-effort: a
+    // read failure means extraction falls back to markers and ward numbers,
+    // which is the behaviour when no history is loaded at all.
+    let knownPlaces = []
+    try {
+      knownPlaces = knownTalukaNames()
+    } catch {
+      knownPlaces = []
+    }
+
+    // ---- 1. The citizen answering the confirmation question ---------------
+    //
+    // Only reachable when a complete draft came back, which only happens after
+    // a turn that displayed one. A complete draft plus "yes" is the entire
+    // condition, and the model has no part in it - agents/complaintDraft.js
+    // matches whole messages against a closed list, so "yes but change the
+    // address" is not a yes.
+    if (draftComplete && isConfirmation(message)) {
+      return envelope({
+        reply: confirmedReply(language),
+        intent: 'confirm',
+        draft: heldDraft,
+        // The signal the client acts on. It submits through the ordinary
+        // authenticated route; this process writes nothing.
+        readyToSubmit: true,
+        confirmed: true,
+        source: 'assistant-intake',
+      })
+    }
+
+    if (draftComplete && isRefusal(message)) {
+      return envelope({
+        reply: declinedReply(language),
+        intent: 'draft',
+        draft: heldDraft,
+        awaitingConfirmation: true,
+        source: 'assistant-intake',
+      })
+    }
+
+    // ---- 1.5 Greetings, identity questions and small talk -----------------
+    //
+    // BEFORE ANY MERGE, AND WHETHER OR NOT A DRAFT EXISTS.
+    //
+    // This is the branch that was missing entirely. Intake is the fallthrough
+    // here, and agents/complaintDraft.js appends anything that is not a yes or
+    // a no to the description - so "hi" became the complaint, and a later
+    // "name batao" was appended to it, producing a draft that read
+    // "hi hi name batao" while the assistant kept asking for a department.
+    //
+    // Placed after the confirmation and refusal checks so a pending yes still
+    // wins, and before mergeDraft so none of this can ever reach a complaint.
+    // The lists are closed and matched whole-message, so "hi, paani nahi aa
+    // raha" is still a complaint rather than a greeting.
+    //
+    // THE CONVERSATION DOES NOT STALL. A greeting is answered and then the
+    // question the citizen still owes is asked again, so a draft in progress
+    // keeps moving instead of waiting for them to guess what to say next.
+
+    // THE CATEGORY IS COMPUTED ONCE, HERE, AND HANDED TO ALL THREE CHECKS.
+    //
+    // WHY IT MOVED UP. It used to be computed after this branch, so small talk
+    // was the one classifier that could not see it while guidance and the
+    // general-question check both could. A short complaint opener whose only
+    // signal is a category word - no fault word, no place marker - was
+    // therefore read as a greeting:
+    //
+    //   "hi streetlight"  "hi pani"  "namaste kachra"  "hello garbage"
+    //
+    // The citizen was greeted back and asked to describe the problem they had
+    // just named. Naming a civic category IS a complaint signal, and all three
+    // classifiers now agree about that.
+    //
+    // "Hi, paani nahi aa raha" was never affected - it carries 'nahi' - but it
+    // is the same intent with more words, and the two now behave alike.
+    const categoryHit = Boolean(extractCategory(message))
+
+    const smallTalk = smallTalkFor(message, language, { categoryHit })
+    if (smallTalk) {
+      if (draftComplete) {
+        return envelope({
+          reply: `${smallTalk.text} ${confirmPrompt(language)}`,
+          intent: 'smalltalk',
+          draft: heldDraft,
+          awaitingConfirmation: true,
+          source: 'assistant-intake',
+        })
+      }
+
+      const pending = heldDraft ? missingDraftFields(heldDraft) : REQUIRED_FIELDS
+      return envelope({
+        reply: `${smallTalk.text} ${questionFor(pending[0], language)}`,
+        intent: 'smalltalk',
+        // Echoed unchanged. The greeting contributed nothing to it, which is
+        // the entire point of this branch.
+        draft: heldDraft,
+        missingFields: heldDraft ? pending : [],
+        source: 'assistant-intake',
+      })
+    }
+
+    // ---- 2. A general question, answered from written text ----------------
+    //
+    // NO LONGER GATED ON THERE BEING NO DRAFT. It used to be, so "what can you
+    // do" asked in the middle of intake fell past this branch and was appended
+    // to the complaint. A question is a question whenever it is asked; the
+    // draft travels with the answer untouched, so nothing is abandoned.
+    //
+    // `categoryHit` is the one computed above the small-talk branch.
+    const guidance = guidanceFor(message, language, { categoryHit })
+    if (guidance) {
+      return envelope({
+        reply: guidance.text,
+        intent: 'guidance',
+        draft: heldDraft,
+        missingFields: heldDraft ? missingDraftFields(heldDraft) : [],
+        awaitingConfirmation: draftComplete,
+        source: 'assistant-guidance',
+      })
+    }
+
+    // ---- 2.5 A GENERAL QUESTION WITH NO WRITTEN ANSWER --------------------
+    //
+    // THIS IS THE BRANCH THAT MADE THE MODEL REACHABLE AGAIN.
+    //
+    // Intake used to be the fallthrough: mergeDraft appends anything that is
+    // not a yes or a no to the description, so `nextDraft.description` was
+    // always non-empty and the route always returned before the model call
+    // below. Measured - "hi", "name batao" and "kaise ho" all reported model
+    // reachable: false. The only message that ever reached it was a bare
+    // "yes" as the very first turn.
+    //
+    // The order is now decided BEFORE the merge instead of after it, so a
+    // question is routed as a question and never silently becomes a complaint.
+    // The complaint-signal veto inside citizenIntent means anything describing
+    // a problem is still intake, whatever shape it takes.
+    const generalQuestion = looksLikeGeneralQuestion(message, { categoryHit })
+
+    if (generalQuestion) {
+      // THE DRAFT IS CARRIED THROUGH EVERY ANSWER ON THIS PATH. A question
+      // asked mid-intake must not cost the citizen what they have typed.
+      const carried = {
+        draft: heldDraft,
+        missingFields: heldDraft ? missingDraftFields(heldDraft) : [],
+        awaitingConfirmation: draftComplete,
+      }
+
+      // The English-only prose gate is DELIBERATE and stays. Asked to write
+      // Hindi this model produced "मैं क्या लेखन करने की कोशिश करता हूं?", and
+      // Marathi of the same quality. A written sentence beats a broken one.
+      if (!isLlmEnabled() || !modelMayWrite(language)) {
+        return envelope({
+          ...carried,
+          reply: notUnderstood(language),
+          intent: 'guidance',
+          source: 'assistant-intake',
+        })
+      }
+
+      const asked = await converseWithLlm(
+        {
+          system: buildCitizenSystem({
+            language,
+            complaints,
+            directive:
+              'Answer the question briefly. If it is about a civic problem, ask what it is and where.',
+          }),
+          messages: toModelMessages(history, message),
+        },
+        { maxTokens: 80 },
+      )
+
+      // Disabled, saturated, timed out or unusable all arrive here as null.
+      if (!asked) {
+        return envelope({
+          ...carried,
+          reply: fallbackFor('citizen', language),
+          source: 'assistant-unavailable',
+        })
+      }
+
+      return envelope({
+        ...carried,
+        // PROSE ONLY, AND IT TOUCHES NOTHING. The model's words are returned
+        // as a reply and are never read back into the draft, so they cannot
+        // reach a category, a department or a submission.
+        reply: clean(asked.text, 4000),
+        truncated: asked.truncated === true,
+        intent: 'guidance',
+        source: 'in-process-model',
+      })
+    }
+
+    // ---- 3. Complaint intake ----------------------------------------------
+    const nextDraft = mergeDraft(heldDraft, message, { expecting, knownPlaces })
+    const missing = missingDraftFields(nextDraft)
+    const started = Boolean(heldDraft)
+
+    if (missing.length === 0) {
+      // SHOWN, THEN ASKED. The draft goes back for the citizen to read and the
+      // next turn decides nothing until they answer.
+      return envelope({
+        reply: `${acknowledgement(language)} ${confirmPrompt(language)}`,
+        intent: 'draft',
+        draft: nextDraft,
+        awaitingConfirmation: true,
+        summary: nextDraft.title || null,
+        source: 'assistant-intake',
+      })
+    }
+
+    // Something real was said, so keep going and ask for the next field.
+    if (nextDraft.description) {
+      const lead = started ? acknowledgement(language) : opener(language)
+      return envelope({
+        reply: `${lead} ${questionFor(missing[0], language)}`,
+        intent: 'draft',
+        draft: nextDraft,
+        missingFields: missing,
+        source: 'assistant-intake',
+      })
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. TERMINAL FALLBACK.
+    //
+    // Reached only when the merge produced no description at all - a message
+    // that was neither small talk, nor a question, nor anything the intake
+    // could use. The citizen is told what does work rather than left with a
+    // blank turn.
+    //
+    // THE MODEL IS NO LONGER CALLED HERE. It used to be, and that was the
+    // defect: mergeDraft appends anything that is not a yes or a no to the
+    // description, so the branch above always returned first and this code
+    // never ran. The model call now lives at step 2.5, BEFORE the merge, where
+    // a question is still recognisable as a question.
+    // -----------------------------------------------------------------------
+    return envelope({
+      reply: notUnderstood(language),
+      draft: heldDraft,
+      missingFields: heldDraft ? missingDraftFields(heldDraft) : [],
+      awaitingConfirmation: draftComplete,
+      source: 'assistant-intake',
+    })
+  }
 
   const payload = {
     channel: 'samadhan-citizen-portal',

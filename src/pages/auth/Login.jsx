@@ -156,9 +156,20 @@ export default function Login() {
             New to Samadhan? <Link to="/register">Create a citizen account</Link>
           </div>
 
+          {/*
+            This used to read "Government officers use their official admin
+            credentials", which was wrong once officers had accounts of their
+            own: an officer has the officer role and a department, and an admin
+            account would take them somewhere else entirely.
+
+            There is one form and one endpoint. No role is chosen here and none
+            is sent - the server reads the role off the account and the app
+            follows it. A role picker would be theatre, and a misleading kind.
+          */}
           <p className="auth-note">
-            Government officers use their official admin credentials. Citizens can only see their
-            own complaints.
+            Officers and administrators sign in with the account their administrator created.
+            Citizens can create their own account below. You will be taken to the right place
+            automatically.
           </p>
         </div>
       </section>

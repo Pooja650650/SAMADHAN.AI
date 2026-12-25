@@ -84,8 +84,41 @@ describe('M3-T4: an officer can reach every surface they are allowed', () => {
 
   it('the navigation links only to surfaces an officer is authorised for', () => {
     // A link to a page that answers 403 is worse than no link.
+    //
+    // This is an allowlist, not a count: adding a surface has to be a
+    // deliberate edit here, which is what stops an admin-only page being
+    // linked from the officer bar by accident.
+    //
+    // /officer/assistant joined it with the copilot, and is authorised by the
+    // same rule as the rest: the route sits inside the officer subtree, and
+    // its API is mounted behind requireRole('officer') with context scoped to
+    // the officer's own department. conversationalAi.test.js exercises that
+    // endpoint against the real middleware, including the admin refusal.
+    //
+    // /officer/profile joined it last. It is built entirely on PATCH
+    // /api/auth/profile and PATCH /api/auth/password, which already existed
+    // and are already authorised for any signed-in user - no new route, no new
+    // permission and nothing department-scoped to get wrong.
     const links = [...nav.matchAll(/to:\s*'([^']+)'/g)].map((m) => m[1])
-    assert.deepEqual(links.sort(), ['/officer', '/officer/insights', '/officer/proposals'])
+    assert.deepEqual(links.sort(), [
+      '/officer',
+      '/officer/assistant',
+      '/officer/insights',
+      '/officer/profile',
+      '/officer/proposals',
+    ])
+  })
+
+  it('EVERY LINKED SURFACE HAS A ROUTE, so none of them is a dead link', () => {
+    // The allowlist above says what an officer is allowed to reach. This says
+    // the application actually renders something when they do.
+    const app = fs.readFileSync(path.join(frontend, 'App.jsx'), 'utf8')
+    const links = [...nav.matchAll(/to:\s*'([^']+)'/g)].map((m) => m[1])
+    for (const link of links) {
+      if (link === '/officer') continue // the index route
+      const leaf = link.replace('/officer/', '')
+      assert.match(app, new RegExp(`path="${leaf}"`), `${link} has no route`)
+    }
   })
 })
 

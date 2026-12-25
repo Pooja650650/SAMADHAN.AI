@@ -4,9 +4,32 @@
 const API_BASE = import.meta.env.VITE_API_URL ?? '/api'
 const TOKEN_KEY = 'samadhan.token'
 
+// ---------------------------------------------------------------------------
+// THE SESSION LIVES IN THE TAB, NOT IN THE BROWSER.
+//
+// This used to be localStorage, which is shared by every tab of an origin in
+// one browser profile. Signing in as an officer in a second tab therefore did
+// not produce a second session: it overwrote the first, and opening /login in
+// that tab redirected straight to the admin dashboard, because AuthContext had
+// already read the admin's token out of the shared store.
+//
+// sessionStorage is scoped to one browsing context. Three tabs can hold three
+// roles at once, a reload keeps the tab signed in, and signing out of one tab
+// leaves the others alone.
+//
+// NOTHING ABOUT AUTHENTICATION CHANGED. The server still issues one bearer
+// token per sign-in, still allows a user several concurrent sessions, and
+// still re-checks the role on every request. The only thing that moved is
+// where the browser remembers the token.
+//
+// This is not a defence against XSS - sessionStorage is as readable to script
+// as localStorage was. What it does reduce is persistence: the token is no
+// longer written to disk and does not survive the browser closing.
+// ---------------------------------------------------------------------------
+
 export function getStoredToken() {
   try {
-    return localStorage.getItem(TOKEN_KEY)
+    return sessionStorage.getItem(TOKEN_KEY)
   } catch {
     return null
   }
@@ -14,8 +37,8 @@ export function getStoredToken() {
 
 export function storeToken(token) {
   try {
-    if (token) localStorage.setItem(TOKEN_KEY, token)
-    else localStorage.removeItem(TOKEN_KEY)
+    if (token) sessionStorage.setItem(TOKEN_KEY, token)
+    else sessionStorage.removeItem(TOKEN_KEY)
   } catch {
     // Storage can be unavailable in private browsing; the in-memory token still works.
   }
@@ -24,6 +47,32 @@ export function storeToken(token) {
 export function clearStoredToken() {
   storeToken(null)
 }
+
+// ---------------------------------------------------------------------------
+// One-time removal of the pre-sessionStorage keys.
+//
+// REMOVED, NOT MIGRATED, AND THAT IS DELIBERATE. Adopting an old localStorage
+// token into sessionStorage would look friendlier - nobody gets signed out -
+// but it reintroduces the bug on the first day: open three tabs at once and
+// all three adopt the same token, which is precisely the shared session this
+// change exists to end.
+//
+// So anyone signed in when this ships signs in again, once, and the token that
+// was sitting on disk is cleaned up rather than left behind.
+//
+// Only these two keys are touched. Nothing else in localStorage is read or
+// removed.
+// ---------------------------------------------------------------------------
+function removeLegacySharedSession() {
+  try {
+    localStorage.removeItem('samadhan.token')
+    localStorage.removeItem('samadhan.user')
+  } catch {
+    // Storage unavailable; there is nothing to clean up in that case either.
+  }
+}
+
+removeLegacySharedSession()
 
 export class ApiError extends Error {
   constructor(message, status, code) {
@@ -34,7 +83,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, { method = 'GET', body } = {}) {
+async function request(path, { method = 'GET', body, envelope = false } = {}) {
   let response
 
   const headers = {}
@@ -73,7 +122,30 @@ async function request(path, { method = 'GET', body } = {}) {
     )
   }
 
+  // `envelope: true` keeps `meta` alongside `data`. Everything else gets the
+  // unwrapped payload, which is what every existing caller expects.
+  if (envelope) return payload
   return payload?.data ?? payload
+}
+
+// ---------------------------------------------------------------------------
+// TWO SHAPES, AND WHY.
+//
+// `request` unwraps the envelope: a handler that answers { data, meta } gives
+// the caller `data` and nothing else. That is right for the great majority of
+// endpoints and every caller below assumes it.
+//
+// A few endpoints carry a `meta` block the screen genuinely needs - whether
+// the official history is loaded at all, for instance, which is a different
+// statement from "no department has a problem". `requestEnvelope` returns the
+// whole payload for those, so the meaning is not thrown away on the way in.
+//
+// Mixing the two silently is how three officer screens came to read
+// `response.data` off an already-unwrapped array and render empty for ever.
+// Each wrapper below says which shape it returns.
+// ---------------------------------------------------------------------------
+async function requestEnvelope(path) {
+  return request(path, { envelope: true })
 }
 
 function toQuery(filters = {}) {
@@ -113,6 +185,14 @@ export const api = {
   // Citizen chatbot bridge (n8n / AI agent)
   getChatStatus: () => request('/chat/status'),
   sendChatMessage: (payload) => request('/chat/message', { method: 'POST', body: payload }),
+
+  // Officer copilot. A SEPARATE endpoint from the citizen assistant, not a
+  // parameter on it: /api/chat is mounted citizen-only and its context is a
+  // citizen's own complaints. This one is officer-only and is scoped to the
+  // officer's own department by the server, from their session.
+  getOfficerChatStatus: () => request('/officer-chat/status'),
+  sendOfficerChatMessage: (payload) =>
+    request('/officer-chat/message', { method: 'POST', body: payload }),
 
   // Existing admin dashboard
   listGrievances: (filters) => request(`/grievances${toQuery(filters)}`),
@@ -196,16 +276,29 @@ export const api = {
   // carries the sample size, median and SLA that produced its level, and a
   // department with too little history is reported as unjudgeable rather than
   // as low risk.
-  getDepartmentInsights: () => request('/insights/departments'),
+  // ENVELOPE: the screen needs meta.historyLoaded, because "the history was
+  // never loaded" and "no department has a problem" must not look the same.
+  getDepartmentInsights: () => requestEnvelope('/insights/departments'),
+  // UNWRAPPED: an array of at-risk cases.
   getAtRiskCases: () => request('/insights/at-risk'),
 
   // Admin only. Officer onboarding.
+  // UNWRAPPED. The server assigns the officer role itself and never reads a
+  // role from this body; sending one would be ignored. No session is created,
+  // so the new officer signs in through the ordinary login.
   createOfficer: (payload) => request('/officers', { method: 'POST', body: payload }),
   listOfficers: () => request('/officers'),
+
+  // Reference data, readable by any authenticated role. UNWRAPPED to the array.
+  listDepartments: () => request('/departments'),
 
   // Admin-only "Needs Attention" queue. Same mount, same guarantee.
   getReviewQueue: () => request('/grievances/review-queue'),
 
+  // The roster the server actually runs, with a real run count per agent.
+  // `request` unwraps `data`, so the envelope's `recentRuns` and `llmEnabled`
+  // are not returned here; the activity log is fetched separately below.
+  listAgents: () => request('/agents'),
   listAgentRuns: (limit = 25) => request(`/agents/runs?limit=${limit}`),
 
   runSlaSweep: () => request('/agents/sla-sweep', { method: 'POST' }),

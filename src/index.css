@@ -2476,7 +2476,7 @@ svg {
 }
 
 /* ==========================================================================
-   Citizen portal � utilities
+   Citizen portal — utilities
    ========================================================================== */
 @keyframes spin {
   to {
@@ -4591,5 +4591,1485 @@ svg {
 
   .topbar-role {
     display: none;
+  }
+}
+
+/* ==========================================================================
+   Redesign additions — honest-state components, accessibility, responsive
+   --------------------------------------------------------------------------
+   Everything below was added with the dashboard rework. It covers three
+   things the stylesheet had no rules for:
+
+     1. The states a screen enters when data is loading, empty, or failed.
+        These used to be unstyled paragraphs, which is part of why fabricated
+        data looked more finished than the truth did.
+     2. Focus, touch targets and error association, so the keyboard and a
+        screen reader get the same information the mouse does.
+     3. The two viewport widths nothing handled: 320px, below every existing
+        breakpoint, and 768px, which fell between the 720px and 960px rules.
+   ========================================================================== */
+
+/* --- Alert / failed-request card ----------------------------------------- */
+.alert-card {
+  border-color: var(--red);
+  background: var(--red-soft);
+}
+
+.alert-body {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.alert-body > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--red);
+}
+
+.alert-body > div {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.alert-body strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.alert-body .muted-text {
+  margin: 0;
+  word-break: break-word;
+}
+
+/* --- Measure grid: a labelled figure with its basis --------------------- */
+.measure-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 14px;
+  margin: 0;
+}
+
+.measure {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  min-width: 0;
+}
+
+.measure dt {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.measure dd {
+  margin: 4px 0 2px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.measure span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* --- Meter list: a count, its share, and a bar -------------------------- */
+.meter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.meter-row {
+  display: grid;
+  grid-template-columns: minmax(78px, 0.9fr) minmax(0, 2.4fr) auto;
+  gap: 12px;
+  align-items: center;
+}
+
+.meter-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.meter-track {
+  display: block;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 240ms ease;
+}
+
+.meter-value {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.meter-value small {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* --- Donut legend ------------------------------------------------------- */
+.legend-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.legend-value {
+  margin-left: auto;
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* --- Pills -------------------------------------------------------------- */
+.pill {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.pill-soft {
+  border-color: transparent;
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+
+.role-chip {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.role-chip-lg {
+  padding: 6px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  font-size: 11.5px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+/* --- Agent roster ------------------------------------------------------- */
+.agent-runs {
+  margin-left: auto;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text);
+  text-align: right;
+}
+
+.agent-runs small {
+  display: block;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.agent-description {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-soft);
+}
+
+.agent-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 12px 0 0;
+}
+
+.agent-facts div {
+  min-width: 0;
+}
+
+.agent-facts dt {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.agent-facts dd {
+  margin: 1px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.agent-note {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 12px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.agent-note svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+
+.agent-triggers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.agent-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.agent-title strong {
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+/* --- Officer management ------------------------------------------------- */
+.officer-admin-grid {
+  display: grid;
+  grid-template-columns: minmax(300px, 1fr) minmax(0, 1.25fr);
+  gap: 18px;
+  align-items: start;
+}
+
+/* --- Form field states -------------------------------------------------- */
+.field-error {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--red);
+}
+
+.field-hint {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.form-success {
+  display: flex;
+  gap: 11px;
+  align-items: flex-start;
+  margin-bottom: 16px;
+  padding: 13px 15px;
+  border: 1px solid var(--green);
+  border-radius: 10px;
+  background: var(--green-soft);
+}
+
+.form-success > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--green);
+}
+
+.form-success strong {
+  display: block;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.form-success p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+/* An invalid field is outlined as well as described, so the error is not
+   carried by the message alone. */
+input[aria-invalid='true'],
+select[aria-invalid='true'],
+textarea[aria-invalid='true'] {
+  border-color: var(--red);
+}
+
+.auth-input:has(input[aria-invalid='true']) {
+  border-color: var(--red);
+}
+
+/* --- Officer home tiles -------------------------------------------------- */
+.officer-welcome .card-header {
+  align-items: flex-start;
+}
+
+.officer-welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  align-items: center;
+}
+
+.officer-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 13px;
+}
+
+.officer-tile {
+  position: relative;
+  min-width: 0;
+}
+
+.officer-tile-link {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 14px 15px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-soft);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.officer-tile-link:hover {
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+
+.officer-tile-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+
+.officer-tile-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.officer-tile-text strong {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.officer-tile-text small {
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.officer-tile-value {
+  margin-left: auto;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text);
+}
+
+.officer-tile-unavailable {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.officer-tile-arrow {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.officer-tile-retry {
+  margin-top: 6px;
+  font-size: 11px;
+}
+
+.officer-hint {
+  margin: 16px 0 0;
+  padding-top: 13px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+/* ==========================================================================
+   Officer AI copilot
+   --------------------------------------------------------------------------
+   A working surface, not a floating widget: the conversation fills the card
+   and the composer stays at its foot, so a long thread scrolls inside the
+   card rather than pushing the page.
+   ========================================================================== */
+.copilot-card {
+  display: flex;
+  flex-direction: column;
+  /* Tall enough to be a workspace, bounded so the composer is always on
+     screen. Falls back to a fixed height where dvh is unsupported. */
+  height: 640px;
+  max-height: calc(100vh - 210px);
+  max-height: calc(100dvh - 210px);
+  min-height: 420px;
+  overflow: hidden;
+}
+
+.copilot-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  align-items: center;
+}
+
+.copilot-notice {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  margin: 0 18px;
+  padding: 10px 13px;
+  border: 1px solid var(--amber);
+  border-radius: 10px;
+  background: var(--amber-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-soft);
+}
+
+.copilot-notice svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--amber);
+}
+
+.copilot-body {
+  flex: 1;
+  min-height: 0;
+  padding: 18px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* --- Empty state with starter prompts ----------------------------------- */
+.copilot-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 24px 0;
+  text-align: center;
+}
+
+.copilot-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 54px;
+  height: 54px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+
+.copilot-empty h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  color: var(--text);
+}
+
+.copilot-empty p {
+  margin: 0 0 18px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.copilot-starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.copilot-chip {
+  padding: 8px 13px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-soft);
+  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease;
+}
+
+.copilot-chip:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+
+.copilot-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* --- The thread ---------------------------------------------------------- */
+.copilot-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.copilot-turn {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  max-width: 100%;
+}
+
+.copilot-turn-user {
+  flex-direction: row-reverse;
+}
+
+.copilot-avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: var(--surface-soft);
+  color: var(--muted);
+}
+
+.copilot-turn-user .copilot-avatar {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+
+.copilot-bubble {
+  min-width: 0;
+  max-width: 76ch;
+  padding: 11px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.copilot-turn-user .copilot-bubble {
+  border-color: transparent;
+  background: var(--primary-soft);
+}
+
+.copilot-turn-muted .copilot-bubble {
+  background: var(--surface-soft);
+}
+
+.copilot-who {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.copilot-bubble p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--text);
+  /* Model replies arrive as plain text with real newlines; keep them. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* --- Error + composer ---------------------------------------------------- */
+.copilot-error {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 0 18px 10px;
+  padding: 10px 13px;
+  border: 1px solid var(--red);
+  border-radius: 10px;
+  background: var(--red-soft);
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.copilot-error svg {
+  flex-shrink: 0;
+  color: var(--red);
+}
+
+.copilot-composer {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  padding: 14px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.copilot-composer textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 42px;
+  max-height: 140px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  resize: vertical;
+}
+
+.copilot-composer textarea:disabled {
+  opacity: 0.6;
+}
+
+.copilot-send {
+  flex-shrink: 0;
+}
+
+.copilot-foot {
+  margin: 0;
+  padding: 0 18px 14px;
+  font-size: 11px;
+}
+
+@media (max-width: 768px) {
+  .copilot-card {
+    height: auto;
+    max-height: none;
+    /* On a phone the page scrolls, not the thread: a nested scroll area plus
+       an on-screen keyboard is how a composer ends up hidden. */
+    overflow: visible;
+  }
+
+  .copilot-body {
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  .copilot-bubble {
+    max-width: 100%;
+  }
+
+  .copilot-composer {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+  }
+}
+
+@media (max-width: 480px) {
+  .copilot-body,
+  .copilot-composer {
+    padding-left: 13px;
+    padding-right: 13px;
+  }
+
+  .copilot-notice,
+  .copilot-error {
+    margin-left: 13px;
+    margin-right: 13px;
+  }
+
+  .copilot-starters {
+    flex-direction: column;
+  }
+
+  .copilot-chip {
+    width: 100%;
+  }
+}
+
+/* ==========================================================================
+   Accessibility
+   ========================================================================== */
+
+/* One focus treatment for everything that can take focus. The stylesheet had
+   a single :focus-visible rule before this, so most controls showed only the
+   browser default — and several showed none at all against a tinted panel. */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* A table row that is focusable needs a visible row treatment: an outline on
+   a <tr> is unreliable across browsers. */
+tr[tabindex]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+  background: var(--primary-soft);
+}
+
+/* Touch targets, ON TOUCH DEVICES ONLY.
+   --------------------------------------------------------------------------
+   44px is the comfortable minimum for a finger. It is the wrong minimum for a
+   mouse, and applying it unconditionally enlarged controls that were
+   deliberately sized for a pointer - across the citizen portal too, which
+   shares .btn, .icon-btn, .auth-eye and .user-logout with the admin shell:
+
+     .auth-eye      26px -> 44px   (the password reveal, on every auth form)
+     .user-logout   30px -> 44px
+     .icon-btn      36px -> 44px   (UserTopbar, UserSidebar, Topbar, Sidebar)
+     .officer-tab   ~33px -> 44px
+     .btn           ~36px -> 44px  (20 files)
+
+   `pointer: coarse` matches the primary input being imprecise - a finger or a
+   stylus - so a phone and a touch laptop get the larger target and a desktop
+   mouse keeps the original sizing. Nothing below changes desktop appearance. */
+@media (pointer: coarse) {
+  .btn,
+  .icon-btn,
+  .nav-link,
+  .officer-tab,
+  .auth-eye,
+  .user-logout {
+    min-height: 44px;
+  }
+
+  .icon-btn,
+  .auth-eye,
+  .user-logout {
+    min-width: 44px;
+  }
+
+  /* A link styled as a button inside a table cell keeps its hit area without
+     stretching the row. */
+  .chevron-cell {
+    width: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meter-fill,
+  .officer-tile-link {
+    transition: none;
+  }
+
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+/* ==========================================================================
+   Responsive
+   --------------------------------------------------------------------------
+   Existing breakpoints: 1200, 960, 720, 640, 480. Two gaps are closed here —
+   768px, which fell between the 720 and 960 rules and is the commonest tablet
+   width, and 320px, which was below everything.
+   ========================================================================== */
+
+/* Nothing should scroll the page sideways. Individual tables scroll inside
+   .table-scroll instead.
+   --------------------------------------------------------------------------
+   WHERE THIS GUARD GOES, AND WHY NOT ANYWHERE ELSE.
+
+   The shell, shared by BOTH portals (UserLayout renders the same classes):
+
+     .app-shell
+       .sidebar       position: fixed
+       .app-main
+         .topbar        position: sticky, top: 0
+         .page-content  the scrolling page
+
+   `overflow` on an ancestor of a sticky element stops it sticking. This guard
+   was first written as `html, body { overflow-x: hidden }`, which made both
+   topbars ancestors of an overflow container and would have unstuck them -
+   the citizen portal's included, since it uses the same .topbar rule.
+
+   .app-main is no better: .topbar sits inside it, so the same thing happens
+   one level down.
+
+   .page-content is a SIBLING of .topbar, not an ancestor, so clipping here
+   cannot affect it.
+
+   `clip` rather than `hidden`: a computed `overflow-x: hidden` forces
+   `overflow-y` to `auto`, which would turn the page into a nested scroll
+   container with its own scrollbar. `clip` leaves the other axis alone.
+   Supported in Chrome 90+, Firefox 81+, Safari 16+; an older browser simply
+   gets no guard, and the real causes below are handled regardless. */
+.page-content {
+  overflow-x: clip;
+}
+
+/* The actual defences against sideways overflow, which do the work: a grid or
+   flex child that is allowed to shrink, and tables that scroll inside their
+   own container. */
+.page-content,
+.page-stack {
+  min-width: 0;
+}
+
+/* Tables are the one thing allowed to scroll horizontally, and they are told
+   to rather than left to overflow their card. */
+.table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.table-scroll .data-table {
+  min-width: 560px;
+}
+
+/* --- Tablet: 768px and below -------------------------------------------- */
+@media (max-width: 768px) {
+  .officer-admin-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dashboard-grid,
+  .dashboard-grid--lower {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .measure-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .global-search {
+    display: none;
+  }
+}
+
+/* --- Phone: 480px and below --------------------------------------------- */
+@media (max-width: 480px) {
+  .officer-tiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .meter-row {
+    grid-template-columns: minmax(64px, 1fr) minmax(0, 1.6fr) auto;
+    gap: 9px;
+  }
+
+  .officer-welcome-actions {
+    width: 100%;
+  }
+}
+
+/* --- Small phone: 320px -------------------------------------------------- */
+@media (max-width: 360px) {
+  .page-content {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .stat-grid,
+  .measure-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .card-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  /* A header's action buttons wrap to their own row rather than squeezing the
+     title into two characters per line. */
+  .page-header-actions,
+  .officer-welcome-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .page-header-actions .btn,
+  .officer-welcome-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .measure dd {
+    font-size: 18px;
+  }
+
+  .officer-tile-value {
+    font-size: 19px;
+  }
+
+  .meter-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'label value'
+      'track track';
+    gap: 6px 10px;
+  }
+
+  .meter-label {
+    grid-area: label;
+  }
+
+  .meter-value {
+    grid-area: value;
+  }
+
+  .meter-track {
+    grid-area: track;
+  }
+
+  .meter-value small {
+    display: inline;
+    margin-left: 6px;
+  }
+
+  .agent-head {
+    flex-wrap: wrap;
+  }
+
+  .agent-runs {
+    margin-left: 0;
+    text-align: left;
+  }
+
+  /* Keep the tap target without forcing a wide row. */
+  .btn {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}
+/* ===========================================================================
+   CONFIRMATION DIALOG
+   ---------------------------------------------------------------------------
+   Used only where an action cannot be taken back: approving or rejecting a
+   drafted resolution, and recording a duplicate judgement. See
+   components/ConfirmDialog.jsx for why those and not others.
+   =========================================================================== */
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.dialog-panel {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.22);
+}
+
+.dialog-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 18px 20px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dialog-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.dialog-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  flex: 0 0 auto;
+}
+
+.dialog-icon-primary {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.dialog-icon-danger {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.dialog-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.dialog-close:hover:not(:disabled) {
+  background: var(--surface-soft);
+  color: var(--text);
+}
+
+.dialog-body {
+  padding: 16px 20px;
+}
+
+.dialog-consequence {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.6;
+  color: var(--text-soft);
+}
+
+.dialog-detail {
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.dialog-detail p {
+  margin: 6px 0 0;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--text);
+  /* A drafted reply can be long and is shown verbatim; it must wrap rather
+     than stretch the dialog off the screen. */
+  overflow-wrap: anywhere;
+}
+
+.dialog-detail-label {
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px 18px;
+  border-top: 1px solid var(--border);
+}
+
+/* ===========================================================================
+   LOADING SKELETONS
+   =========================================================================== */
+
+.skeleton-wrap {
+  display: grid;
+  gap: 12px;
+}
+
+.skeleton {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.skeleton-row {
+  padding: 12px 14px;
+}
+
+.skeleton-line {
+  display: block;
+  height: 10px;
+  border-radius: 6px;
+  /* The moving highlight. Disabled entirely under reduced motion below. */
+  background: linear-gradient(90deg, #eef1f7 25%, #e2e7f0 37%, #eef1f7 63%);
+  background-size: 400% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+.skeleton-line-title {
+  width: 42%;
+  height: 13px;
+}
+
+.skeleton-line-wide {
+  width: 100%;
+}
+
+.skeleton-line-narrow {
+  width: 62%;
+}
+
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0 50%;
+  }
+}
+
+/* ===========================================================================
+   TOOLBAR: search and filters over data already on the page
+   =========================================================================== */
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.toolbar-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 240px;
+  min-width: 0;
+  padding: 0 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  color: var(--muted);
+}
+
+.toolbar-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+}
+
+.toolbar-search input:focus {
+  outline: none;
+}
+
+.toolbar-search:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.toolbar select {
+  padding: 9px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+}
+
+.toolbar-count {
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin-left: auto;
+}
+
+/* ===========================================================================
+   OFFICER COPILOT: case context, grounding and truncation
+   =========================================================================== */
+
+.copilot-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-soft);
+}
+
+.copilot-context label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+
+.copilot-context select {
+  flex: 1 1 260px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  font: inherit;
+  font-size: 0.88rem;
+  color: var(--text);
+}
+
+.copilot-context-help {
+  flex: 1 1 100%;
+  font-size: 0.78rem;
+}
+
+.copilot-grounded {
+  font-weight: 600;
+  color: var(--primary);
+}
+
+.copilot-truncated {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  font-size: 0.8rem;
+  color: var(--amber);
+}
+
+/* ===========================================================================
+   MEDIA QUERIES THAT WERE MISSING
+   ---------------------------------------------------------------------------
+   insight-list, side-list, risk-pill and officer-nav carried no narrow-screen
+   rules at all: fixed rows, nowrap flex and unbreakable case ids, none of
+   which has anywhere to go at 320px.
+
+   HOW THIS WAS ESTABLISHED, STATED HONESTLY. By reading the rules that apply
+   to those elements, not by opening a browser at those widths. The widths
+   below are the standard breakpoints this file already uses; whether the
+   result LOOKS right on a real phone has not been checked by anyone, and the
+   report that accompanies this change says so rather than implying otherwise.
+   =========================================================================== */
+
+@media (max-width: 768px) {
+  .officer-nav {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .insight-row,
+  .duplicate-decision-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .dialog-actions {
+    flex-direction: column-reverse;
+  }
+
+  .dialog-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 480px) {
+  .officer-nav {
+    /* Horizontal scroll for the nav itself rather than for the page. A nav
+       that overflows the body takes every other element with it. */
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .officer-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .officer-nav a {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .insight-list,
+  .side-list {
+    gap: 10px;
+  }
+
+  .insight-main,
+  .side-item {
+    min-width: 0;
+  }
+
+  .insight-main strong,
+  .side-item strong,
+  .side-item span {
+    /* Long case ids and department names were the single widest things on
+       these screens, and nothing was allowed to break them. */
+    overflow-wrap: anywhere;
+  }
+
+  .risk-pill {
+    white-space: nowrap;
+    font-size: 0.72rem;
+  }
+
+  .toolbar-count {
+    margin-left: 0;
+  }
+
+  .dialog-backdrop {
+    padding: 12px;
+    /* Centred vertically on a phone puts a long dialog half off the screen. */
+    align-items: flex-end;
+  }
+
+  .dialog-panel {
+    max-height: calc(100vh - 24px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* A shimmering gradient is precisely what this setting is asking us not to
+     do. The placeholder keeps its shape and simply stops moving. */
+  .skeleton-line {
+    animation: none;
+    background: #eef1f7;
+  }
+}
+/* ===========================================================================
+   THE CITIZEN CHAT ON A PHONE
+   ---------------------------------------------------------------------------
+   THE DEFECT THIS FIXES. .chat-card carried min-height: 660px, lowered to
+   560px below 960px and no further, while .chat-body was capped at a fixed
+   420px. On a 320x568 or 375x667 screen the card is therefore TALLER THAN THE
+   VIEWPORT, which puts the composer - the one control the screen exists for -
+   below the fold before anyone has typed anything. Opening the on-screen
+   keyboard takes roughly half of what is left.
+
+   THE FIX IS TO STOP ASSERTING A HEIGHT AND START FITTING ONE. The card
+   becomes as tall as the visible viewport minus the chrome around it, the
+   thread scrolls inside it, and the composer stays at its foot.
+
+   WHY dvh AND NOT vh. 100vh on a mobile browser is the height of the viewport
+   with the address bar and the keyboard IGNORED, so a composer positioned
+   against it sits underneath the keyboard the moment it opens. 100dvh is the
+   height actually visible right now. The vh line is kept first as a fallback
+   for engines without dvh, where the old behaviour is no worse than before.
+
+   HONESTLY STATED: this is reasoned from the rules, not observed on a handset.
+   No phone, emulator or browser was used. The accompanying report says so.
+   =========================================================================== */
+
+@media (max-width: 720px) {
+  .chat-card {
+    /* The assertion that caused the overflow. */
+    min-height: 0;
+    height: calc(100vh - 150px);
+    height: calc(100dvh - 150px);
+    /* Still usable in a landscape strip, where subtracting chrome leaves
+       almost nothing. */
+    min-height: 360px;
+  }
+
+  .chat-body {
+    /* Takes whatever the card has left after the header and the composer,
+       instead of claiming a fixed slice of it. */
+    flex: 1 1 auto;
+    max-height: none;
+    min-height: 0;
+  }
+
+  .chat-compose {
+    /* Pinned to the foot of the card rather than following the thread. */
+    flex: 0 0 auto;
+  }
+}
+
+@media (max-width: 480px) {
+  .chat-card {
+    height: calc(100vh - 118px);
+    height: calc(100dvh - 118px);
+  }
+
+  .chat-draft-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .chat-draft-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .chat-lang {
+    flex-wrap: wrap;
+  }
+
+  /* Long ticket ids and Devanagari words were the widest unbreakable things
+     in a bubble. */
+  .chat-bubble,
+  .chat-draft-fields dd {
+    overflow-wrap: anywhere;
   }
 }

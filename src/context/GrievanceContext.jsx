@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api/client'
-import { grievances as seedGrievances } from '../../shared/seedGrievances.js'
 import { GrievanceContext } from './grievanceStore'
 import { useAuth } from './useAuth'
 
-// The shared store now talks to the Express API instead of only holding memory.
-// If the API is not running, the provider falls back to the seed data so the
-// dashboard still renders, and the banner in Layout explains what happened.
-// Admin data is loaded only for an authenticated admin so citizen sessions
-// never request the admin-only endpoints.
+// The shared store talks to the Express API. Admin data is loaded only for an
+// authenticated admin, so citizen sessions never request the admin-only
+// endpoints.
+//
+// WHEN THE API IS UNREACHABLE THIS STORE HOLDS NOTHING. It used to substitute
+// the seed grievances and set a banner saying so, which meant a dashboard full
+// of invented cases that an administrator could read, count and screenshot. The
+// error is now surfaced on its own and the list stays empty.
 
 function replaceGrievance(list, updated) {
   return list.map((grievance) => (grievance.id === updated.id ? updated : grievance))
@@ -36,8 +38,13 @@ export function GrievanceProvider({ children }) {
       setGrievances(data)
       setError('')
     } catch (requestError) {
-      setGrievances(seedGrievances)
-      setError(`${requestError.message} Showing the built-in demo data instead.`)
+      // NO FALLBACK DATA. This used to load the seed grievances and say
+      // "showing the built-in demo data instead". An administrator then saw a
+      // populated dashboard, counted the cases, and every figure was fiction -
+      // the warning banner is easy to miss and impossible to see in a
+      // screenshot. An empty list beside a clear error is the honest answer.
+      setGrievances([])
+      setError(requestError.message)
     } finally {
       setLoading(false)
     }
@@ -64,8 +71,10 @@ export function GrievanceProvider({ children }) {
       })
       .catch((requestError) => {
         if (cancelled) return
-        setGrievances(seedGrievances)
-        setError(`${requestError.message} Showing the built-in demo data instead.`)
+        // Same rule as refresh(): an unreachable API produces an empty list
+        // and a stated reason, never something that looks like data.
+        setGrievances([])
+        setError(requestError.message)
       })
       .finally(() => {
         if (!cancelled) setLoading(false)

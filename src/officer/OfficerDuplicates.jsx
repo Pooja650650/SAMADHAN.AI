@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, RefreshCw, ShieldCheck } from 'lucide-react'
 import { api } from '../api/client'
+import ConfirmDialog from '../components/ConfirmDialog'
+import SkeletonRows from '../components/SkeletonRows'
 import { useAuth } from '../context/useAuth'
 
 // ---------------------------------------------------------------------------
@@ -34,6 +36,10 @@ export default function OfficerDuplicates() {
   const [state, setState] = useState('loading')
   const [error, setError] = useState('')
   const [pendingId, setPendingId] = useState(null)
+  // The decision asked for but not yet confirmed, and the sentence announced
+  // to a screen reader once one is recorded.
+  const [pending, setPending] = useState(null)
+  const [announcement, setAnnouncement] = useState('')
 
   // Promise form rather than an async effect body: calling an async loader
   // directly from useEffect makes the first setState look synchronous to the
@@ -44,7 +50,8 @@ export default function OfficerDuplicates() {
       api
         .listDuplicateDecisionsFor(id)
         .then((response) => {
-          setRows(Array.isArray(response?.data) ? response.data : [])
+          // Already unwrapped by the client: `response` IS the array.
+          setRows(Array.isArray(response) ? response : [])
           setState('ready')
         })
         .catch((caught) => {
@@ -65,12 +72,24 @@ export default function OfficerDuplicates() {
     }
   }, [id, load])
 
-  async function decide(suggestionId, decision) {
+  async function decide(suggestionId, decision, otherId) {
     setPendingId(suggestionId)
     setError('')
+    setPending(null)
+    setAnnouncement('')
     try {
       await api.decideDuplicate(suggestionId, decision, newRequestKey())
       await load()
+      // SAID OUT LOUD, NOT ONLY REDRAWN.
+      //
+      // The outcome of a decision used to be visible only as a changed row. A
+      // screen-reader user got no announcement at all - the page simply became
+      // different somewhere they were not reading.
+      setAnnouncement(
+        decision === 'CONFIRMED'
+          ? `Recorded: ${id} and ${otherId} describe the same problem. Neither case was changed.`
+          : `Recorded: ${id} and ${otherId} are not duplicates. Neither case was changed.`,
+      )
     } catch (caught) {
       setError(caught?.message ?? 'The decision could not be recorded.')
     } finally {
@@ -99,12 +118,47 @@ export default function OfficerDuplicates() {
         </div>
 
         <div className="card-body">
+          {/*
+            ONE LIVE REGION FOR THIS SCREEN'S OUTCOMES.
+
+            Rendered unconditionally and left empty when there is nothing to
+            say. A live region that is added to the page at the same moment it
+            gets its text is frequently not announced at all - the reader has
+            to be watching the region before the change happens.
+          */}
+          <p className="inline-success" role="status" aria-live="polite">
+            {announcement}
+          </p>
+          {error && (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          )}
+
           {state === 'loading' ? (
-            <p className="muted-text">Loading…</p>
+            <SkeletonRows rows={2} variant="row" label="Loading possible duplicates…" />
           ) : state === 'failed' ? (
-            <p className="muted-text">{error}</p>
+            <div className="empty-state empty-state-error">
+              <p>Possible duplicates could not be loaded.</p>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setState('loading')
+                  setError('')
+                  load()
+                }}
+              >
+                <RefreshCw size={14} aria-hidden="true" /> Try again
+              </button>
+            </div>
           ) : rows.length === 0 ? (
-            <p className="muted-text">No similar cases were suggested for this complaint.</p>
+            <div className="empty-state">
+              <p>No similar cases were suggested for this complaint.</p>
+              <span className="muted-text">
+                Suggestions appear when another complaint uses closely matching wording.
+              </span>
+            </div>
           ) : (
             <div className="side-list">
               {rows.map((row) => {
@@ -132,7 +186,7 @@ export default function OfficerDuplicates() {
                           type="button"
                           className="btn btn-primary"
                           disabled={pendingId === row.id}
-                          onClick={() => decide(row.id, 'CONFIRMED')}
+                          onClick={() => setPending({ row, other, decision: 'CONFIRMED' })}
                         >
                           Same problem
                         </button>
@@ -140,7 +194,7 @@ export default function OfficerDuplicates() {
                           type="button"
                           className="btn"
                           disabled={pendingId === row.id}
-                          onClick={() => decide(row.id, 'DISMISSED')}
+                          onClick={() => setPending({ row, other, decision: 'DISMISSED' })}
                         >
                           Not a duplicate
                         </button>
@@ -156,9 +210,34 @@ export default function OfficerDuplicates() {
             </div>
           )}
 
-          {error && state === 'ready' ? <p className="muted-text">{error}</p> : null}
         </div>
       </section>
+
+      {/*
+        WHAT THE DIALOG IS CAREFUL TO SAY. A duplicate decision is a judgement
+        that is recorded; it merges nothing and closes nothing. An officer who
+        believes they are about to merge two citizens' complaints would hesitate
+        over the wrong thing, so the dialog states the limit as plainly as the
+        consequence.
+      */}
+      <ConfirmDialog
+        open={pending !== null}
+        busy={pendingId !== null}
+        title={
+          pending?.decision === 'CONFIRMED'
+            ? `Record ${id} and ${pending?.other} as the same problem?`
+            : `Record ${id} and ${pending?.other} as separate problems?`
+        }
+        consequence={
+          pending?.decision === 'CONFIRMED'
+            ? 'Your judgement is recorded against your name. Nothing is merged or closed, both reference numbers are kept, and no citizen is contacted. It cannot be undone from this screen.'
+            : 'Your judgement is recorded against your name, and the suggestion stops being offered. Neither case is changed. It cannot be undone from this screen.'
+        }
+        confirmLabel={pending?.decision === 'CONFIRMED' ? 'Record as the same' : 'Record as separate'}
+        cancelLabel="Go back"
+        onCancel={() => setPending(null)}
+        onConfirm={() => pending && decide(pending.row.id, pending.decision, pending.other)}
+      />
     </div>
   )
 }

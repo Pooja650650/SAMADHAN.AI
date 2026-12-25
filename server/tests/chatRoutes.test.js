@@ -254,13 +254,26 @@ describe('chat routes: response contract', () => {
       // `languageDetection` joined this shape with M3-T3. It is reported
       // rather than applied silently: a citizen whose selected language was
       // overridden by what they actually wrote can see that it happened.
+      //
+      // `confirmed` and `awaitingConfirmation` joined it when this branch
+      // stopped answering with draft: null. The client adopts the server's
+      // draft on every reply, so a status lookup used to wipe a complaint in
+      // progress; it now echoes the held draft and has to report its
+      // confirmation state alongside it, exactly as the intake branches do.
+      // Still an exact set: a field appearing here without a decision is how a
+      // client ends up acting on something nobody specified.
       assert.deepEqual(Object.keys(body.data).sort(), [
-        'draft', 'intent', 'language', 'languageDetection', 'missingFields',
-        'readyToSubmit', 'reply', 'source', 'summary', 'ticket',
+        'awaitingConfirmation', 'confirmed', 'draft', 'intent', 'language',
+        'languageDetection', 'missingFields', 'readyToSubmit', 'reply', 'source',
+        'summary', 'ticket',
       ])
       assert.equal(body.data.readyToSubmit, false)
+      // No draft was sent with this request, so none comes back - unchanged.
       assert.equal(body.data.draft, null)
       assert.deepEqual(body.data.missingFields, [])
+      // AND A LOOKUP NEVER FILES ANYTHING, whatever draft it is carrying.
+      assert.equal(body.data.confirmed, false)
+      assert.equal(body.data.awaitingConfirmation, false)
     })
   })
 
@@ -314,24 +327,47 @@ describe('chat routes: response contract', () => {
     })
   })
 
-  it('503 with the documented code when no ticket id is present and no webhook is configured', async () => {
+  it('A COMPLAINT WITHOUT A TICKET ID IS NOW ANSWERED, NOT REFUSED WITH 503', async () => {
+    // WHAT THIS TEST USED TO ASSERT, AND WHY IT WAS CHANGED.
+    //
+    // It pinned a 503 with CHATBOT_NOT_CONFIGURED for any message that was not
+    // a ticket lookup. That was correct for the code at the time and it
+    // described a portal whose assistant never worked: the conversational half
+    // lived in an n8n workflow outside this repository, CHATBOT_WEBHOOK_URL
+    // was never set, and so every citizen who described a problem got an error
+    // code.
+    //
+    // Complaint intake is now decided in agents/complaintDraft.js and phrased
+    // from written sentences in agents/citizenReplies.js, neither of which
+    // needs a model or a workflow. So this message gets a real reply. The 503
+    // is not relaxed authorisation and not a weakened guard - it was a
+    // not-implemented marker, and the thing is implemented.
     await withServer(async (base) => {
       const res = await say(base, 'my street light is broken, please help', alice.token)
-      assert.equal(res.status, 503)
+      assert.equal(res.status, 200)
       const body = await res.json()
-      assert.equal(body.code, 'CHATBOT_NOT_CONFIGURED')
+      assert.notEqual(body.code, 'CHATBOT_NOT_CONFIGURED')
+      assert.ok(body.data.reply.length > 0, 'the citizen gets a sentence')
+      // And it got as far as understanding the problem without any model.
+      assert.equal(body.data.draft.category, 'Infrastructure')
+      assert.deepEqual(body.data.missingFields, ['location'])
+      // Still nothing filed: that needs an explicit confirmation.
+      assert.equal(body.data.readyToSubmit, false)
     })
   })
 
-  it('GET /status reports the unconfigured transport', async () => {
+  it('GET /status reports an assistant that works and a model that is absent', async () => {
     await withServer(async (base) => {
       const res = await fetch(`${base}/api/chat/status`, {
         headers: { authorization: `Bearer ${alice.token}` },
       })
       assert.equal(res.status, 200)
       const body = await res.json()
-      assert.equal(body.data.configured, false)
-      assert.equal(body.data.transport, 'none')
+      // "Will a reply arrive?" - yes, which is what this field is asked.
+      assert.equal(body.data.configured, true)
+      assert.equal(body.data.transport, 'deterministic')
+      // The separate, and separately true, fact.
+      assert.equal(body.data.modelAvailable, false)
       assert.ok(Array.isArray(body.data.languages))
     })
   })

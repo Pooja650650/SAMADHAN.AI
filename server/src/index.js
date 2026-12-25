@@ -19,6 +19,7 @@ import { createMasterRouters } from './routes/master.js'
 import { insightsRouter } from './routes/insights.js'
 import { proposalsRouter } from './routes/proposals.js'
 import { myRouter } from './routes/my.js'
+import { officerChatRouter } from './routes/officerChat.js'
 import { officersRouter } from './routes/officers.js'
 import { createRateLimiter, rateLimit, securityHeaders } from './rateLimit.js'
 import { seedDatabase } from './seed.js'
@@ -121,11 +122,22 @@ app.use('/api/auth/password', credentialLimiter)
 // complaints stays on the ordinary budget.
 app.post('/api/my/grievances', expensiveLimiter)
 app.use('/api/chat', expensiveLimiter)
+// The copilot calls the same model, so it shares the same ceiling.
+app.use('/api/officer-chat', expensiveLimiter)
 
 // Public authentication, then citizen-owned routes.
 app.use('/api/auth', authRouter)
 app.use('/api/my', requireAuth, requireRole('citizen'), myRouter)
 app.use('/api/chat', requireAuth, requireRole('citizen'), chatRouter)
+
+// The officer copilot. A SEPARATE mount from /api/chat on purpose: that one is
+// citizen-only and its context is a citizen's own complaints, which an officer
+// must never be handed. This one is officer-only and scopes everything it
+// reads to the officer's own department, taken from their session.
+//
+// Admins are excluded deliberately - the context queries are department-scoped
+// and an admin has no department to scope them to.
+app.use('/api/officer-chat', requireAuth, requireRole('officer'), officerChatRouter)
 
 // Admin dashboard APIs now require an admin bearer token.
 app.use('/api/grievances', requireAuth, requireAdmin, grievancesRouter)

@@ -82,7 +82,8 @@ export default function GrievanceDetail() {
       .getAuditRecords(id)
       .then((response) => {
         if (cancelled) return
-        const records = Array.isArray(response?.data) ? response.data : []
+        // The client unwraps { data }, so `response` IS the records array.
+        const records = Array.isArray(response) ? response : []
         const latest = [...records]
           .reverse()
           .find((record) => isSafeTraceUrl(record?.traceUrl))
@@ -109,7 +110,7 @@ export default function GrievanceDetail() {
       .getDuplicateSuggestions(id)
       .then((response) => {
         if (cancelled) return
-        const rows = Array.isArray(response?.data) ? response.data : []
+        const rows = Array.isArray(response) ? response : []
         setDuplicates({ id, rows, failed: false })
       })
       .catch(() => {
@@ -133,7 +134,7 @@ export default function GrievanceDetail() {
       .listDuplicateDecisionsFor(id)
       .then((response) => {
         if (cancelled) return
-        const rows = Array.isArray(response?.data) ? response.data : []
+        const rows = Array.isArray(response) ? response : []
         setDecisions({
           id,
           bySuggestion: new Map(rows.map((row) => [row.id, row.decision])),

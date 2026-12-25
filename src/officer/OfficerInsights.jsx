@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
-import { Activity, HelpCircle, TrendingUp } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Activity, HelpCircle, RefreshCw, TrendingUp } from 'lucide-react'
 import { api } from '../api/client'
 import PriorityBadge from '../components/PriorityBadge'
+import SkeletonRows from '../components/SkeletonRows'
 import OfficerNav from './OfficerNav'
 
 // ---------------------------------------------------------------------------
@@ -40,13 +41,38 @@ export default function OfficerInsights() {
   const [state, setState] = useState('loading')
   const [error, setError] = useState('')
 
+  // Pulled out of the effect so the retry button can call exactly the same
+  // load rather than a second copy of it that drifts.
+  const load = useCallback((cancelledRef = { current: false }) => {
+    setState('loading')
+    setError('')
+    return Promise.all([api.getDepartmentInsights(), api.getAtRiskCases()])
+      .then(([depts, risky]) => {
+        if (cancelledRef.current) return
+        setDepartments(depts?.data ?? { ranked: [], unknown: [] })
+        setAtRisk(Array.isArray(risky) ? risky : [])
+        setMeta(depts?.meta ?? {})
+        setState('ready')
+      })
+      .catch((caught) => {
+        if (cancelledRef.current) return
+        setError(caught?.message ?? 'Unable to load insights.')
+        setState('failed')
+      })
+  }, [])
+
   useEffect(() => {
     let cancelled = false
     Promise.all([api.getDepartmentInsights(), api.getAtRiskCases()])
       .then(([depts, risky]) => {
         if (cancelled) return
+        // getDepartmentInsights keeps its envelope, because meta.historyLoaded
+        // carries a meaning an empty list cannot: "nothing was ever loaded" is
+        // not "every department is fine". getAtRiskCases is unwrapped and IS
+        // the array - reading risky.data gave undefined and this list was
+        // permanently empty.
         setDepartments(depts?.data ?? { ranked: [], unknown: [] })
-        setAtRisk(Array.isArray(risky?.data) ? risky.data : [])
+        setAtRisk(Array.isArray(risky) ? risky : [])
         setMeta(depts?.meta ?? {})
         setState('ready')
       })
@@ -74,9 +100,19 @@ export default function OfficerInsights() {
               page would otherwise hear nothing when the state changes, and
               this is the branch they are most likely to be stuck in.
             */}
-            <p className="muted-text" role="status" aria-live="polite">
-              {state === 'loading' ? 'Loading…' : error}
-            </p>
+            {state === 'loading' ? (
+              <SkeletonRows rows={4} variant="row" label="Loading delay measures…" />
+            ) : (
+              // A FAILURE WITH A WAY OUT. This branch used to be a sentence
+              // and nothing else, so the only way to retry a transient error
+              // was to reload the whole application.
+              <div className="empty-state empty-state-error" role="alert">
+                <p>{error || 'Insights could not be loaded.'}</p>
+                <button type="button" className="btn btn-secondary" onClick={() => load()}>
+                  <RefreshCw size={14} aria-hidden="true" /> Try again
+                </button>
+              </div>
+            )}
           </div>
         </section>
       </div>

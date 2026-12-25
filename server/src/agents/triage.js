@@ -7,6 +7,18 @@ import { DEPARTMENT_BY_CATEGORY, SLA_BY_PRIORITY } from '../constants.js'
 // model and falls back to these rules when the call fails.
 // ---------------------------------------------------------------------------
 
+// WHY THERE ARE HINDI, MARATHI AND HINGLISH TERMS HERE.
+//
+// The portal invites complaints in three languages and the citizen assistant
+// now classifies from the citizen's own words. With an English-only table,
+// "mere area mein 3 din se paani nahi aa raha" - the most ordinary complaint
+// this system will ever receive - matched nothing at all, so neither this
+// engine nor the assistant could name a department for it.
+//
+// Chosen conservatively, because countMatches does a SUBSTRING test: a short
+// token matches inside unrelated words. 'nal' was left out for exactly that
+// reason (it sits inside 'signal'), and 'आग' for the same one (inside 'आगे').
+// Every term below is long enough to stand on its own.
 const CATEGORY_KEYWORDS = {
   Infrastructure: [
     'streetlight',
@@ -20,6 +32,17 @@ const CATEGORY_KEYWORDS = {
     'signal',
     'bus stop',
     'library',
+    // Hindi / Marathi / Hinglish
+    'sadak',
+    'सड़क',
+    'रस्ता',
+    'गड्ढा',
+    'खड्डा',
+    'पथदिवा',
+    'स्ट्रीट लाइट',
+    'स्ट्रीटलाइट',
+    'पुल',
+    'फुटपाथ',
   ],
   'Water Supply': [
     'water',
@@ -34,6 +57,17 @@ const CATEGORY_KEYWORDS = {
     'contaminated',
     'brown',
     'odour',
+    // Hindi / Marathi / Hinglish
+    'paani',
+    'pani',
+    'पानी',
+    'पाणी',
+    'नळ',
+    'टंकी',
+    'टँकर',
+    'जलापूर्ति',
+    'पाणीपुरवठा',
+    'गंदा पानी',
   ],
   Sanitation: [
     'garbage',
@@ -48,6 +82,20 @@ const CATEGORY_KEYWORDS = {
     'drain',
     'mosquito',
     'smell',
+    // Hindi / Marathi / Hinglish
+    'kachra',
+    'kachara',
+    'कचरा',
+    'कूड़ा',
+    'नाली',
+    'गटार',
+    'सीवर',
+    'शौचालय',
+    'स्वच्छता',
+    'डास',
+    'मच्छर',
+    'बदबू',
+    'दुर्गंधी',
   ],
   Electricity: [
     'power',
@@ -59,6 +107,15 @@ const CATEGORY_KEYWORDS = {
     'wire',
     'sparking',
     'appliance',
+    // Hindi / Marathi / Hinglish
+    'bijli',
+    'बिजली',
+    'वीज',
+    'ट्रांसफॉर्मर',
+    'रोहित्र',
+    'वोल्टेज',
+    'तार',
+    'खंडित',
   ],
   'Public Safety': [
     'unsafe',
@@ -74,6 +131,18 @@ const CATEGORY_KEYWORDS = {
     'emergency',
     'crime',
     'harassment',
+    // Hindi / Marathi / Hinglish
+    'kutta',
+    'कुत्ता',
+    'कुत्रा',
+    'दुर्घटना',
+    'अपघात',
+    'असुरक्षित',
+    'आग लग',
+    'शाळा',
+    'स्कूल',
+    'बच्चे',
+    'मुले',
   ],
 }
 

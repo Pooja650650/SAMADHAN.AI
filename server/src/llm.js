@@ -355,6 +355,80 @@ function isKnownCategory(value) {
   return Object.hasOwn(DEPARTMENT_BY_CATEGORY, value)
 }
 
+// ---------------------------------------------------------------------------
+// OUTPUT CEILINGS.
+//
+// WHY THESE EXIST. Every call from this module was uncapped. A small local
+// model answers a short prompt in well under a second, and then, given a
+// longer instruction, keeps writing: a measurement against the configured
+// qwen2.5:1.5b ran past 280 seconds on one conversational turn and had still
+// not stopped. TOTAL_BUDGET_MS is 20 seconds, so the call was abandoned every
+// time and the feature simply never worked. The prompt length was not the
+// cause - the same prompt with a ceiling answered in about three seconds.
+//
+// A CEILING IS NOT A FIX FOR SLOWNESS, AND IS NOT TREATED AS ONE. It bounds
+// the worst case. Whether a given model answers inside the budget is a
+// measurement, not a consequence of this constant.
+//
+// Each value is sized from the operation's own output contract, with room to
+// spare, because a ceiling that clips a valid answer is worse than no ceiling:
+// it turns a good classification into a discarded one.
+// ---------------------------------------------------------------------------
+export const OUTPUT_LIMITS = Object.freeze({
+  // category, priority, sentiment, confidence, a two-sentence summary and up
+  // to five short tags. Realistically near 100 tokens; this leaves ~60% spare.
+  triage: 160,
+  // One drafted reply to a citizen, already capped downstream at
+  // MAX_PROPOSAL_CHARS characters.
+  proposal: 200,
+  // One conversational turn. The smallest of the three, because this is the
+  // only one a person waits on with a cursor blinking.
+  conversation: 120,
+})
+
+/**
+ * How long the provider should hold the model in memory after a request.
+ *
+ * WHY THIS IS HERE AND WHAT IT MEASURABLY BUYS. Ollama unloads an idle model
+ * after five minutes by default. Every unload costs the next caller a reload:
+ * measured on this machine, 8.4 seconds before a single token of the answer
+ * began, against a 20-second budget for the whole call. A demo where each
+ * screen is visited once therefore paid that cost on almost every request.
+ *
+ * It is sent as a request field, so it changes nothing about the host and
+ * needs no configuration on it. A provider that does not recognise the field
+ * ignores it, which is exactly the old behaviour.
+ *
+ * THIS IS NOT A SPEED FIX FOR GENERATION. It removes a reload, nothing more.
+ * Generation on this hardware runs at about six tokens a second either way.
+ */
+const KEEP_ALIVE = '30m'
+
+/**
+ * The ceiling for one conversational turn, which a caller may lower.
+ *
+ * Math.min, deliberately: a caller asking for more than this module's ceiling
+ * gets the ceiling. Raising it is a decision about how long a person waits,
+ * and that decision belongs here where the measurements are written down.
+ */
+function conversationCeiling(requested) {
+  if (!Number.isInteger(requested) || requested <= 0) return OUTPUT_LIMITS.conversation
+  return Math.min(requested, OUTPUT_LIMITS.conversation)
+}
+
+/**
+ * Did the provider stop because it ran out of room rather than because it had
+ * finished?
+ *
+ * This is read instead of inferred. A truncated JSON object usually fails to
+ * parse, but "usually" is not a guarantee, and truncated PROSE always parses -
+ * it is simply a sentence that stops mid-word. Asking the provider directly is
+ * the only way to tell a complete answer from a clipped one.
+ */
+function wasTruncated(data) {
+  return data?.choices?.[0]?.finish_reason === 'length'
+}
+
 function extractJson(content) {
   const cleaned = content
     .trim()
@@ -499,6 +573,10 @@ async function triageWithLlmInner(
     body: JSON.stringify({
       model: config.llm.model,
       temperature: 0.2,
+      // Sized from this prompt's own contract - see OUTPUT_LIMITS. A reply
+      // that needs more than this is not a triage result.
+      max_tokens: OUTPUT_LIMITS.triage,
+      keep_alive: KEEP_ALIVE,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
@@ -581,6 +659,24 @@ async function triageWithLlmInner(
   }
 
   const latencyMs = now() - startedAt
+
+  // TRUNCATED STRUCTURED OUTPUT IS REFUSED BEFORE IT IS PARSED.
+  //
+  // A classification cut off at the ceiling is not a partial classification -
+  // it is no classification. Parsing it risks accepting whatever happened to
+  // survive the cut, which for this contract could be a category with the
+  // confidence missing, and G6 would then send a perfectly ordinary case to
+  // human review on the strength of a clipped reply.
+  //
+  // Raised like any other unusable answer so the caller's existing fallback to
+  // the rule engine runs, with the latency annotation the rest of this bridge
+  // attaches.
+  if (wasTruncated(data)) {
+    const error = new Error('LLM output reached the token ceiling before completing')
+    error.truncated = true
+    error.outputLimit = OUTPUT_LIMITS.triage
+    throw annotateLatency(error, latencyMs)
+  }
 
   let parsed
   try {
@@ -669,6 +765,11 @@ async function triageWithLlmInner(
     telemetry: Object.freeze({
       model: config.llm.model,
       latencyMs,
+      // How the provider stopped, and the ceiling it was working to. Both are
+      // operational facts about the call; neither carries a word of the
+      // complaint or of the model's answer.
+      finishReason: data?.choices?.[0]?.finish_reason ?? null,
+      outputLimit: OUTPUT_LIMITS.triage,
       ...usage,
     }),
   }
@@ -790,6 +891,8 @@ async function proposeResolutionInner(input, { now = Date.now } = {}) {
     body: JSON.stringify({
       model: config.llm.model,
       temperature: 0.2,
+      max_tokens: OUTPUT_LIMITS.proposal,
+      keep_alive: KEEP_ALIVE,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
@@ -802,6 +905,15 @@ async function proposeResolutionInner(input, { now = Date.now } = {}) {
 
   const data = await response.json()
   const latencyMs = now() - startedAt
+
+  // A DRAFT CUT OFF AT THE CEILING IS NOT A DRAFT.
+  //
+  // This one matters more than the others. A proposal is text that may be sent
+  // to a citizen once an officer approves it, and a reply that stops mid-
+  // sentence is exactly the kind of thing a tired reviewer waves through.
+  // Refused outright, before any parse, so the gate records a proposal that was
+  // never offered rather than one that was offered incomplete.
+  if (wasTruncated(data)) return null
 
   const parsed = extractJson(data.choices?.[0]?.message?.content ?? '')
   if (!parsed) return null
@@ -824,7 +936,185 @@ async function proposeResolutionInner(input, { now = Date.now } = {}) {
     telemetry: Object.freeze({
       model: config.llm.model,
       latencyMs,
+      finishReason: data?.choices?.[0]?.finish_reason ?? null,
+      outputLimit: OUTPUT_LIMITS.proposal,
       ...readTokenUsage(data.usage),
     }),
+  }
+}
+
+/** The longest reply this module will return. Trimmed, never summarised. */
+export const MAX_CONVERSATION_CHARS = 2400
+
+/**
+ * One multi-turn conversation turn.
+ *
+ * WHY THIS LIVES HERE AND NOT IN A NEW MODULE. Everything that makes an
+ * outbound model call safe already exists in this file: one attempt per
+ * requestOnce, the timeout, the shared concurrency ceiling, and the rule that a
+ * saturated process degrades instead of queueing. A second transport would have
+ * to reimplement all four, and would be the one that got them wrong.
+ *
+ * SHARED BUDGET, DELIBERATELY. A burst of chat must never starve triage, which
+ * is on a citizen's critical path while a conversation is not. At the ceiling
+ * this returns null and the caller answers without a model, exactly as
+ * proposals do.
+ *
+ * NOTHING HERE DECIDES ANYTHING. This returns text. It holds no database
+ * handle, resolves no case, and knows nothing about roles or policy. The caller
+ * builds the prompt, the caller validates what comes back, and the caller is
+ * where authorisation lives.
+ *
+ * @param {object} input
+ * @param {string} input.system    the role's instructions
+ * @param {Array<{role: string, content: string}>} input.messages  oldest first
+ * @param {object} [options]
+ * @param {number} [options.temperature] overrides the default 0.4
+ * @param {number} [options.maxTokens]   lowers the ceiling, never raises it
+ * @param {function} [options.now]       injectable clock; defaults to Date.now
+ * @returns {Promise<{text: string, telemetry: object}|null>} null when the model
+ *   is disabled, saturated, unreachable, or answered with nothing usable.
+ */
+export async function converseWithLlm(input, options = {}) {
+  if (!isLlmEnabled()) return null
+
+  const system = typeof input?.system === 'string' ? input.system.trim() : ''
+  const turns = Array.isArray(input?.messages) ? input.messages : []
+  if (!system || turns.length === 0) return null
+
+  // Shape checked here rather than trusted: a malformed turn would otherwise
+  // reach the provider as part of a prompt.
+  const messages = turns
+    .filter(
+      (turn) =>
+        turn &&
+        (turn.role === 'user' || turn.role === 'assistant') &&
+        typeof turn.content === 'string' &&
+        turn.content.trim() !== '',
+    )
+    .map((turn) => ({ role: turn.role, content: turn.content.slice(0, 4000) }))
+
+  if (messages.length === 0) return null
+  if (inFlight >= config.llm.maxConcurrent) return null
+
+  // THE SLOT IS TAKEN HERE AND RELEASED IN THE finally, WITH NOTHING BETWEEN
+  // THEM THAT CAN THROW.
+  //
+  // WHAT THIS FIXES. The increment used to be followed by `const startedAt =
+  // now()` BEFORE the try - and `now` was never defined in this function's
+  // scope, unlike triageWithLlmInner and proposeResolutionInner which both
+  // receive it as a parameter. So every call threw ReferenceError on the line
+  // after taking a slot, and the finally that would have released it had not
+  // been entered yet. Two failures compounding: the conversation never
+  // happened, and the counter leaked by one each time until it reached
+  // maxConcurrent, after which the gate above silently declined every
+  // subsequent call for the lifetime of the process.
+  //
+  // The shape below is the one the other two operations already use: a thin
+  // outer function that owns the slot, and an inner one that does the work and
+  // takes its own clock. Nothing between `inFlight += 1` and `try` means
+  // nothing can leak a slot.
+  inFlight += 1
+  try {
+    // `return await`, not `return`: the finally must run when the work has
+    // actually settled, not when the promise is handed back.
+    return await converseWithLlmInner({ system, messages }, options)
+  } finally {
+    inFlight -= 1
+    if (inFlight < config.llm.maxConcurrent) saturated = false
+  }
+}
+
+/**
+ * One conversational turn. The slot is already held by the caller above.
+ *
+ * `now` is injected with a Date.now default, exactly as triageWithLlmInner and
+ * proposeResolutionInner take theirs, so a test can assert the measured
+ * latency instead of guessing at wall-clock timing.
+ */
+async function converseWithLlmInner(
+  { system, messages },
+  { now = Date.now, temperature, maxTokens } = {},
+) {
+  try {
+    // Inside the try, so a caller that injects a broken clock degrades to "no
+    // reply" like every other failure here rather than throwing out of a
+    // function documented never to throw.
+    const startedAt = now()
+    const url = `${config.llm.baseUrl}/chat/completions`
+    const init = {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.llm.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.llm.model,
+        // Warmer than triage (0.2) because this is prose for a person to read,
+        // and still low enough that the model stays close to what it was told.
+        temperature: typeof temperature === 'number' ? temperature : 0.4,
+        // The tightest of the three ceilings: this is the only call a person
+        // waits on in real time.
+        //
+        // A CALLER MAY ASK FOR LESS, NEVER MORE. A turn whose whole job is to
+        // ask one question does not need the ceiling a free-form explanation
+        // needs, and on this hardware every token is about a sixth of a second
+        // of someone's time. Math.min is the guard: an over-large request from
+        // a caller cannot raise the ceiling this module set.
+        max_tokens: conversationCeiling(maxTokens),
+        keep_alive: KEEP_ALIVE,
+        messages: [{ role: 'system', content: system }, ...messages],
+      }),
+    }
+
+    const response = await requestOnce(url, init, config.llm.timeoutMs)
+    if (!response.ok) return null
+
+    const data = await response.json()
+    const latencyMs = now() - startedAt
+
+    const content = data?.choices?.[0]?.message?.content
+    const text = typeof content === 'string' ? content.trim() : ''
+    // An empty answer is a failure, not a reply. Returning '' would let a
+    // caller render a blank bubble and call it a conversation.
+    if (text === '') return null
+
+    // PROSE IS REPORTED AS TRUNCATED, NOT DISCARDED - AND NEVER SILENTLY.
+    //
+    // The structured paths refuse a clipped answer because half a JSON object
+    // is nothing. Half an explanation is still an explanation, and throwing it
+    // away would leave a person who asked a long question with no reply at
+    // all. So the text is returned with the fact attached, and the caller
+    // decides what to tell them.
+    //
+    // What is NOT acceptable is handing back a sentence that stops mid-word as
+    // though it were complete, which is what an unreported `length` finish
+    // would be.
+    const truncated = wasTruncated(data)
+
+    return {
+      text: text.slice(0, MAX_CONVERSATION_CHARS),
+      truncated,
+      telemetry: Object.freeze({
+        model: config.llm.model,
+        latencyMs,
+        // Operational facts only: how the provider stopped and the ceiling it
+        // was given. Neither carries a word of what was said.
+        finishReason: data?.choices?.[0]?.finish_reason ?? null,
+        // The ceiling ACTUALLY APPLIED, which a caller may have lowered. The
+        // constant would be a lie on any turn that asked for less, and the
+        // whole value of recording a ceiling next to a `length` finish is
+        // knowing which ceiling was hit.
+        outputLimit: conversationCeiling(maxTokens),
+        ...readTokenUsage(data.usage),
+      }),
+    }
+  } catch {
+    // Transport, timeout and parse failures all mean one thing to a caller:
+    // there is no reply. The reason never reaches a user.
+    //
+    // No finally here any more: the concurrency slot belongs to
+    // converseWithLlm, which releases it whatever this function does.
+    return null
   }
 }

@@ -10,6 +10,7 @@ import NewGrievance from './pages/NewGrievance'
 import Agents from './pages/Agents'
 import Analytics from './pages/Analytics'
 import ReviewQueue from './pages/ReviewQueue'
+import OfficerManagement from './pages/OfficerManagement'
 import Login from './pages/auth/Login'
 import Register from './pages/auth/Register'
 import UserLayout from './user/UserLayout'
@@ -22,7 +23,9 @@ import UserNotifications from './user/UserNotifications'
 import UserProfile from './user/UserProfile'
 import OfficerHome from './officer/OfficerHome'
 import OfficerDuplicates from './officer/OfficerDuplicates'
+import OfficerAssistant from './officer/OfficerAssistant'
 import OfficerInsights from './officer/OfficerInsights'
+import OfficerProfile from './officer/OfficerProfile'
 import OfficerProposals from './officer/OfficerProposals'
 
 export default function App() {
@@ -64,8 +67,21 @@ export default function App() {
                 is an HTTP call that no trace can show - so this screen is the
                 only place a human decision is visible at all.
               */}
+              {/*
+                The copilot. Inside the officer subtree, so RequireAuth
+                rejects a citizen or an admin, and /api/officer-chat is
+                mounted behind requireRole('officer') independently.
+              */}
+              <Route path="assistant" element={<OfficerAssistant />} />
               <Route path="proposals" element={<OfficerProposals />} />
               <Route path="insights" element={<OfficerInsights />} />
+              {/*
+                The officer's own account. Built on PATCH /api/auth/profile and
+                PATCH /api/auth/password, which already exist and are already
+                authorised for any signed-in user - no new route and no widened
+                scope. Inside the officer subtree like the rest.
+              */}
+              <Route path="profile" element={<OfficerProfile />} />
             </Route>
             {/* Existing admin dashboard — unchanged, now behind an admin session. */}
             <Route element={<RequireAuth role="admin" />}>
@@ -75,6 +91,13 @@ export default function App() {
                 <Route path="grievances/new" element={<NewGrievance />} />
                 <Route path="grievances/:id" element={<GrievanceDetail />} />
                 <Route path="review-queue" element={<ReviewQueue />} />
+                {/*
+                  Officer accounts. Inside the admin subtree, so RequireAuth
+                  already rejects an officer or a citizen here - and the API it
+                  calls is mounted behind requireAdmin, so the server refuses
+                  them a second time regardless of what this guard does.
+                */}
+                <Route path="officers" element={<OfficerManagement />} />
                 <Route path="agents" element={<Agents />} />
                 <Route path="analytics" element={<Analytics />} />
               </Route>

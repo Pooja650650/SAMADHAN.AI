@@ -436,7 +436,21 @@ describe('llm: telemetry', () => {
 
   it('reports no token counts at all when the provider sends none', async () => {
     const result = await call({}, replyWith(GOOD))
-    assert.deepEqual(Object.keys(result.telemetry).sort(), ['latencyMs', 'model'])
+
+    // THE POINT OF THIS ASSERTION IS THE ABSENCE OF TOKEN COUNTS, and that is
+    // unchanged. What the set now also contains is finishReason and
+    // outputLimit, added with the output ceilings: how the provider stopped,
+    // and the ceiling it was given. Both are facts about the call rather than
+    // about its content, which is the line this telemetry has always drawn.
+    //
+    // Still an exact set, deliberately. A loose check would let a prompt or a
+    // completion be added here later without anything objecting.
+    assert.deepEqual(Object.keys(result.telemetry).sort(), [
+      'finishReason',
+      'latencyMs',
+      'model',
+      'outputLimit',
+    ])
     assert.equal('promptTokens' in result.telemetry, false, 'a missing count must stay missing, not become 0')
   })
 
@@ -453,12 +467,37 @@ describe('llm: telemetry', () => {
     for (const secret of ['Pothole on Lane 4', 'bus stop', 'Ward 7', GOOD.summary]) {
       assert.ok(!serialised.includes(secret), `telemetry leaked: ${secret}`)
     }
+    // A CLOSED ALLOWLIST, AND IT STAYS CLOSED. Every key here is a fact about
+    // the call - which model, how long, how many tokens the provider counted,
+    // how it stopped and the ceiling it was given. None of them can carry a
+    // word of the complaint or of the model's answer.
+    //
+    // finishReason and outputLimit joined the set with the output ceilings.
+    // finishReason is one of the provider's own enum values ('stop',
+    // 'length'); outputLimit is an integer from OUTPUT_LIMITS. Adding anything
+    // that is not of that kind must fail here.
     for (const key of Object.keys(result.telemetry)) {
       assert.ok(
-        ['model', 'latencyMs', 'promptTokens', 'completionTokens', 'totalTokens'].includes(key),
+        [
+          'model',
+          'latencyMs',
+          'promptTokens',
+          'completionTokens',
+          'totalTokens',
+          'finishReason',
+          'outputLimit',
+        ].includes(key),
         `unexpected telemetry key: ${key}`,
       )
     }
+
+    // And the two new ones are the shapes claimed above, not free text that
+    // could have come from the model.
+    if (result.telemetry.finishReason !== null) {
+      assert.equal(typeof result.telemetry.finishReason, 'string')
+      assert.ok(result.telemetry.finishReason.length <= 24, 'a finish reason is an enum, not prose')
+    }
+    assert.equal(typeof result.telemetry.outputLimit, 'number')
   })
 
   it('PRIVACY: the result carries no prompt or raw completion', async () => {

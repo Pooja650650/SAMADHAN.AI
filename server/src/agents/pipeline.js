@@ -68,8 +68,9 @@ async function classify(input, options, trace = null, parentSpanId = null) {
           parentSpanId,
           startMs: startedAt,
           endMs: Date.now(),
-          // telemetry holds only the model name, measured latency and
-          // provider-reported token counts. No prompt, no completion.
+          // telemetry holds only the model name, measured latency,
+          // provider-reported token counts, how the provider stopped and the
+          // output ceiling it was given. No prompt, no completion.
           //
           // The handoff codes say WHO ran this, not what was said: the triage
           // agent delegated classification to the model provider. Nothing of
