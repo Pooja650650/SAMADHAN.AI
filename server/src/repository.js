@@ -213,7 +213,7 @@ function attachTimeline(grievance, timeline = null) {
 export function listGrievances(filters = {}) {
   const clauses = []
   const params = []
-  const { status, priority, category, q, userId } = filters
+  const { status, priority, category, q, userId, departmentId, limit, offset } = filters
 
   // 'escalated' is a DERIVED indicator, not a column value.
   //
@@ -233,6 +233,19 @@ export function listGrievances(filters = {}) {
   if (userId) {
     clauses.push('user_id = ?')
     params.push(userId)
+  }
+  // DEPARTMENT SCOPE, APPLIED IN SQL exactly as ownership is.
+  //
+  // `department_id = ?` EXCLUDES NULL, and that is the intended behaviour, not
+  // an oversight: a grievance with no department was never routed to one, so it
+  // belongs to no department's queue. Fail closed. Legacy rows predating the
+  // official datasets are NULL (data/migrations.js:158) and stay invisible here.
+  //
+  // The caller passes the id from the authenticated session. Nothing in this
+  // function reads a request, so a forged parameter cannot reach it.
+  if (departmentId) {
+    clauses.push('department_id = ?')
+    params.push(departmentId)
   }
   if (status && !filterByDerivedEscalation) {
     clauses.push('status = ?')
@@ -255,15 +268,48 @@ export function listGrievances(filters = {}) {
   }
 
   const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''
-  const rows = db.prepare(`SELECT * FROM grievances${where} ORDER BY created_at DESC`).all(...params)
+
+  // PAGINATION IS OPTIONAL, AND OFF UNLESS ASKED FOR. Every existing caller -
+  // the admin list and the citizen's own list - passes neither, so their SQL is
+  // byte-identical to what it was.
+  //
+  // IT CANNOT BE APPLIED IN SQL WHEN THE ESCALATION FILTER IS IN PLAY. That
+  // filter runs in JavaScript, after attachTimeline, because escalation is
+  // derived rather than stored. A SQL LIMIT would therefore count rows that the
+  // filter is about to discard and hand back a page short of its own size - or
+  // empty, while later pages still had matches. So the slice happens after the
+  // filter instead, on the filtered array, and the two orderings agree because
+  // both preserve created_at DESC.
+  const paginate = Number.isInteger(limit) && limit >= 0
+  const from = Number.isInteger(offset) && offset > 0 ? offset : 0
+  const sqlPaging = paginate && !filterByDerivedEscalation ? ` LIMIT ? OFFSET ?` : ''
+  const sqlParams = sqlPaging ? [...params, limit, from] : params
+
+  const rows = db
+    .prepare(`SELECT * FROM grievances${where} ORDER BY created_at DESC${sqlPaging}`)
+    .all(...sqlParams)
   const grievances = rows.map((row) => attachTimeline(mapRow(row)))
 
   // Ownership and every other filter have already been applied in SQL, so this
   // narrows that result and can never widen it: a citizen still sees only
   // their own rows. Array order is preserved, so created_at DESC still holds.
-  return filterByDerivedEscalation
-    ? grievances.filter((grievance) => grievance.escalated === true)
-    : grievances
+  if (!filterByDerivedEscalation) return grievances
+
+  const escalated = grievances.filter((grievance) => grievance.escalated === true)
+  return paginate ? escalated.slice(from, from + limit) : escalated
+}
+
+/**
+ * How many grievances a filter matches, ignoring pagination.
+ *
+ * Exists so a paginated caller can report a total without reading every page.
+ * It reuses listGrievances rather than re-expressing the WHERE clause, because
+ * a second copy of the ownership and department rules could drift from the
+ * first - and the escalation filter is not expressible in SQL at all.
+ */
+export function countGrievancesMatching(filters = {}) {
+  const { limit: _limit, offset: _offset, ...rest } = filters
+  return listGrievances(rest).length
 }
 
 export function getGrievance(id) {

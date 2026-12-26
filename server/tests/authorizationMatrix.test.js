@@ -39,6 +39,7 @@ const { authRouter } = await import('../src/routes/auth.js')
 const { chatRouter } = await import('../src/routes/chat.js')
 const { duplicatesRouter } = await import('../src/routes/duplicates.js')
 const { grievancesRouter } = await import('../src/routes/grievances.js')
+const { myDepartmentRouter } = await import('../src/routes/myDepartment.js')
 const { knowledgeRouter } = await import('../src/routes/knowledge.js')
 const { insightsRouter } = await import('../src/routes/insights.js')
 const { proposalsRouter } = await import('../src/routes/proposals.js')
@@ -64,6 +65,9 @@ const MOUNTS = [
   { base: '/api/my', probe: '/summary', allow: ['citizen'] },
   { base: '/api/chat', probe: '/status', allow: ['citizen'] },
   { base: '/api/officer-chat', probe: '/status', allow: ['officer'] },
+  // The officer's own department case list. OFFICER ONLY - an admin is refused
+  // here on purpose and uses /api/grievances, which has no department limit.
+  { base: '/api/my-department', probe: '/grievances', allow: ['officer'] },
   { base: '/api/grievances', probe: '/', allow: ['admin'] },
   { base: '/api/agents', probe: '/', allow: ['admin'] },
   { base: '/api/analytics', probe: '/summary', allow: ['admin'] },
@@ -83,6 +87,7 @@ const ROUTERS = {
   '/api/my': myRouter,
   '/api/chat': chatRouter,
   '/api/officer-chat': officerChatRouter,
+  '/api/my-department': myDepartmentRouter,
   '/api/grievances': grievancesRouter,
   '/api/agents': agentsRouter,
   '/api/analytics': analyticsRouter,
@@ -101,6 +106,7 @@ const GUARDS = {
   '/api/my': [requireAuth, requireRole('citizen')],
   '/api/chat': [requireAuth, requireRole('citizen')],
   '/api/officer-chat': [requireAuth, requireRole('officer')],
+  '/api/my-department': [requireAuth, requireRole('officer')],
   '/api/grievances': [requireAuth, requireAdmin],
   '/api/agents': [requireAuth, requireAdmin],
   '/api/analytics': [requireAuth, requireAdmin],

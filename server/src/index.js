@@ -19,6 +19,7 @@ import { createMasterRouters } from './routes/master.js'
 import { insightsRouter } from './routes/insights.js'
 import { proposalsRouter } from './routes/proposals.js'
 import { myRouter } from './routes/my.js'
+import { myDepartmentRouter } from './routes/myDepartment.js'
 import { officerChatRouter } from './routes/officerChat.js'
 import { officersRouter } from './routes/officers.js'
 import { createRateLimiter, rateLimit, securityHeaders } from './rateLimit.js'
@@ -138,6 +139,13 @@ app.use('/api/chat', requireAuth, requireRole('citizen'), chatRouter)
 // Admins are excluded deliberately - the context queries are department-scoped
 // and an admin has no department to scope them to.
 app.use('/api/officer-chat', requireAuth, requireRole('officer'), officerChatRouter)
+
+// The officer's own department case list. OFFICER ONLY, and a separate mount
+// from /api/grievances for the same reason /api/officer-chat is separate from
+// /api/chat: that router is admin-only and carries routes that CHANGE a case,
+// so widening its role would widen all of them. An admin is refused here and
+// keeps using /api/grievances, which answers without a department limit.
+app.use('/api/my-department', requireAuth, requireRole('officer'), myDepartmentRouter)
 
 // Admin dashboard APIs now require an admin bearer token.
 app.use('/api/grievances', requireAuth, requireAdmin, grievancesRouter)

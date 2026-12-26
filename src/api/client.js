@@ -233,6 +233,15 @@ export const api = {
   // Admin and officer both reach these; the SERVER decides what each may do.
   // `actionable` in the response is advisory for rendering only - submitting a
   // decision is re-authorised from the database on every request.
+  // The officer's OWN department case list, whatever state a case is in.
+  //
+  // NO departmentId IS SENT. The server takes the scope from the session
+  // (routes/myDepartment.js), so passing one here would be ignored at best and
+  // misleading at worst - it would read as though the page chose the scope.
+  // The envelope is kept because `meta` carries total/hasMore for paging.
+  listMyDepartmentGrievances: (filters = {}) =>
+    request(`/my-department/grievances${toQuery(filters)}`, { envelope: true }),
+
   // Officer: their own department. Admin: every department, read-only.
   getPendingDuplicates: () => request('/duplicates/pending'),
 

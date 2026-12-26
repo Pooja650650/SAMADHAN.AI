@@ -248,6 +248,35 @@ describe('officer creation is admin-only', () => {
     })
   })
 
+  it('MULTIPLE OFFICERS MAY SHARE ONE DEPARTMENT', async () => {
+    // A department is a team, not a seat. `users` is UNIQUE on email only
+    // (src/db.js:89-91) and department_id carries no uniqueness constraint, so
+    // nothing should refuse a second officer for the same department - and the
+    // department-scoped queues, which key on department_id alone, serve both.
+    await withServer(async (base) => {
+      const first = await send(base, '/api/officers', {
+        method: 'POST',
+        token: admin.token,
+        body: OFFICER_BODY,
+      })
+      assert.equal(first.status, 201)
+
+      const second = await send(base, '/api/officers', {
+        method: 'POST',
+        token: admin.token,
+        // Same department, different person.
+        body: { ...OFFICER_BODY, name: 'Second Officer', email: 'second.officer@example.invalid' },
+      })
+      assert.equal(second.status, 201, 'a department may have more than one officer')
+
+      const a = (await first.json()).data
+      const b = (await second.json()).data
+      assert.equal(a.departmentId, 'D01')
+      assert.equal(b.departmentId, 'D01')
+      assert.notEqual(a.id, b.id, 'each officer is a distinct account')
+    })
+  })
+
   it('no password hash or credential is ever returned', async () => {
     await withServer(async (base) => {
       const raw = await (
