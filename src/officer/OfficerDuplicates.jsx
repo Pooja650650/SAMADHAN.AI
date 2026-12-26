@@ -21,7 +21,18 @@ import { useAuth } from '../context/useAuth'
 // whether a decision already stands. See routes/duplicates.js.
 // ---------------------------------------------------------------------------
 
-const NO_DEPARTMENT = 'Department not assigned — decision unavailable.'
+// WHY THIS IS NOT "DEPARTMENT NOT ASSIGNED" ANY MORE.
+//
+// The server distinguishes two refusals - a side with no department at all
+// ("Department not assigned"), and a pair belonging to someone else ("This
+// case belongs to another department"). The response collapses both into the
+// single boolean `departmentResolved`, so this one line stood in for both, and
+// a pair that was plainly assigned to another department was reported to the
+// officer as unassigned.
+//
+// Rather than invent a distinction the payload does not carry, this says the
+// thing that is true in BOTH cases: the pair is not this officer's to decide.
+const NO_DEPARTMENT = 'Not your department — decision unavailable.'
 
 /** A key that makes a retry idempotent rather than a second decision. */
 function newRequestKey() {

@@ -216,6 +216,14 @@ describe('M2-T1: only an officer of the owning department may decide', () => {
       })
       assert.equal(res.status, 403, 'approving is departmental work')
       assert.equal(getProposalState(id).decided, false)
+
+      // AND THE REFUSAL NAMES WHAT IT REFUSED. The guard is shared with the
+      // duplicate route, and used to tell an admin refused on a RESOLUTION
+      // PROPOSAL that only an officer may decide a "duplicate suggestion" -
+      // the right answer describing the wrong object.
+      const body = await res.json()
+      assert.match(body.error, /resolution proposal/i, body.error)
+      assert.ok(!/duplicate/i.test(body.error), `names the wrong object: ${body.error}`)
     })
   })
 

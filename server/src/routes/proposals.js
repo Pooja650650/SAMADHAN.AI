@@ -176,14 +176,19 @@ proposalsRouter.get('/:grievanceId', (req, res) => {
  */
 proposalsRouter.post(
   '/:grievanceId/decision',
-  requireOfficerForDepartments((req) => {
-    const grievanceId = clean(req.params.grievanceId, 48)
-    const departmentId = getGrievanceDepartmentId(grievanceId)
-    if (departmentId === null) {
-      throw new HttpError(404, 'Grievance not found.')
-    }
-    return [departmentId]
-  }),
+  requireOfficerForDepartments(
+    (req) => {
+      const grievanceId = clean(req.params.grievanceId, 48)
+      const departmentId = getGrievanceDepartmentId(grievanceId)
+      if (departmentId === null) {
+        throw new HttpError(404, 'Grievance not found.')
+      }
+      return [departmentId]
+    },
+    // What this route decides. The guard is shared with the duplicate route,
+    // which would otherwise refuse an admin here by naming a duplicate.
+    { subject: 'resolution proposal' },
+  ),
   (req, res) => {
     const grievanceId = clean(req.params.grievanceId, 48)
     const body = req.body ?? {}

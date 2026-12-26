@@ -31,7 +31,12 @@ const requireAuth = read(path.join('auth', 'RequireAuth.jsx'))
 const roles = read(path.join('auth', 'roles.js'))
 const app = read('App.jsx')
 
-const EXACT_NULL_DEPARTMENT_MESSAGE = 'Department not assigned — decision unavailable.'
+// The officer-facing sentence when a pair cannot be decided here. It used to
+// read "Department not assigned", which was wrong for the far more common
+// reason - the pair belongs to ANOTHER department, which is plainly assigned.
+// The payload carries one boolean for both reasons, so the wording now states
+// what is true either way.
+const EXACT_NULL_DEPARTMENT_MESSAGE = 'Not your department — decision unavailable.'
 
 describe('role routing cannot strand an officer', () => {
   it('every role has a home, and the officer home is the officer area', () => {

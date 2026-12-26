@@ -145,11 +145,18 @@ export function isRole(value) {
  * established that the record exists, and pretending otherwise would make a
  * legitimate authorization failure indistinguishable from a typo.
  */
-export function requireOfficerForDepartments(resolveDepartments) {
+export function requireOfficerForDepartments(resolveDepartments, { subject } = {}) {
+  // WHAT IS BEING DECIDED, so the refusal names it. This guard is shared by the
+  // duplicate route and the proposal route, and the message used to say
+  // "duplicate suggestion" in both - so an admin refused on a RESOLUTION
+  // PROPOSAL was told about a duplicate. The authorization was right; the
+  // sentence described the wrong object.
+  const decided = typeof subject === 'string' && subject.trim() !== '' ? subject.trim() : 'duplicate suggestion'
+
   return (req, res, next) => {
     if (!req.user) throw new HttpError(401, 'Please sign in to continue.')
     if (req.user.role !== ROLES.OFFICER) {
-      throw new HttpError(403, 'Only a department officer can decide a duplicate suggestion.')
+      throw new HttpError(403, `Only a department officer can decide a ${decided}.`)
     }
 
     const own = typeof req.user.departmentId === 'string' ? req.user.departmentId.trim() : ''
