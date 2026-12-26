@@ -193,6 +193,7 @@ const CONFIRMATIONS = Object.freeze([
   'okay submit',
   'haan',
   'han',
+  'hoy',
   'haan bhejo',
   'theek hai',
   'thik hai',
