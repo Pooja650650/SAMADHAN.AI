@@ -130,8 +130,26 @@ export function assessGrievance(input, deps, options = {}) {
     categoryMatchedOn: category.matchedOn,
     categoryMatchConfidence: category.confidence, // provenance only, NOT gate input
     categoryCandidates: category.candidates,
+    // NO SUBCATEGORY IS EVER INVENTED. When the category is unresolved the
+    // subcategory is genuinely unknown, and it stays null.
     subcategory: policySource === null ? null : readSubcategory(deps, categoryId),
-    departmentId: policySource === null ? null : readDepartmentId(deps, categoryId),
+
+    // A RESOLVED CATEGORY NAMES ITS OWN DEPARTMENT, exactly as before.
+    //
+    // When it did NOT resolve, the resolver may still have established the
+    // department: an ambiguity between sibling rows of one category - "Water
+    // Supply / low pressure" against "/ contamination" - leaves the SUBCATEGORY
+    // undetermined while every candidate reports to the same department. The
+    // complaint used to lose that department too, which left it matching no
+    // department-scoped officer queue at all.
+    //
+    // This changes visibility, never authority. `enforceable` below still
+    // requires a resolved categoryId, the gate still sees an unknown category,
+    // and G4c still sends the case to a human.
+    departmentId:
+      policySource === null
+        ? (category.departmentId ?? null)
+        : readDepartmentId(deps, categoryId),
 
     // priority and confidence
     priority: priority.value,

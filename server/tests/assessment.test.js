@@ -144,6 +144,104 @@ describe('assessment: free text can only use the keyword tier (Option D)', () =>
 })
 
 // ===========================================================================
+// Same-department ambiguity — the department survives an unresolved category
+// ===========================================================================
+
+describe('assessment: an ambiguous category still reaches the right department', () => {
+  // The symptom this fixes: a complaint that plainly belongs to one department
+  // was left with department_id NULL, so it matched no department-scoped
+  // officer queue. The queues scope on grievances.department_id, which this
+  // assessment writes.
+  const ambiguous = () =>
+    assessGrievance(
+      base({
+        title: 'No water supply',
+        description: 'There has been no water supply in our area for four days.',
+      }),
+      deps,
+      { now: at(1) },
+    )
+
+  it('THE DEPARTMENT IS RESOLVED EVEN THOUGH THE CATEGORY IS NOT', () => {
+    const out = ambiguous()
+    assert.equal(out.categoryMatchedOn, MATCHED_ON.AMBIGUOUS)
+    assert.equal(out.categoryId, null, 'no category id is invented')
+    assert.equal(out.departmentId, 'D002')
+  })
+
+  it('AND NO SUBCATEGORY IS INVENTED', () => {
+    assert.equal(ambiguous().subcategory, null)
+  })
+
+  it('POLICY IS NOT WEAKENED: still G4c, still human review, still observe-only', () => {
+    const out = ambiguous()
+    assert.equal(out.ruleId, 'G4c')
+    assert.equal(out.decision, 'HUMAN_REVIEW')
+    assert.equal(out.requiresHumanReview, true)
+    assert.equal(out.enforceable, false, 'an unresolved category is never enforceable')
+    assert.equal(out.observeOnly, true)
+  })
+
+  it('and candidates that span two departments still route nowhere', () => {
+    const out = assessGrievance(
+      base({
+        title: 'Welfare concern',
+        description: 'A woman safety and child protection welfare concern.',
+      }),
+      deps,
+      { now: at(1) },
+    )
+    assert.equal(out.categoryMatchedOn, MATCHED_ON.AMBIGUOUS)
+    assert.equal(out.categoryId, null)
+    assert.equal(out.departmentId, null, 'D017 and D018 disagree, so nothing is routed')
+  })
+
+  it('A RESOLVED CATEGORY STILL TAKES ITS DEPARTMENT FROM THE LOOKUPS', () => {
+    const out = assessGrievance(
+      base({
+        title: 'Irregular supply',
+        description: 'Water supply is irregular and the pressure is very low.',
+      }),
+      deps,
+      { now: at(1) },
+    )
+    assert.equal(out.categoryMatchedOn, MATCHED_ON.KEYWORD)
+    assert.equal(out.categoryId, 'C004')
+    assert.equal(out.departmentId, 'D002')
+    assert.equal(out.enforceable, true, 'a resolved category is enforceable as before')
+  })
+
+  it('A SENSITIVE CANDIDATE IN THE TIE CHANGES NO POLICY OUTCOME', () => {
+    // C010 is sensitive and shares D005 with C009. The case reaches D005 so an
+    // officer can see it, and every protection still holds: no category, no
+    // subcategory, not enforceable, and still human review under G4c.
+    const out = assessGrievance(
+      base({
+        title: 'Street lighting problem',
+        description: 'Street lighting and electricity are both affected in our lane.',
+      }),
+      deps,
+      { now: at(1) },
+    )
+    assert.equal(out.categoryMatchedOn, MATCHED_ON.AMBIGUOUS)
+    assert.equal(out.categoryId, null, 'the sensitive category is never resolved')
+    assert.equal(out.subcategory, null)
+    assert.equal(out.departmentId, 'D005')
+    assert.equal(out.ruleId, 'G4c')
+    assert.equal(out.decision, 'HUMAN_REVIEW')
+    assert.equal(out.enforceable, false, 'never enforceable through the fallback')
+    assert.equal(out.observeOnly, true)
+  })
+
+  it('and an unusable lookup store still yields no department', () => {
+    const out = assessGrievance(base(), { lookups: emptyLookups() }, { now: at(1) })
+    assert.equal(out.categoryId, null)
+    assert.equal(out.departmentId, null)
+    assert.equal(out.enforceable, false)
+  })
+})
+
+// ===========================================================================
 // D1 — observe-only
 // ===========================================================================
 

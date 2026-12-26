@@ -355,6 +355,123 @@ describe('categoryResolver: keyword matching', () => {
 })
 
 // ===========================================================================
+// Same-department ambiguity — the department survives an unresolved category
+// ===========================================================================
+
+describe('categoryResolver: an ambiguous tie still names a shared department', () => {
+  // WHY THIS EXISTS. Sibling rows of one category tie on the category's own
+  // words - "Water Supply / pipeline leakage" against "/ irregular supply" and
+  // "/ water quality" all score identically on "water supply". The category was
+  // left unresolved, which is honest, but the DEPARTMENT went with it, and the
+  // complaint then matched no department-scoped officer queue at all.
+  //
+  // Those three rows are all D002. The subcategory was undetermined; the
+  // department never was.
+  const resolveText = (text) => resolveCategoryFromUntrustedText({ description: text }, { lookups })
+
+  it('WATER SUPPLY: C003/C004/C005 are ambiguous but all report to D002', () => {
+    const out = resolveText('There has been no water supply in our area for four days.')
+    assert.equal(out.matchedOn, MATCHED_ON.AMBIGUOUS)
+    assert.equal(out.categoryId, null, 'the category genuinely is undetermined')
+    assert.equal(out.confidence, null)
+    assert.deepEqual([...out.candidates], ['C003', 'C004', 'C005'])
+    assert.equal(out.departmentId, 'D002')
+  })
+
+  it('SANITATION: C006/C007 are ambiguous but both report to D003', () => {
+    const out = resolveText('Garbage and waste are not being collected in our sanitation ward.')
+    assert.equal(out.matchedOn, MATCHED_ON.AMBIGUOUS)
+    assert.equal(out.categoryId, null)
+    assert.deepEqual([...out.candidates], ['C006', 'C007'])
+    assert.equal(out.departmentId, 'D003')
+  })
+
+  it('ROADS: C001/C002 are ambiguous but both report to D001', () => {
+    const out = resolveText('The roads and infrastructure in our ward are in bad condition.')
+    assert.equal(out.matchedOn, MATCHED_ON.AMBIGUOUS)
+    assert.equal(out.categoryId, null)
+    assert.deepEqual([...out.candidates], ['C001', 'C002'])
+    assert.equal(out.departmentId, 'D001')
+  })
+
+  it('CANDIDATES THAT SPAN TWO DEPARTMENTS YIELD NO DEPARTMENT', () => {
+    // C017 is D017 and C018 is D018. Routing either way would be a guess, so
+    // the answer is no department at all - the behaviour before this change.
+    const out = resolveText('A woman safety and child protection welfare concern.')
+    assert.equal(out.matchedOn, MATCHED_ON.AMBIGUOUS)
+    assert.equal(out.categoryId, null)
+    assert.deepEqual([...out.candidates], ['C017', 'C018'])
+    assert.equal(out.departmentId, null, 'disagreeing candidates must not be routed')
+  })
+
+  it('A RESOLVED CATEGORY IS COMPLETELY UNCHANGED', () => {
+    // The single-match path must not acquire a department from this branch;
+    // the caller reads it from the lookups, as it always did.
+    const out = resolveText('Water supply is irregular and the pressure is very low.')
+    assert.equal(out.matchedOn, MATCHED_ON.KEYWORD)
+    assert.equal(out.categoryId, 'C004')
+    assert.equal(out.confidence, 61)
+    assert.equal(out.departmentId, null)
+  })
+
+  it('and a non-match is unchanged too', () => {
+    const out = resolveText('There is a problem in my area, please help.')
+    assert.equal(out.matchedOn, MATCHED_ON.NONE)
+    assert.equal(out.categoryId, null)
+    assert.equal(out.departmentId, null)
+  })
+
+  it('A SENSITIVE CANDIDATE MAY CONTRIBUTE ITS DEPARTMENT, BUT IS NEVER RESOLVED', () => {
+    // C010 "Exposed wire / electrical hazard" is sensitive and sits in D005
+    // beside the non-sensitive C009. A tie between them reports D005 - the
+    // department both agree on - and still resolves no category at all.
+    const out = resolveText('Street lighting and electricity are both affected in our lane.')
+    assert.equal(out.matchedOn, MATCHED_ON.AMBIGUOUS)
+    assert.equal(out.categoryId, null, 'the sensitive row must never become the category')
+    assert.equal(out.confidence, null)
+    assert.deepEqual([...out.candidates], ['C009', 'C010'])
+    assert.equal(out.departmentId, 'D005')
+  })
+
+  it('the same holds for Public Health Services, where C030 is sensitive', () => {
+    const out = resolveText('A public health services concern at the centre in our ward.')
+    assert.equal(out.matchedOn, MATCHED_ON.AMBIGUOUS)
+    assert.equal(out.categoryId, null)
+    assert.deepEqual([...out.candidates], ['C011', 'C030'])
+    assert.equal(out.departmentId, 'D004')
+  })
+
+  it('SAFETY RULE 2 IS UNTOUCHED: a sensitive row that wins outright is refused', () => {
+    // This is the path the department fallback does NOT run on. The sensitive
+    // row is the single best match, so categoryResolver.js:322 refuses it with
+    // NONE - and because it is a refusal and not a tie, no department is
+    // reported either.
+    for (const text of [
+      'There is a confidential medical service access concern.',
+      'An exposed wire is a serious electrical hazard here.',
+    ]) {
+      const out = resolveText(text)
+      assert.equal(out.matchedOn, MATCHED_ON.NONE, text)
+      assert.equal(out.categoryId, null, text)
+      assert.equal(out.departmentId, null, text)
+    }
+  })
+
+  it('KNOWN GAP, PINNED: Devanagari and Hinglish resolve to nothing here', () => {
+    // The row tokens come from the ENGLISH category master, so a Marathi,
+    // Hindi or Roman-Hinglish complaint shares no vocabulary with any row.
+    // agents/triage.js handles those for the DISPLAY taxonomy; this resolver
+    // does not, and nothing in this change alters that.
+    for (const text of ['मला पाणी येत नाही', 'नल में पानी नहीं आ रहा है', 'paani nahi aa raha hai']) {
+      const out = resolveText(text)
+      assert.equal(out.matchedOn, MATCHED_ON.NONE, text)
+      assert.equal(out.categoryId, null, text)
+      assert.equal(out.departmentId, null, text)
+    }
+  })
+})
+
+// ===========================================================================
 // Lookups unavailable, malformed, hostile
 // ===========================================================================
 
@@ -494,13 +611,30 @@ describe('categoryResolver: contract', () => {
     for (const r of results) assert.ok(allowed.includes(r.matchedOn), r.matchedOn)
   })
 
-  it('results and candidate arrays are frozen, with exactly four keys', () => {
+  it('results and candidate arrays are frozen, with exactly five keys', () => {
+    // `departmentId` is the fifth. It was added so that an AMBIGUOUS tie
+    // between sibling rows of one category can still name the department they
+    // all share; every other path reports null here and the caller reads the
+    // department from the lookups, as it always did.
     for (const r of results) {
       assert.equal(Object.isFrozen(r), true)
       assert.equal(Object.isFrozen(r.candidates), true)
       assert.deepEqual(Object.keys(r).sort(), [
-        'candidates', 'categoryId', 'confidence', 'matchedOn',
+        'candidates', 'categoryId', 'confidence', 'departmentId', 'matchedOn',
       ])
+    }
+  })
+
+  it('departmentId is a department id or null, and NEVER accompanies a resolved category', () => {
+    // The invariant that keeps this change narrow. A resolved category already
+    // names its department through the lookups; if this field ever became
+    // populated alongside a categoryId there would be two sources of truth for
+    // the same fact, and they could disagree.
+    for (const r of results) {
+      if (r.departmentId === null) continue
+      assert.match(r.departmentId, /^D\d{3}$/, r.departmentId)
+      assert.equal(r.categoryId, null, 'a resolved category must not carry departmentId')
+      assert.equal(r.matchedOn, MATCHED_ON.AMBIGUOUS)
     }
   })
 

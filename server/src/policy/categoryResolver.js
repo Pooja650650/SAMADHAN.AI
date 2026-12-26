@@ -98,12 +98,19 @@ const MIN_TOKEN_LENGTH = 3
 
 const EMPTY_CANDIDATES = Object.freeze([])
 
-const unresolved = (matchedOn, candidates = EMPTY_CANDIDATES) =>
+/**
+ * @param {string} matchedOn
+ * @param {readonly string[]} [candidates]
+ * @param {string|null} [departmentId] the department EVERY candidate shares,
+ *        when there is exactly one. Null in every other case.
+ */
+const unresolved = (matchedOn, candidates = EMPTY_CANDIDATES, departmentId = null) =>
   Object.freeze({
     categoryId: null,
     confidence: null,
     matchedOn,
     candidates: freezeIds(candidates),
+    departmentId,
   })
 
 /**
@@ -296,10 +303,19 @@ function keywordMatch(rows, text) {
   if (best.matched < MIN_KEYWORD_TOKENS) return unresolved(MATCHED_ON.NONE)
 
   // A tie, or anything close to one, is not a match.
+  //
+  // THE CATEGORY STAYS UNRESOLVED - that is honest, the subcategory really is
+  // undetermined - but the DEPARTMENT is reported when every candidate agrees
+  // on it. Nothing else about this branch changes: no category id, no
+  // confidence, the same candidate list, the same matchedOn.
   const tied = scored.filter((entry) => entry.score === best.score)
-  if (tied.length > 1) return unresolved(MATCHED_ON.AMBIGUOUS, tied.map((e) => idOf(e.row)))
+  if (tied.length > 1) {
+    const rows = tied.map((entry) => entry.row)
+    return unresolved(MATCHED_ON.AMBIGUOUS, rows.map(idOf), commonDepartmentOf(rows))
+  }
   if (runnerUp > 0 && best.score < runnerUp * KEYWORD_MARGIN_RATIO) {
-    return unresolved(MATCHED_ON.AMBIGUOUS, [idOf(best.row), idOf(scored[1].row)])
+    const rows = [best.row, scored[1].row]
+    return unresolved(MATCHED_ON.AMBIGUOUS, rows.map(idOf), commonDepartmentOf(rows))
   }
 
   // Safety rule 2: the weakest tier may never select a sensitive row.
@@ -333,7 +349,56 @@ function resolve(categoryId, matchedOn, rawConfidence, candidates) {
     confidence: confidence.value,
     matchedOn,
     candidates: freezeIds(candidates),
+    // Present on every result so the shape is uniform. A RESOLVED category
+    // already names its department through the lookups, and the caller reads
+    // it from there; this field exists for the ambiguous case below, where
+    // there is no category id to look anything up with.
+    departmentId: null,
   })
+}
+
+/**
+ * The department EVERY one of these rows reports to, or null.
+ *
+ * WHY THIS EXISTS. A tie between sibling rows of the SAME category - "Water
+ * Supply / low pressure", "/ contamination", "/ no supply" - left the complaint
+ * with no category and therefore no department, so it reached no officer queue
+ * at all. But those three rows are all department D002: the SUBCATEGORY was
+ * undetermined, the department never was.
+ *
+ * Returns null the moment anything is uncertain: a missing row, a missing or
+ * non-string department, or two candidates that disagree. Routing on a guess
+ * would be worse than not routing.
+ *
+ * A SENSITIVE CANDIDATE MAY CONTRIBUTE ITS DEPARTMENT, AND THAT IS DELIBERATE.
+ * Two groups in the official master mix sensitivities within one department -
+ * C009 with C010, and C011/C012 with C030 - so a tie there includes a sensitive
+ * row. What is reported is the DEPARTMENT the group agrees on, never the row:
+ *
+ *   - categoryId stays null, so the sensitive category is never resolved;
+ *   - enforceable stays false (agents/assessment.js), so it is never acted on;
+ *   - the gate still answers G4c / HUMAN_REVIEW;
+ *   - the sensitive policy flags are read through getPolicyFlags(categoryId),
+ *     which has no id to read, so no sensitive flag is ever asserted either.
+ *
+ * Safety rule 2 below is untouched and still governs the only path that can
+ * SELECT a row: a sensitive row that wins outright is refused with NONE.
+ * Withholding the department here would not protect anything - it would only
+ * keep the case out of the queue of the department that must handle it.
+ */
+function commonDepartmentOf(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return null
+
+  let shared = null
+  for (const row of rows) {
+    const id = isPlainObject(row) ? row.responsible_department_id : null
+    if (typeof id !== 'string') return null
+    const trimmed = id.trim()
+    if (trimmed === '') return null
+    if (shared === null) shared = trimmed
+    else if (shared !== trimmed) return null
+  }
+  return shared
 }
 
 function readLookups(deps) {
