@@ -374,6 +374,44 @@ describe('nothing on the officer dashboard is invented', () => {
 // Narrow screens
 // ===========================================================================
 
+describe('every officer page names itself for a screen reader', () => {
+  // EVERY OFFICER SCREEN OPENED AT <h2>. The card title is the first heading
+  // on the page, so a reader jumping between headings - one of the two main
+  // ways assistive technology navigates - was never told which page it had
+  // landed on. Visually hidden, because the card title already says it on
+  // screen; this is the same text for a different reader.
+  const pages = [
+    ['OfficerHome.jsx', 'Officer overview'],
+    ['OfficerAssistant.jsx', 'AI copilot'],
+    ['OfficerProposals.jsx', 'Resolution proposals'],
+    ['OfficerInsights.jsx', 'Delays and risk'],
+    ['OfficerDuplicates.jsx', 'Possible duplicates'],
+    ['OfficerProfile.jsx', 'My account'],
+  ]
+
+  for (const [file, title] of pages) {
+    it(`${file} has an h1`, () => {
+      const source = read(path.join('officer', file))
+      assert.match(source, /<h1 className="sr-only">/, `${file} needs an h1`)
+      assert.ok(source.includes(title), `${file} h1 should name the page`)
+    })
+  }
+
+  it('THE HEADING IS HIDDEN, NOT REMOVED', () => {
+    // sr-only keeps it in the accessibility tree while taking it out of the
+    // visual layout. Removing it from the DOM would defeat the purpose.
+    assert.match(css, /\.sr-only\s*\{[^}]*position:\s*absolute/)
+    assert.match(css, /\.sr-only\s*\{[^}]*clip:/)
+  })
+
+  it('and the insights page identifies its loading and error states too', () => {
+    // That page returns early for loading and failure; both returns need it.
+    const source = read(path.join('officer', 'OfficerInsights.jsx'))
+    const headings = source.match(/<h1 className="sr-only">/g) ?? []
+    assert.equal(headings.length, 2, 'both return paths')
+  })
+})
+
 describe('the elements that had no narrow-screen rules now have them', () => {
   it('officer-nav, insight-list, side-list and risk-pill are all addressed', () => {
     // Each of these carried no media query at all: fixed rows, nowrap flex and

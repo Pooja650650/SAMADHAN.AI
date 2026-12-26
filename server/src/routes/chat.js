@@ -95,6 +95,40 @@ function normalizeHistory(history) {
     .filter((item) => item.text)
 }
 
+// ---------------------------------------------------------------------------
+// PLACE NAMES THE PORTAL ALREADY KNOWS, read once and kept for a while.
+//
+// Used only to RECOGNISE a place the citizen typed - never to suggest one and
+// never to fill a field they left empty.
+//
+// WHY IT IS CACHED. This was read on EVERY citizen message: a SELECT DISTINCT
+// over the whole imported history, capped at a thousand rows, on the one path
+// a person waits on in real time. The list is reference data from a dataset
+// that changes only when one is imported, so re-reading it per keystroke-turn
+// bought nothing.
+//
+// A TTL RATHER THAN A PERMANENT MEMO, so a server that is running when a new
+// dataset is loaded picks the names up within a few minutes instead of never.
+// Best-effort throughout: a read failure yields an empty list, which is the
+// same behaviour as a portal with no history loaded at all - extraction falls
+// back to markers and ward numbers.
+const TALUKA_CACHE_MS = 5 * 60 * 1000
+let talukaCache = { names: [], readAt: 0 }
+
+function cachedTalukaNames(now = Date.now) {
+  const at = now()
+  if (talukaCache.names.length > 0 && at - talukaCache.readAt < TALUKA_CACHE_MS) {
+    return talukaCache.names
+  }
+  try {
+    const names = knownTalukaNames()
+    talukaCache = { names: Array.isArray(names) ? names : [], readAt: at }
+  } catch {
+    talukaCache = { names: [], readAt: at }
+  }
+  return talukaCache.names
+}
+
 function normalizeDraft(value) {
   if (!value || typeof value !== 'object') return null
   // Own-property check: a plain DEPARTMENT_BY_CATEGORY[value.category] test
@@ -184,8 +218,18 @@ chatRouter.get('/status', (req, res) => {
 })
 
 // POST /api/chat/message
-// The backend does not generate fake AI text. It forwards the conversation to
-// the configured n8n / AI-agent webhook and returns that workflow's reply.
+//
+// ONE CONVERSATION TURN. The backend does not generate fake AI text, and it no
+// longer depends on an external workflow to hold a conversation at all.
+//
+// The order below is the design. Intent is classified by shape, a status
+// lookup and a guidance answer are served from written sentences, and only a
+// question with no written answer reaches a model - which writes prose and is
+// never read back into the draft. An n8n webhook, when configured, takes the
+// place of the model, through the same validation.
+//
+// THIS ROUTE NEVER FILES A COMPLAINT. It returns a draft and, at most, the
+// fact that the citizen said yes; submission is a separate, explicit call.
 chatRouter.post('/message', async (req, res) => {
   const body = req.body ?? {}
   const message = clean(body.message, 2000)
@@ -328,17 +372,7 @@ chatRouter.post('/message', async (req, res) => {
     // The field whose turn it was to be asked. Derived, never supplied.
     const expecting = heldDraft ? nextQuestionFor(heldDraft) : null
 
-    // PLACE NAMES THE PORTAL ALREADY KNOWS, from the official grievance
-    // history. Used only to RECOGNISE a place the citizen typed - never to
-    // suggest one and never to fill a field they left empty. Best-effort: a
-    // read failure means extraction falls back to markers and ward numbers,
-    // which is the behaviour when no history is loaded at all.
-    let knownPlaces = []
-    try {
-      knownPlaces = knownTalukaNames()
-    } catch {
-      knownPlaces = []
-    }
+    const knownPlaces = cachedTalukaNames()
 
     // ---- 1. The citizen answering the confirmation question ---------------
     //

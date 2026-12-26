@@ -27,6 +27,8 @@ the same either way.
 - **Notifications** for submission, status changes, escalations, and reopenings
 - **Agent pipeline** on every intake: triage → routing → policy assessment → retrieval → resolution proposal → duplicate observation
 - **Policy gate** with a fixed rule chain; every automated decision is recorded in an append-only `audit_log`
+- **Conversational complaint intake** in-process — greets, answers the common questions, extracts category and location from English, Hindi, Marathi and Hinglish, asks only for what is missing, and files nothing without an explicit confirmation
+- **Officer AI copilot** (`/officer/assistant`) answering about the officer's own department's cases, with the department check applied before any model call and no write path at all
 - **Language detection** — the chat reads what a citizen actually wrote, and never overrides their choice with English
 - **Voice input** in the citizen chat, browser-native, dictating into the box and never submitting
 - **SLA monitor** that escalates at 80% of the official window and again on breach
@@ -48,7 +50,7 @@ the same either way.
 | Real model classification | `LLM_API_KEY` | The rule engine classifies and reports **no confidence** |
 | **Drafted resolutions** | A model — `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | Every proposal is refused at rule `G6` for want of a measured confidence, and the refusal is audited |
 | **Predictive insights** | Load the CSVs (the history is the input) | Every department reports `INSUFFICIENT_DATA` rather than looking healthy |
-| Conversational intake | `CHATBOT_WEBHOOK_URL` | Chat answers ticket-ID lookups only; language detection and voice still work |
+| Open-ended chat answers | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | Intake, guidance, greetings, drafting and confirmation all still work; only the free-form answer to an unanticipated question is withheld, and `/api/chat/status` says so |
 
 ### Not built
 
@@ -560,12 +562,19 @@ role; citizen routes require the `citizen` role.
 | PATCH | `/my/notifications/:id/read` | Mark one notification read |
 | POST | `/my/notifications/read-all` | Mark all notifications read |
 
-### AI assistant bridge (role: citizen)
+### AI assistant (role: citizen)
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/chat/status` | Whether the n8n/AI webhook is configured |
-| POST | `/chat/message` | Forward a message to the workflow, or look up a ticket ID |
+| GET | `/chat/status` | `configured` (the assistant is available at all) and `modelAvailable` (open-ended answers are reachable) reported separately |
+| POST | `/chat/message` | One conversation turn: classify, extract, answer, and return the updated draft. **Never writes a grievance** — submission is a separate, explicit call |
+
+### AI copilot (role: officer)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/officer-chat/status` | Whether the copilot can reach a model |
+| POST | `/officer-chat/message` | Ask about the officer's own department's cases. The department check runs **before** any model call, and the route imports no write path |
 
 ### Admin routes (role: admin)
 
@@ -723,13 +732,39 @@ Restart the API. The health endpoint reports `"llmEnabled": true`. If a model
 call fails or returns invalid JSON, the pipeline falls back to the rule engine,
 so the app keeps working.
 
-## Citizen AI assistant (n8n / AI agent)
+## Citizen AI assistant
 
-The portal never invents AI answers. When `CHATBOT_WEBHOOK_URL` is set, the
-backend posts the conversation and the citizen's own complaint summaries to that
-workflow and returns the workflow's reply. When it is not set, free-text chat
-returns HTTP 503 with code `CHATBOT_NOT_CONFIGURED`, while deterministic
-ticket-ID lookups still work from SQLite.
+The portal never invents AI answers, and the conversation is split so that the
+parts which must be correct do not depend on a model at all.
+
+**The deterministic layer owns every decision.** `agents/citizenIntent.js`
+classifies a message by shape — greeting, identity question, small talk,
+general question or complaint — with a complaint-signal veto in front of it, so
+`Hi, paani nahi aa raha` stays a complaint while `hi` is a greeting.
+`agents/complaintDraft.js` then decides which fields a complaint still needs,
+extracts the category and the location independently of one another, tolerates
+a bounded amount of misspelling, and decides whether the citizen has agreed to
+file. `agents/citizenReplies.js` holds every intake sentence written out in
+English, Hindi and Marathi.
+
+**The model writes prose, and only prose.** It is asked for an answer when a
+question has no written one, it cannot reach a field, a department or a
+submission, and its reply is never read back into the draft. On the configured
+local model it is asked only in English — its Hindi and Marathi output was
+measured and is not good enough to show a citizen.
+
+Nothing above needs a webhook or a model: with neither reachable the assistant
+still greets, answers the common questions, builds a complaint, asks for what
+is missing, shows the draft and waits for an explicit confirmation. A missing
+model costs the open-ended answer and nothing else, which `GET /api/chat/status`
+reports as `modelAvailable: false` while `configured` stays `true`.
+
+### Optional: an external workflow instead
+
+An n8n or similar workflow can take over the conversation. When
+`CHATBOT_WEBHOOK_URL` is set, the backend posts the conversation and the
+citizen's own complaint summaries to it and returns its reply, validated
+through the same category allowlist and ticket-ownership checks.
 
 Configure `server/.env`:
 
@@ -839,7 +874,6 @@ agentic-grievance-system/
 │   │   ├── grievanceStore.js     # admin grievance context object
 │   │   ├── GrievanceContext.jsx  # admin API-backed shared state
 │   │   └── useGrievances.js      # hook
-│   ├── data/mockData.js          # chart series, agent cards, offline activity feed
 │   ├── utils/                    # constants and formatting helpers
 │   ├── components/               # Layout, Sidebar, Topbar, tables, badges...
 │   ├── pages/
@@ -950,9 +984,18 @@ There is **no frontend test runner**. UI behaviour is covered only by static
 assertions over the source, which can prove that a component cannot render an
 unsafe link but cannot prove what React paints.
 
-`npm run build` succeeds; Recharts makes the JS bundle roughly 810 kB, and the
-bundle-size warning is expected for a chart-heavy demo. Split the Analytics and
-Dashboard routes with `React.lazy` if you need a smaller initial download.
+`npm run build` succeeds. The frontend ships as a **single 841 kB JS chunk
+(238 kB gzipped)** plus 72 kB of CSS, and Vite's 500 kB warning fires. Recharts
+is the bulk of it. Nothing is code-split: there is no `React.lazy` and no
+dynamic `import()` anywhere in `src/`, so a citizen who only ever opens the
+chat still downloads the admin analytics charts. Splitting the Analytics and
+Dashboard routes is the obvious fix and is deliberately **not** done here —
+it changes what every page loads, which is not a change to make untested on
+the eve of a demonstration.
+
+Measure it with `NODE_ENV` unset. An inherited `NODE_ENV=test` suppresses
+minification and reports the same bundle as 1,207 kB, which is a measurement
+artefact rather than what a browser downloads.
 
 ## Next steps
 
@@ -966,21 +1009,22 @@ Ordered by what blocks a working demonstration.
 2. **Carry the retrieved citations into the audit record**, so the decision
    trail an officer reads names the past cases that informed it, not only the
    trace. Retrieval already runs; this is the second half of it.
-3. **In-process conversational intake**, replacing the external webhook
-   dependency. Language detection and the confirm-before-submit flow are
-   already here; what is missing is the extraction that currently lives in an
-   unconfigured n8n workflow.
-4. **Dispatch the mock webhook** on route, resolve and escalate. The
+3. **Dispatch the mock webhook** on route, resolve and escalate. The
    Department Directory already carries `mock_webhook_id`; nothing posts to
    it, and doing so needs a base URL this configuration does not have.
-5. **Ingest a Tier A corpus** — a real policy or procedure document. Tier A is
+4. **Ingest a Tier A corpus** — a real policy or procedure document. Tier A is
    empty, and the Tier B history is demo boilerplate: 435 chunks hold only 32
    distinct sentences, so retrieval demonstrates the mechanism rather than the
    evidence.
+5. **Code-split the frontend.** One 841 kB chunk is served to every role;
+   the chart-heavy admin routes are the obvious thing to lazy-load.
 6. **Holistic priority** from severity, urgency and affected population rather
    than keyword matching.
 7. **A better-calibrated model** for resolution drafts, or a different basis
    for the confidence `P4` weighs — see the warning under *Drafted
    resolutions*.
 8. **End-to-end, device and screen-reader testing**; a frontend test runner.
+   The accessibility work here is source-level — headings, labels, focus
+   management and live regions asserted over the JSX. No screen reader has
+   been run against it, and no WCAG conformance is claimed.
 9. **Deployment**: container image, CI, and a hosted database.

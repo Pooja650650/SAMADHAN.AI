@@ -374,7 +374,7 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
           <div>
             <h2 className="card-title">Samadhan AI assistant</h2>
             <p className="card-subtitle">
-              Complaint intake in English, हिंदी and मराठी · AI workflow integration
+              Complaint intake in English, हिंदी and मराठी · you confirm before anything is filed
             </p>
           </div>
         </div>
@@ -476,7 +476,7 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
             <div className="chat-bubble-wrap">
               <span className="chat-source">AI assistant</span>
               <div className="chat-bubble chat-typing">
-                <Loader2 size={14} className="spin" /> Sending to the AI workflow…
+                <Loader2 size={14} className="spin" /> Reading your message…
               </div>
             </div>
           </div>

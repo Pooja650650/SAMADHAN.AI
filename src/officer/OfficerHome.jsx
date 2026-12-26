@@ -127,6 +127,14 @@ export default function OfficerHome() {
 
   return (
     <div className="page-stack">
+      {/*
+        THE PAGE'S OWN NAME, FOR ANYONE NAVIGATING BY HEADING.
+        Every officer screen opened at <h2> - the card title - so a screen
+        reader jumping between headings was never told which page it had
+        landed on. Visually hidden because the card title already says it on
+        screen; this is the same text for a different reader.
+      */}
+      <h1 className="sr-only">Officer overview</h1>
       <OfficerNav />
 
       <section className="card officer-welcome">

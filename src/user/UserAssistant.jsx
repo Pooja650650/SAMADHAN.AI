@@ -96,8 +96,10 @@ export default function UserAssistant() {
           <div className="info-callout info-callout--violet">
             <Sparkles size={17} aria-hidden="true" />
             <p>
-              <strong>Powered by your AI workflow.</strong> The portal forwards conversations to the
-              configured n8n / AI-agent workflow. It never fabricates AI answers on its own.
+              <strong>Powered by Samadhan AI&apos;s own assistant.</strong> Understanding your
+              complaint, asking for what is missing, and preparing the draft are done by the portal
+              itself. Where a model is connected it helps word the reply — it never decides your
+              complaint, and the portal never invents an answer.
             </p>
           </div>
 

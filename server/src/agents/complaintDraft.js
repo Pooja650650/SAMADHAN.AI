@@ -287,7 +287,61 @@ const LOCATION_STOP_WORDS = new Set([
   'my', 'our', 'mere', 'mera', 'meri', 'hamare', 'hamara',
   'amcha', 'amchya', 'majha', 'mazya',
   'मेरे', 'मेरा', 'मेरी', 'हमारे', 'आमच्या', 'माझ्या',
+  // VERB FRAGMENTS. "paani nahi aa raha Nanded madhe" put the words before the
+  // marker into the address and produced "aa raha Nanded" - the citizen's verb
+  // filed as part of the place. These are never any part of an address.
+  'aa', 'raha', 'rahi', 'rahe', 'rha',
+  'येत', 'आहे', 'येते',
 ])
+
+/**
+ * Words at which an address has ENDED.
+ *
+ * WHY THIS EXISTS. A marker used to take a fixed window of words - four after
+ * "in", three before "madhe" - and `trimStopWords` eroded only the two ends of
+ * it. Nothing looked for where the place actually stopped, so a duration ran
+ * straight into the address:
+ *
+ *   "no water in Nanded for three days"  ->  location "Nanded for three days"
+ *
+ * That was invisible on a configured portal, because a known place is matched
+ * first and returns before the marker step runs at all. It appeared on a fresh
+ * install, where the history - and therefore the place list - is empty.
+ *
+ * A CLOSED LIST, AND A SHORT ONE. Every entry starts a new clause and cannot be
+ * part of a place name. The Hindi particles `ke`, `ka` and `ki` were considered
+ * and deliberately LEFT OUT: they are common enough inside ordinary phrasing
+ * that excluding them is not worth the small gain.
+ *
+ * A COMMA IS NOT A BOUNDARY HERE, also deliberately. It would fix
+ * "in Nanded, pipeline broken", but it would equally cut "in Shivaji Nagar,
+ * Nanded" down to "Shivaji Nagar" - and with no place list there is no way to
+ * tell a second place from a new clause. The comma case stays as it is rather
+ * than being half-fixed.
+ */
+const CLAUSE_BREAKERS = new Set([
+  'for', 'since', 'from', 'till', 'until', 'because', 'after', 'before',
+  'when', 'while', 'but', 'so', 'then',
+  'today', 'yesterday', 'tomorrow',
+  'pasun', 'se',
+])
+
+const bareWord = (word) => String(word ?? '').toLowerCase().replace(/[.,!?;:]+$/g, '')
+
+/** A forward window ends at the FIRST breaker: the place came before it. */
+const cutAtForwardBreak = (words) => {
+  const index = words.findIndex((word) => CLAUSE_BREAKERS.has(bareWord(word)))
+  return index === -1 ? words : words.slice(0, index)
+}
+
+/** A backward window starts after the LAST breaker: the place came after it. */
+const cutAtBackwardBreak = (words) => {
+  let start = 0
+  for (let i = 0; i < words.length; i += 1) {
+    if (CLAUSE_BREAKERS.has(bareWord(words[i]))) start = i + 1
+  }
+  return words.slice(start)
+}
 
 const MARKER_BEFORE = new Set(['madhe', 'madhye', 'mein', 'मध्ये', 'में', 'मे'])
 const MARKER_AFTER = new Set(['in', 'at', 'near', 'around', 'outside', 'behind', 'opposite'])
@@ -357,18 +411,27 @@ export function extractLocation(message, { knownPlaces = [] } = {}) {
 
   for (const [index, word] of lower.entries()) {
     if (MARKER_BEFORE.has(word) && index > 0) {
-      const candidate = trimStopWords(words.slice(Math.max(0, index - 3), index))
+      const window = cutAtBackwardBreak(words.slice(Math.max(0, index - 3), index))
+      const candidate = trimStopWords(window)
       if (usable(candidate)) return candidate.join(' ')
     }
     if (MARKER_AFTER.has(word) && index < words.length - 1) {
-      const candidate = trimStopWords(words.slice(index + 1, index + 5))
+      const window = cutAtForwardBreak(words.slice(index + 1, index + 5))
+      const candidate = trimStopWords(window)
       if (usable(candidate)) return candidate.join(' ')
     }
   }
 
   // 3. A numbered ward, sector, lane or block.
-  const numbered = raw.match(/\b(ward|sector|gali|lane|plot|block)\s*(?:no\.?|number)?\s*(\d+)/i)
-  if (numbered) return `${numbered[1]} ${numbered[2]}`
+  //
+  // THE LITERAL MATCH IS RETURNED, NOT A REBUILT ONE. Returning
+  // `${numbered[1]} ${numbered[2]}` turned "ward no 5" into "ward 5", which is
+  // the citizen's address with a word removed - and the caller strips the
+  // extracted location out of the message before classifying it, so a string
+  // that is not present leaves the address in the text the category is read
+  // from. Both problems disappear by returning what was actually matched.
+  const numbered = raw.match(/\b(ward|sector|gali|lane|plot|block)\s*(?:no\.?|number)?\s*\d+/i)
+  if (numbered) return numbered[0]
 
   return null
 }
@@ -403,6 +466,75 @@ const CORRECTION_CUES = [
 const hasCorrectionCue = (text) => {
   const lower = String(text ?? '').toLowerCase()
   return CORRECTION_CUES.some((cue) => lower.includes(cue))
+}
+
+/**
+ * The same place, written the way the citizen corrected it.
+ *
+ * WHY THIS EXISTS. The description accumulates the citizen's own messages, and
+ * a correction used to be appended to the end of it: "no water in Nanded for
+ * three days" plus "actually it is in Latur". The structured location became
+ * Latur and the title followed, but the description an officer reads still
+ * named Nanded as though it were a current fact, and carried the correction
+ * sentence as though it were part of the complaint.
+ *
+ * REWRITTEN IN PLACE RATHER THAN DELETED, because deleting the words leaves
+ * "no water in for three days". Substituting keeps the sentence the citizen
+ * wrote - the problem, the duration, the grammar - and changes only the place.
+ *
+ * Returns the text unchanged when the old place was never written into the
+ * description (it may have been given as a bare answer to the location
+ * question, which is not appended at all), so this can never invent a mention.
+ */
+function rewritePlaceInText(text, from, to) {
+  const haystack = String(text ?? '')
+  const oldPlace = String(from ?? '').trim()
+  const newPlace = String(to ?? '').trim()
+  if (!haystack || !oldPlace || !newPlace) return haystack
+  if (oldPlace.toLowerCase() === newPlace.toLowerCase()) return haystack
+
+  const pattern = new RegExp(oldPlace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+  return haystack.replace(pattern, newPlace)
+}
+
+/**
+ * What a correction message says BEYOND the correction itself.
+ *
+ * "actually it is in Latur" carries nothing once the place and the cue are
+ * taken out, and appending it would put the correction wording into the
+ * complaint. "actually it is in Latur and the pipe is broken" carries a real
+ * new fact, and dropping it would lose something the citizen chose to report.
+ *
+ * THE TEST IS WHETHER THE LEFTOVER STILL DESCRIBES A CIVIC PROBLEM - it is
+ * kept only when it still classifies to a category on its own. That is a
+ * deliberately high bar: filler never survives it, and a sentence that names
+ * an actual fault always does.
+ */
+function correctionRemainder(remainder) {
+  let stripped = CORRECTION_CUES.reduce(
+    (text, cue) => text.replace(new RegExp(cue, 'gi'), ' '),
+    String(remainder ?? ''),
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  // The connectors that held the correction together - "actually it is in
+  // Latur AND THE pipe is broken" leaves "it is in and the pipe is broken"
+  // once the place and the cue are removed. Only LEADING ones are dropped, and
+  // only from this closed list, so nothing inside the citizen's sentence is
+  // touched and no word is ever deleted from the middle of a clause.
+  const LEADING_CONNECTORS = new Set([
+    'it', 'is', 'in', 'at', 'on', 'the', 'a', 'an', 'and', 'but', 'to', 'of',
+    'that', 'this', 'was', 'were', 'are', 'be', 'been', 'there', 'also',
+  ])
+  let words = stripped.split(' ').filter(Boolean)
+  while (words.length > 0 && LEADING_CONNECTORS.has(words[0].toLowerCase().replace(/[,.]/g, ''))) {
+    words = words.slice(1)
+  }
+  stripped = words.join(' ').trim()
+
+  if (!stripped) return ''
+  return extractCategory(stripped) ? stripped : ''
 }
 
 export function mergeDraft(existing, message, { expecting = null, knownPlaces = [] } = {}) {
@@ -445,6 +577,12 @@ export function mergeDraft(existing, message, { expecting = null, knownPlaces = 
   const messageCategory = extractCategory(remainder)
 
   // ---- LOCATION ----------------------------------------------------------
+  //
+  // Captured BEFORE the field is written, so the description branch below can
+  // tell a correction from a first answer and knows which place was replaced.
+  const previousLocation = draft.location
+  let locationWasCorrected = false
+
   const pureLocationAnswer = expecting === 'location' && !messageCategory
   if (pureLocationAnswer) {
     // ANSWERING THE LOCATION QUESTION, AND NOTHING ELSE.
@@ -460,6 +598,10 @@ export function mergeDraft(existing, message, { expecting = null, knownPlaces = 
     // enough to fill an empty field, or to correct one when the citizen says
     // they are correcting it.
     draft.location = messageLocation.slice(0, 200)
+    locationWasCorrected =
+      correcting &&
+      Boolean(previousLocation) &&
+      previousLocation.toLowerCase() !== draft.location.toLowerCase()
   }
 
   // ---- CATEGORY ----------------------------------------------------------
@@ -471,7 +613,23 @@ export function mergeDraft(existing, message, { expecting = null, knownPlaces = 
   //
   // The citizen's own words, accumulated, never paraphrased. A reply that was
   // purely an address is not repeated into the description.
-  if (!pureLocationAnswer) {
+  if (locationWasCorrected) {
+    // A CORRECTION EDITS WHAT WAS SAID; IT IS NOT MORE OF THE COMPLAINT.
+    //
+    // The superseded place is rewritten where the citizen already wrote it, so
+    // the description stops asserting an address that has been withdrawn, and
+    // the correction sentence itself is not appended - "actually it is in
+    // Latur" is instruction, not grievance.
+    //
+    // Anything the same message said BEYOND the correction is still kept, so a
+    // citizen who corrects the place and reports a new fact in one breath does
+    // not lose the fact.
+    draft.description = rewritePlaceInText(draft.description, previousLocation, draft.location)
+    const extra = correctionRemainder(remainder)
+    if (extra) {
+      draft.description = draft.description ? `${draft.description} ${extra}` : extra
+    }
+  } else if (!pureLocationAnswer) {
     draft.description = draft.description ? `${draft.description} ${said}` : said
   }
 

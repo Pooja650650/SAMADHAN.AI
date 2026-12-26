@@ -820,6 +820,247 @@ describe('MEDIUM-3: a category word is a complaint signal for small talk too', (
   })
 })
 
+describe('"light" means a power cut, and only when the sense is fixed', () => {
+  // "Nanded madhe light nahi" - the most common way an Indian citizen reports
+  // a power cut - classified as NOTHING, so the assistant kept asking which
+  // department a power cut belonged to. 'light' was in no keyword list.
+  it('THE POWER-CUT PHRASINGS CLASSIFY', () => {
+    for (const message of [
+      'Nanded madhe light nahi',
+      'light nahi',
+      'no light in my area',
+      'light gayi',
+      'light band aahe',
+      'power cut since morning',
+      'current nahi aa raha',
+      'लाइट नहीं है',
+    ]) {
+      assert.equal(extractCategory(message), 'Electricity', message)
+    }
+  })
+
+  it('ADDED AS PHRASES, SO THE BARE WORD CANNOT COLLIDE', () => {
+    // Matching is a substring test. A lone 'light' would fire inside every
+    // one of these.
+    for (const message of [
+      'flight delay at airport',
+      'highlight the issue',
+      'delight',
+      'lightly damaged',
+    ]) {
+      assert.notEqual(extractCategory(message), 'Electricity', message)
+    }
+  })
+
+  it('and a streetlight is still Infrastructure, not Electricity', () => {
+    // Both lists can match; a tie is won by the category declared first.
+    assert.equal(extractCategory('streetlight not working'), 'Infrastructure')
+    assert.equal(
+      extractCategory('street light not working near bus stand'),
+      'Infrastructure',
+    )
+  })
+
+  it('end to end, the required example yields both fields', () => {
+    const draft = mergeDraft(null, 'Nanded madhe light nahi', { knownPlaces: ['Nanded'] })
+    assert.equal(draft.category, 'Electricity')
+    assert.equal(draft.location, 'Nanded')
+  })
+})
+
+describe('MEDIUM-B1: a corrected complaint reads as corrected', () => {
+  // FOUND IN A BROWSER, NOT HERE. The structured location and the title both
+  // followed a correction, so every assertion this suite had went on passing -
+  // while the DESCRIPTION an officer actually reads still said:
+  //
+  //   "no water in Nanded for three days actually it is in Latur"
+  //
+  // The withdrawn address was still stated as a current fact, and the
+  // correction sentence had become part of the complaint. The missing
+  // assertion was the description, so it is the first one here.
+  const KNOWN = { knownPlaces: ['Nanded', 'Latur', 'Parbhani'] }
+  const converse = (messages, options = KNOWN) =>
+    messages.reduce((draft, message) => mergeDraft(draft, message, options), null)
+
+  it('THE SUPERSEDED PLACE IS GONE FROM THE DESCRIPTION', () => {
+    const draft = converse(['no water in Nanded for three days', 'actually it is in Latur'])
+    assert.ok(!/nanded/i.test(draft.description), `still names Nanded: ${draft.description}`)
+  })
+
+  it('AND THE CORRECTION WORDING IS NOT PART OF THE COMPLAINT', () => {
+    const draft = converse(['no water in Nanded for three days', 'actually it is in Latur'])
+    assert.ok(!/actually/i.test(draft.description), draft.description)
+  })
+
+  it('while the problem and the duration survive intact', () => {
+    // Rewritten in place rather than deleted - deleting the word would leave
+    // "no water in for three days".
+    const draft = converse(['no water in Nanded for three days', 'actually it is in Latur'])
+    assert.equal(draft.description, 'no water in Latur for three days')
+    assert.match(draft.description, /three days/)
+    assert.equal(draft.location, 'Latur')
+    assert.equal(draft.category, 'Water Supply')
+    assert.equal(draft.title, 'Water Supply issue at Latur')
+  })
+
+  it('a correction that also reports something new keeps the new fact', () => {
+    const draft = converse([
+      'no water in Nanded for three days',
+      'actually it is in Latur and the pipe is broken',
+    ])
+    assert.match(draft.description, /Latur/)
+    assert.match(draft.description, /pipe is broken/)
+    assert.ok(!/nanded/i.test(draft.description), draft.description)
+    assert.ok(!/actually/i.test(draft.description), draft.description)
+  })
+
+  it('two corrections in a row land on the last one', () => {
+    const draft = converse([
+      'no water in Nanded',
+      'actually it is in Latur',
+      'sorry, change it to Parbhani',
+    ])
+    assert.equal(draft.location, 'Parbhani')
+    assert.equal(draft.description, 'no water in Parbhani')
+    assert.ok(!/nanded|latur/i.test(draft.description), draft.description)
+  })
+
+  it('a correction does not disturb the category', () => {
+    const draft = converse(['kachra not collected in Nanded', 'actually it is in Latur'])
+    assert.equal(draft.category, 'Sanitation')
+    assert.equal(draft.location, 'Latur')
+  })
+
+  it('and it never invents a mention that was not written', () => {
+    // The place may have been given as a bare answer to the location question,
+    // which is not appended to the description at all. Rewriting must not add
+    // it just because a correction arrived.
+    let draft = mergeDraft(null, 'no water for three days', KNOWN)
+    draft = mergeDraft(draft, 'Shivaji Nagar, Nanded', { ...KNOWN, expecting: 'location' })
+    draft = mergeDraft(draft, 'actually it is in Latur', KNOWN)
+    assert.equal(draft.description, 'no water for three days')
+    assert.equal(draft.location, 'Latur')
+  })
+
+  it('AN ORDINARY COMPLAINT WITH NO CORRECTION IS UNCHANGED', () => {
+    // The whole risk of this fix is regressing the normal path.
+    assert.equal(
+      converse(['electricity problem in Nanded']).description,
+      'electricity problem in Nanded',
+    )
+    let draft = mergeDraft(null, 'no water for three days', KNOWN)
+    draft = mergeDraft(draft, 'Shivaji Nagar, Nanded', { ...KNOWN, expecting: 'location' })
+    assert.equal(draft.description, 'no water for three days')
+    assert.equal(draft.location, 'Shivaji Nagar, Nanded')
+  })
+
+  it('THE OVER-CAPTURE IS FIXED: a duration is not part of the address', () => {
+    // THIS ASSERTION USED TO PIN THE DEFECT. It expected "Nanded for three
+    // days", because the "in" marker took a fixed four-word window and nothing
+    // looked for where the address ended. Inverting it is the point of the fix.
+    //
+    // It was invisible on a configured portal: a known place is matched first
+    // and returns before the marker step runs. Only a fresh install, with no
+    // history and therefore no place list, reached the broken path.
+    assert.equal(extractLocation('no water in Nanded for three days', {}), 'Nanded')
+
+    // AND THE CONSEQUENCE FOR B1, which is why the two were ever connected:
+    // rewriting the old place no longer takes the duration with it.
+    let draft = mergeDraft(null, 'no water in Nanded for three days', {})
+    draft = mergeDraft(draft, 'actually it is in Latur', {})
+    assert.equal(draft.location, 'Latur')
+    assert.equal(draft.description, 'no water in Latur for three days')
+
+    // The configured portal, which was always correct, still is.
+    const ok = converse(['no water in Nanded for three days', 'actually it is in Latur'])
+    assert.equal(ok.description, 'no water in Latur for three days')
+  })
+
+  it('every duration and time phrasing stops the address', () => {
+    assert.equal(extractLocation('no water in Nanded since morning', {}), 'Nanded')
+    assert.equal(extractLocation('garbage in Latur from yesterday', {}), 'Latur')
+    assert.equal(extractLocation('power cut in Parbhani for 2 days', {}), 'Parbhani')
+    assert.equal(extractLocation('leak in Nanded until tomorrow', {}), 'Nanded')
+    assert.equal(extractLocation('no water in Nanded because the pump failed', {}), 'Nanded')
+  })
+
+  it('AND THE MARKER-BEFORE WINDOW NO LONGER EATS THE VERB', () => {
+    // "paani nahi aa raha Nanded madhe" filed "aa raha Nanded" as the address.
+    assert.equal(extractLocation('paani nahi aa raha Nanded madhe', {}), 'Nanded')
+    assert.equal(extractLocation('Nanded madhe light nahi', {}), 'Nanded')
+    assert.equal(extractLocation('Latur mein bijli nahi hai', {}), 'Latur')
+    assert.equal(
+      extractLocation('kachra uchalat nahi Shivaji Nagar madhye', {}),
+      'Shivaji Nagar',
+    )
+  })
+
+  it('a multi-word place is still kept whole', () => {
+    // The fix must not shorten an address that really is several words.
+    assert.equal(extractLocation('leak in Shivaji Nagar Nanded', {}), 'Shivaji Nagar Nanded')
+    assert.equal(extractLocation('pothole near bus stand', {}), 'bus stand')
+    assert.equal(extractLocation('problem at MG Road', {}), 'MG Road')
+  })
+
+  it('Devanagari is unaffected', () => {
+    assert.equal(extractLocation('नांदेड मध्ये पाणी नाही', {}), 'नांदेड')
+    assert.equal(extractLocation('लातूर में बिजली नहीं है', {}), 'लातूर')
+    assert.equal(extractLocation('मला पाणी येत नाही', {}), null, 'no place named')
+  })
+
+  it('the generic-noun guard still refuses to invent an address', () => {
+    assert.equal(extractLocation('there is a problem outside my house', {}), null)
+    assert.equal(extractLocation('mere area mein paani nahi', {}), null)
+    assert.equal(extractLocation('no water in my house', {}), null)
+  })
+
+  it('and the ward forms are untouched', () => {
+    assert.equal(extractLocation('ward 5 madhe kachra uchalat nahi', {}), 'ward 5')
+    assert.equal(extractLocation('ward no 5', {}), 'ward no 5')
+    assert.equal(extractLocation('sector no 12 problem', {}), 'sector no 12')
+  })
+
+  it('STILL LIMITED, AND SAID SO: a comma is not treated as a boundary', () => {
+    // Fixing this would equally cut "in Shivaji Nagar, Nanded" down to
+    // "Shivaji Nagar", and with no place list nothing can tell a second place
+    // from a new clause. Pinned so the trade-off stays visible.
+    assert.equal(
+      extractLocation('no water in Nanded, pipeline broken', {}),
+      'Nanded, pipeline broken',
+    )
+  })
+
+  it('and a correction cue with no new place changes nothing', () => {
+    // "sorry" is a cue, but there is no place in the message to correct to.
+    const draft = converse(['no water in Nanded for three days', 'sorry'])
+    assert.equal(draft.location, 'Nanded')
+    assert.match(draft.description, /Nanded/)
+  })
+})
+
+describe('LOW-2: a numbered ward is returned as the citizen wrote it', () => {
+  it('THE LITERAL MATCH, NOT A REBUILT ONE', () => {
+    // It used to rebuild "ward no 5" as "ward 5" - the citizen's address with
+    // a word removed.
+    assert.equal(extractLocation('ward no 5', {}), 'ward no 5')
+    assert.equal(extractLocation('sector no 12 problem', {}), 'sector no 12')
+    assert.equal(extractLocation('ward 5', {}), 'ward 5')
+  })
+
+  it('AND THE LANDMARK GUARD CAN THEREFORE STRIP IT', () => {
+    // The caller removes the extracted location from the message before
+    // classifying it. A rebuilt string is not present in the text, so the
+    // removal silently did nothing.
+    const message = 'ward no 5'
+    const location = extractLocation(message, {})
+    assert.equal(message.replace(location, ' ').trim(), '', 'fully removable')
+  })
+
+  it('the marker path is unchanged', () => {
+    assert.equal(extractLocation('ward 5 madhe kachra uchalat nahi', {}), 'ward 5')
+  })
+})
+
 describe('MEDIUM-1: "me" is a pronoun in English and a marker in Hinglish', () => {
   it('EVERY NATURAL PHRASING OF THE IDENTITY QUESTION', () => {
     for (const message of [

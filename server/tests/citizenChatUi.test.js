@@ -110,3 +110,57 @@ describe('M3-T3 UI: voice input', () => {
     assert.match(chatbot, /You can still type your complaint/)
   })
 })
+
+describe('INFO-B2: the citizen is not told the conversation goes to n8n', () => {
+  // SEEN IN A BROWSER. The assistant sidebar told citizens "The portal forwards
+  // conversations to the configured n8n / AI-agent workflow", which stopped
+  // being true when intake moved in-process. No webhook is configured, nothing
+  // is forwarded, and a judge reading the page was told otherwise.
+  //
+  // Static source assertions, like every other UI test here - this repository
+  // has no frontend test runner. They prove the source CANNOT render the stale
+  // claim; they do not prove what React paints.
+  const assistant = read(path.join('user', 'UserAssistant.jsx'))
+
+  const CITIZEN_FACING = [
+    ['UserAssistant.jsx', assistant],
+    ['Chatbot.jsx', chatbot],
+  ]
+
+  it('THE FORWARDING CLAIM IS GONE FROM EVERY CITIZEN-FACING STRING', () => {
+    for (const [name, source] of CITIZEN_FACING) {
+      // Only rendered text matters: the API client still carries an accurate
+      // comment about the optional bridge, and that is not shown to anyone.
+      const rendered = source.replace(/\{\/\*[\s\S]*?\*\/\}/g, '').replace(/^\s*\/\/.*$/gm, '')
+      assert.ok(
+        !/forwards conversations to the/i.test(rendered),
+        `${name} still claims conversations are forwarded`,
+      )
+      assert.ok(!/Powered by your AI workflow/i.test(rendered), `${name} still credits a workflow`)
+      assert.ok(!/Sending to the AI workflow/i.test(rendered), `${name} still says it is sending`)
+      assert.ok(!/AI workflow integration/i.test(rendered), `${name} still advertises integration`)
+    }
+  })
+
+  it('and the replacement does not overclaim', () => {
+    // The opposite failure would be just as bad: promising a model that may
+    // not be connected, or a trained one that does not exist anywhere here.
+    assert.ok(!/trained model/i.test(assistant))
+    assert.ok(!/machine learning/i.test(assistant))
+    assert.ok(!/\bGPT\b/i.test(assistant))
+    assert.match(assistant, /never invents an answer/i)
+  })
+
+  it('the honest capability line is still there', () => {
+    // modelAvailable is reported separately from configured, and the header
+    // says which one the citizen has. That was already right.
+    assert.match(chatbot, /no AI model connected/i)
+  })
+
+  it('and the optional webhook is still documented for operators', () => {
+    // Removing the stale citizen-facing claim must not delete the real,
+    // supported configuration option from the README.
+    const readme = fs.readFileSync(path.resolve(here, '..', '..', 'README.md'), 'utf8')
+    assert.match(readme, /CHATBOT_WEBHOOK_URL/)
+  })
+})

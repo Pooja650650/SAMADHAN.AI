@@ -197,6 +197,8 @@ export default function OfficerAssistant() {
 
   return (
     <div className="page-stack">
+      {/* The page's own name, for anyone navigating by heading. */}
+      <h1 className="sr-only">AI copilot</h1>
       <OfficerNav />
 
       <section className="card copilot-card">

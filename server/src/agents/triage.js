@@ -116,6 +116,34 @@ const CATEGORY_KEYWORDS = {
     'वोल्टेज',
     'तार',
     'खंडित',
+    // "LIGHT" FOR A POWER CUT - the most common way this is said in Indian
+    // English, Hinglish and Roman Marathi, and it classified as nothing at
+    // all: "Nanded madhe light nahi" produced no category, so the assistant
+    // kept asking which department a power cut belonged to.
+    //
+    // ADDED AS PHRASES, NEVER AS THE BARE WORD. Matching is a substring test,
+    // so a lone 'light' would fire inside "flight", "highlight", "delight" and
+    // "lightly". Each entry below carries a second word that fixes the sense.
+    //
+    // 'streetlight' and 'street light' stay with Infrastructure, and a tie is
+    // won by the category declared first - Infrastructure - so a streetlight
+    // complaint is unaffected by any of these.
+    'light nahi',
+    'light nahin',
+    'light nai',
+    'light gayi',
+    'light gaya',
+    'light gele',
+    'light band',
+    'light cut',
+    'light problem',
+    'light not working',
+    'no light',
+    'power cut',
+    'current nahi',
+    'current gaya',
+    'लाइट',
+    'लाईट',
   ],
   'Public Safety': [
     'unsafe',

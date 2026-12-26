@@ -123,6 +123,8 @@ export default function OfficerProposals() {
 
   return (
     <div className="page-stack">
+      {/* The page's own name, for anyone navigating by heading. */}
+      <h1 className="sr-only">Resolution proposals</h1>
       <OfficerNav />
       <section className="card">
         <div className="card-header">

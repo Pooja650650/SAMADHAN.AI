@@ -99,6 +99,8 @@ export default function OfficerDuplicates() {
 
   return (
     <div className="page-stack">
+      {/* The page's own name, for anyone navigating by heading. */}
+      <h1 className="sr-only">Possible duplicates for {id}</h1>
       <Link to="/officer" className="back-link">
         <ArrowLeft size={14} /> Back to my department
       </Link>

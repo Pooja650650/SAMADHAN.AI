@@ -92,6 +92,9 @@ export default function OfficerInsights() {
   if (state === 'loading' || state === 'failed') {
     return (
       <div className="page-stack">
+        {/* The page's own name, for anyone navigating by heading. Present on
+            BOTH returns, so the loading and error states are identified too. */}
+        <h1 className="sr-only">Delays and risk</h1>
         <OfficerNav />
         <section className="card">
           <div className="card-body">
@@ -121,6 +124,7 @@ export default function OfficerInsights() {
 
   return (
     <div className="page-stack">
+      <h1 className="sr-only">Delays and risk</h1>
       <OfficerNav />
       <section className="card">
         <div className="card-header">
