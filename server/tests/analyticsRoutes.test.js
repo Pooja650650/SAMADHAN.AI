@@ -18,7 +18,7 @@ const { openDatabase } = await createTemporaryDatabase({ label: 'analyticsroutes
 const { db } = await openDatabase()
 const { requireAuth, requireAdmin } = await import('../src/auth.js')
 const { analyticsRouter } = await import('../src/routes/analytics.js')
-const { addTimelineEvent, createGrievance } = await import('../src/repository.js')
+const { addTimelineEvent, createGrievance, getGrievance } = await import('../src/repository.js')
 const { AGENT_NAMES, STATUS_VALUES, PRIORITY_VALUES } = await import('../src/constants.js')
 const { HttpError } = await import('../src/errors.js')
 
@@ -124,6 +124,22 @@ seed('GRV-AN-0005', {                                                     // aut
 })
 seed('GRV-AN-0006', { status: 'open', dueAt: '2020-01-01T00:00:00.000Z' }) // overdue
 
+// RESOLVED, AND ACTUALLY APPROVED BY AN OFFICER. The only case that should
+// reach `autoResolved`. Note its assignedAgent is the default Triage Agent:
+// the count must follow the decision, not the routing field.
+const OFFICER_APPROVED = seed('GRV-AN-0007', {
+  status: 'resolved',
+  createdAt: '2026-12-13T00:00:00.000Z',
+  updatedAt: '2026-12-13T02:00:00.000Z',
+})
+addTimelineEvent(OFFICER_APPROVED, {
+  at: '2026-12-13T02:00:00.000Z',
+  actor: 'Officer',
+  action: 'Approved the proposed resolution',
+  note: 'Approved by the department officer.',
+  type: 'human',
+})
+
 escalate(OPEN_ESCALATED)
 escalate(PROGRESS_ESCALATED)
 
@@ -180,7 +196,11 @@ describe('analytics routes: escalation count', () => {
       const data = await summary(base)
       assert.equal(data.byStatus.open, 3, 'OPEN_PLAIN + OPEN_ESCALATED + OVERDUE')
       assert.equal(data.byStatus['in-progress'], 1)
-      assert.equal(data.byStatus.resolved, 1)
+      // Two: GRV-AN-0005 (routed to the Resolution Agent, never approved) and
+      // GRV-AN-0007 (approved by an officer). Both are resolved; only one is
+      // an officer-approved closure, which is the distinction autoResolved now
+      // draws.
+      assert.equal(data.byStatus.resolved, 2)
       assert.equal(data.byStatus.escalated, 1, 'only the legacy row carries the status')
       assert.notEqual(data.escalated, data.byStatus.escalated,
         'the derived count must exceed the status count - that is the whole point')
@@ -244,12 +264,41 @@ describe('analytics routes: response contract', () => {
     })
   })
 
-  it('autoResolved counts only resolved cases closed by the Resolution Agent', async () => {
+  it('AUTORESOLVED COUNTS THE APPROVAL, NOT THE ROUTING FIELD', async () => {
+    // THIS ASSERTION USED TO PIN THE DEFECT. It counted
+    // `assignedAgent === 'Resolution Agent'` and the dashboard labelled the
+    // result "each one approved by an officer" - so GRV-AN-0005, which carries
+    // that routing value and NO approval, was reported as officer-approved.
+    // Measured on a real database where nobody had approved anything, the
+    // admin screen still claimed three.
+    //
+    // Two resolved cases are seeded. Only GRV-AN-0007 was approved.
     await withServer(async (base) => {
       const data = await summary(base)
-      assert.equal(data.autoResolved, 1)
+      assert.equal(data.resolved, 2, 'two resolved cases exist')
+      assert.equal(data.autoResolved, 1, 'only the approved one counts')
       assert.ok(data.autoResolved <= data.resolved)
     })
+  })
+
+  it('a case merely ROUTED to the Resolution Agent is not counted', async () => {
+    // GRV-AN-0005: status resolved, assignedAgent 'Resolution Agent', no
+    // approval event anywhere. Under the old rule this alone made the count 1.
+    await withServer(async (base) => {
+      const data = await summary(base)
+      const approved = getGrievance('GRV-AN-0005').timeline.filter(
+        (event) => event.action === 'Approved the proposed resolution',
+      )
+      assert.equal(approved.length, 0, 'the fixture really has no approval')
+      assert.equal(data.autoResolved, 1, 'and it is still not counted')
+    })
+  })
+
+  it('and the approved case carries the event the count reads', () => {
+    const events = getGrievance('GRV-AN-0007').timeline.filter(
+      (event) => event.actor === 'Officer' && event.action === 'Approved the proposed resolution',
+    )
+    assert.equal(events.length, 1)
   })
 
   it('averages are finite numbers, not NaN', async () => {

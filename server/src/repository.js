@@ -7,7 +7,7 @@ import {
 } from './data/duplicateDecisions.js'
 import { listDuplicateSuggestions } from './data/duplicateSuggestions.js'
 import { requireDatabase } from './db.js'
-import { deriveProposalState } from './policy/proposalState.js'
+import { DECISION_ACTIONS, deriveProposalState, OFFICER_ACTOR } from './policy/proposalState.js'
 import { deriveReviewState } from './policy/reviewState.js'
 import {
   departmentDurationStats,
@@ -272,6 +272,35 @@ export function getGrievance(id) {
 
 export function countGrievances() {
   return db.prepare('SELECT COUNT(*) AS count FROM grievances').get().count
+}
+
+/**
+ * Resolved cases an officer actually approved a drafted resolution for.
+ *
+ * COUNTED FROM THE DECISION, NOT FROM AN ATTRIBUTION FIELD. The analytics
+ * summary used to count `assignedAgent === 'Resolution Agent'` and label the
+ * result "each one approved by an officer". `assignedAgent` records which
+ * agent a case was routed to; it is set at intake and says nothing about
+ * whether a person ever approved anything. On a database where no officer had
+ * approved a single draft, the admin dashboard still reported three.
+ *
+ * The approval is a timeline event written by routes/proposals.js with the
+ * actor and action literals that policy/proposalState.js keys on, so counting
+ * those events counts approvals that genuinely happened. DISTINCT, because a
+ * case has one approval but may carry several timeline rows.
+ *
+ * Restricted to cases that are currently resolved, so the number answers the
+ * question the tile asks - how many cases were CLOSED this way.
+ */
+export function countOfficerApprovedResolutions() {
+  return db
+    .prepare(
+      `SELECT COUNT(DISTINCT t.grievance_id) AS count
+         FROM timeline_events t
+         JOIN grievances g ON g.id = t.grievance_id
+        WHERE t.actor = ? AND t.action = ? AND g.status = 'resolved'`,
+    )
+    .get(OFFICER_ACTOR, DECISION_ACTIONS.APPROVED).count
 }
 
 export function nextSequence() {
