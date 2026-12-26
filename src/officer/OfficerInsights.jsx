@@ -3,7 +3,8 @@ import { Activity, HelpCircle, RefreshCw, TrendingUp } from 'lucide-react'
 import { api } from '../api/client'
 import PriorityBadge from '../components/PriorityBadge'
 import SkeletonRows from '../components/SkeletonRows'
-import OfficerNav from './OfficerNav'
+import StatCard from '../components/StatCard'
+import OfficerPageHeader from './OfficerPageHeader'
 
 // ---------------------------------------------------------------------------
 // Where the delays are, and which open cases are heading for one.
@@ -43,19 +44,17 @@ export default function OfficerInsights() {
 
   // Pulled out of the effect so the retry button can call exactly the same
   // load rather than a second copy of it that drifts.
-  const load = useCallback((cancelledRef = { current: false }) => {
+  const load = useCallback(() => {
     setState('loading')
     setError('')
     return Promise.all([api.getDepartmentInsights(), api.getAtRiskCases()])
       .then(([depts, risky]) => {
-        if (cancelledRef.current) return
         setDepartments(depts?.data ?? { ranked: [], unknown: [] })
         setAtRisk(Array.isArray(risky) ? risky : [])
         setMeta(depts?.meta ?? {})
         setState('ready')
       })
       .catch((caught) => {
-        if (cancelledRef.current) return
         setError(caught?.message ?? 'Unable to load insights.')
         setState('failed')
       })
@@ -86,16 +85,24 @@ export default function OfficerInsights() {
     }
   }, [])
 
-  // The navigation is rendered in EVERY state, including these two. An
-  // officer looking at a loading spinner or an error message still has to be
-  // able to leave the page.
+  // OfficerLayout renders the navigation in EVERY state, including these two.
+  // An officer looking at a loading spinner or an error message still has to
+  // be able to leave the page.
   if (state === 'loading' || state === 'failed') {
     return (
       <div className="page-stack">
         {/* The page's own name, for anyone navigating by heading. Present on
             BOTH returns, so the loading and error states are identified too. */}
         <h1 className="sr-only">Delays and risk</h1>
-        <OfficerNav />
+        <OfficerPageHeader
+          title="Delays & risk"
+          subtitle="Measured from resolved cases in the official history, against the response window each case was held to."
+          actions={
+            <button type="button" className="btn btn-secondary" onClick={() => load()}>
+              <RefreshCw size={14} aria-hidden="true" /> Refresh
+            </button>
+          }
+        />
         <section className="card">
           <div className="card-body">
             {/*
@@ -125,7 +132,40 @@ export default function OfficerInsights() {
   return (
     <div className="page-stack">
       <h1 className="sr-only">Delays and risk</h1>
-      <OfficerNav />
+      <OfficerPageHeader
+        title="Delays & risk"
+        subtitle="Where the delays are measured, and which open cases are heading for one."
+        actions={
+          <button type="button" className="btn btn-secondary" onClick={() => load()}>
+            <RefreshCw size={14} aria-hidden="true" /> Refresh
+          </button>
+        }
+      />
+
+      <section className="stat-grid officer-stat-grid" aria-label="Delay and risk summary">
+        <StatCard
+          label="Ranked departments"
+          value={departments.ranked.length}
+          hint="Enough resolved history to measure"
+          icon={TrendingUp}
+          tone="blue"
+        />
+        <StatCard
+          label="Insufficient history"
+          value={departments.unknown.length}
+          hint="Fewer resolved cases than the sample minimum"
+          icon={HelpCircle}
+          tone="muted"
+        />
+        <StatCard
+          label="Flagged open cases"
+          value={atRisk.length}
+          hint="Shown in the list below"
+          icon={Activity}
+          tone="amber"
+        />
+      </section>
+
       <section className="card">
         <div className="card-header">
           <div>

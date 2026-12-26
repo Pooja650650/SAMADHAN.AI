@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api/client'
 import { useAuth } from '../context/useAuth'
-import OfficerNav from './OfficerNav'
+import OfficerPageHeader from './OfficerPageHeader'
 
 // ---------------------------------------------------------------------------
 // The officer copilot.
@@ -199,20 +199,11 @@ export default function OfficerAssistant() {
     <div className="page-stack">
       {/* The page's own name, for anyone navigating by heading. */}
       <h1 className="sr-only">AI copilot</h1>
-      <OfficerNav />
-
-      <section className="card copilot-card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">
-              <Sparkles size={16} aria-hidden="true" /> AI copilot
-            </h2>
-            <p className="card-subtitle">
-              Ask about the cases in your own department. Everything here is a suggestion for you
-              to use — it changes nothing on its own.
-            </p>
-          </div>
-          <div className="copilot-head-actions">
+      <OfficerPageHeader
+        title="AI copilot"
+        subtitle="Ask about the cases in your own department. Everything here is a suggestion for you to use — it changes nothing on its own."
+        actions={
+          <>
             <span className="pill">
               <ShieldCheck size={14} aria-hidden="true" />
               {user?.departmentId ?? 'No department'}
@@ -222,6 +213,19 @@ export default function OfficerAssistant() {
                 <RotateCcw size={14} aria-hidden="true" /> New conversation
               </button>
             )}
+          </>
+        }
+      />
+
+      <section className="card copilot-card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">
+              <Sparkles size={16} aria-hidden="true" /> Conversation
+            </h2>
+            <p className="card-subtitle">
+              Context is limited to your own department and stays in this tab only.
+            </p>
           </div>
         </div>
 
@@ -256,6 +260,13 @@ export default function OfficerAssistant() {
               : 'Only cases in your own department can be discussed.'}
           </span>
         </div>
+
+        {available === null && (
+          <div className="copilot-notice" role="status" aria-live="polite">
+            <AlertCircle size={15} aria-hidden="true" />
+            <span>Checking whether the assistant is available on this server…</span>
+          </div>
+        )}
 
         {available === false && (
           <div className="copilot-notice" role="status">

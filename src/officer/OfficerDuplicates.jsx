@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, RefreshCw, ShieldCheck } from 'lucide-react'
+import { ClipboardList, RefreshCw, ShieldCheck } from 'lucide-react'
 import { api } from '../api/client'
 import ConfirmDialog from '../components/ConfirmDialog'
 import SkeletonRows from '../components/SkeletonRows'
 import { useAuth } from '../context/useAuth'
+import OfficerPageHeader from './OfficerPageHeader'
 
 // ---------------------------------------------------------------------------
 // The officer's duplicate review for ONE case.
@@ -112,22 +113,41 @@ export default function OfficerDuplicates() {
     <div className="page-stack">
       {/* The page's own name, for anyone navigating by heading. */}
       <h1 className="sr-only">Possible duplicates for {id}</h1>
-      <Link to="/officer" className="back-link">
-        <ArrowLeft size={14} /> Back to my department
-      </Link>
+      <OfficerPageHeader
+        title={`Possible duplicates · ${id}`}
+        subtitle="Record a judgement on similar cases. Nothing is merged or closed, and every reference number is kept."
+        actions={
+          <>
+            <span className="pill">
+              <ShieldCheck size={14} aria-hidden="true" /> {user?.departmentId ?? 'No department'}
+            </span>
+            <Link to="/officer/complaints" className="btn btn-secondary">
+              <ClipboardList size={14} aria-hidden="true" /> Case list
+            </Link>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setState('loading')
+                setError('')
+                load()
+              }}
+            >
+              <RefreshCw size={14} aria-hidden="true" /> Refresh
+            </button>
+          </>
+        }
+      />
 
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Possible duplicates · {id}</h2>
+            <h2 className="card-title">Suggested matches</h2>
             <p className="card-subtitle">
               Your decision is recorded as a judgement. Nothing is merged or closed, and both
               reference numbers are kept.
             </p>
           </div>
-          <span className="pill">
-            <ShieldCheck size={14} /> {user?.departmentId ?? 'No department'}
-          </span>
         </div>
 
         <div className="card-body">

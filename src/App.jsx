@@ -21,8 +21,10 @@ import UserNewComplaint from './user/UserNewComplaint'
 import UserAssistant from './user/UserAssistant'
 import UserNotifications from './user/UserNotifications'
 import UserProfile from './user/UserProfile'
+import OfficerLayout from './officer/OfficerLayout'
 import OfficerHome from './officer/OfficerHome'
 import OfficerDuplicates from './officer/OfficerDuplicates'
+import OfficerComplaints from './officer/OfficerComplaints'
 import OfficerAssistant from './officer/OfficerAssistant'
 import OfficerInsights from './officer/OfficerInsights'
 import OfficerProfile from './officer/OfficerProfile'
@@ -59,29 +61,40 @@ export default function App() {
               its pages call admin-only APIs and would be a wall of 403s.
             */}
             <Route path="officer" element={<RequireAuth role="officer" />}>
-              <Route index element={<OfficerHome />} />
-              <Route path="grievances/:id" element={<OfficerDuplicates />} />
-              {/*
-                M2-T1 and M3-T2. Approving a drafted resolution is the only
-                place in the whole system where a case can be closed, and it
-                is an HTTP call that no trace can show - so this screen is the
-                only place a human decision is visible at all.
-              */}
-              {/*
-                The copilot. Inside the officer subtree, so RequireAuth
-                rejects a citizen or an admin, and /api/officer-chat is
-                mounted behind requireRole('officer') independently.
-              */}
-              <Route path="assistant" element={<OfficerAssistant />} />
-              <Route path="proposals" element={<OfficerProposals />} />
-              <Route path="insights" element={<OfficerInsights />} />
-              {/*
-                The officer's own account. Built on PATCH /api/auth/profile and
-                PATCH /api/auth/password, which already exist and are already
-                authorised for any signed-in user - no new route and no widened
-                scope. Inside the officer subtree like the rest.
-              */}
-              <Route path="profile" element={<OfficerProfile />} />
+              {/* One sidebar/header shell for every officer screen, including
+                  their loading and error states. */}
+              <Route element={<OfficerLayout />}>
+                <Route index element={<OfficerHome />} />
+                {/*
+                  The officer's own department case list. Behind the same
+                  RequireAuth role="officer" as every other officer route, and
+                  scoped again on the server from the session - the route being
+                  reachable is not what decides what it returns.
+                */}
+                <Route path="complaints" element={<OfficerComplaints />} />
+                <Route path="grievances/:id" element={<OfficerDuplicates />} />
+                {/*
+                  M2-T1 and M3-T2. Approving a drafted resolution is the only
+                  place in the whole system where a case can be closed, and it
+                  is an HTTP call that no trace can show - so this screen is the
+                  only place a human decision is visible at all.
+                */}
+                {/*
+                  The copilot. Inside the officer subtree, so RequireAuth
+                  rejects a citizen or an admin, and /api/officer-chat is
+                  mounted behind requireRole('officer') independently.
+                */}
+                <Route path="assistant" element={<OfficerAssistant />} />
+                <Route path="proposals" element={<OfficerProposals />} />
+                <Route path="insights" element={<OfficerInsights />} />
+                {/*
+                  The officer's own account. Built on PATCH /api/auth/profile and
+                  PATCH /api/auth/password, which already exist and are already
+                  authorised for any signed-in user - no new route and no widened
+                  scope. Inside the officer subtree like the rest.
+                */}
+                <Route path="profile" element={<OfficerProfile />} />
+              </Route>
             </Route>
             {/* Existing admin dashboard — unchanged, now behind an admin session. */}
             <Route element={<RequireAuth role="admin" />}>

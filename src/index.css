@@ -4280,6 +4280,66 @@ svg {
   color: var(--surface);
 }
 
+/* ---- Phase 4: shared officer workspace shell ---------------------------- */
+
+/* Visual page header for officer screens, matching admin/citizen PageHeader
+   typography while leaving the screen-reader <h1> as the document heading. */
+.officer-page-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--text);
+}
+
+.officer-shell .sidebar-status span,
+.officer-shell .sidebar-status strong {
+  overflow-wrap: anywhere;
+}
+
+.officer-shell .sidebar-nav .nav-link span {
+  overflow-wrap: anywhere;
+}
+
+/* Metric tiles are links only when the server has an authorised destination;
+   the whole card is the hit area, and the focus ring comes from :focus-visible. */
+.stat-link {
+  display: block;
+  height: 100%;
+  color: inherit;
+  border-radius: var(--radius);
+}
+
+.stat-link:hover .stat-card {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.officer-stat-grid {
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+}
+
+.officer-metric {
+  min-width: 0;
+}
+
+.tone-muted {
+  --tint: #f1f5f9;
+}
+
+.tone-muted .stat-icon {
+  background: #f1f5f9;
+  color: var(--muted);
+}
+
+.pill-danger {
+  border-color: #fecaca;
+  background: var(--red-soft);
+  color: var(--red);
+}
+
 /* ---- drafted resolutions ---- */
 
 .proposal-list {
@@ -4940,6 +5000,56 @@ textarea[aria-invalid='true'] {
 /* --- Officer home tiles -------------------------------------------------- */
 .officer-welcome .card-header {
   align-items: flex-start;
+}
+
+/* ---- officer department case list ------------------------------------- */
+
+.officer-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.officer-filter-search {
+  flex: 1 1 240px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.officer-filter-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.officer-due-late {
+  color: var(--danger, #dc2626);
+  font-weight: 600;
+}
+
+.officer-pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 14px;
+}
+
+.officer-pager-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+/* The officer's own department, under their name in the welcome header. */
+.officer-welcome-department {
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent, #2563eb);
+  letter-spacing: 0.01em;
 }
 
 .officer-welcome-actions {
@@ -5895,6 +6005,861 @@ tr[tabindex]:focus-visible {
   color: var(--amber);
 }
 
+/* ==========================================================================
+   Phase 4 — Officer Overview (premium department dashboard)
+   ---------------------------------------------------------------------------
+   Scoped to .officer-overview so no other dashboard is affected. Shares the
+   design tokens and navy-to-blue identity banner used by My Account, then
+   organises the same authorised metrics into two clear tiers with a balanced
+   lower workspace. Every value shown is real endpoint data; the shimmer
+   blocks are loading placeholders, never content.
+   ========================================================================== */
+
+.officer-overview {
+  gap: 20px;
+}
+
+.officer-overview .skeleton-line {
+  height: 12px;
+  margin: 6px 0;
+  border-radius: 6px;
+}
+
+.skeleton-line-md { width: 62%; }
+
+/* --- Identity & department hero ------------------------------------------- */
+.officer-overview-hero {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 22px;
+  align-items: center;
+  justify-content: space-between;
+  overflow: hidden;
+  padding: 28px 30px;
+  color: #ffffff;
+  background: linear-gradient(125deg, #0b1220 0%, #152346 56%, #1d4ed8 100%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 18px;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.16);
+}
+
+.officer-overview-hero::after {
+  position: absolute;
+  top: -110px;
+  right: -70px;
+  width: 320px;
+  height: 320px;
+  content: '';
+  background: radial-gradient(circle, rgba(96, 165, 250, 0.28) 0%, rgba(96, 165, 250, 0) 70%);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.officer-overview-hero-main,
+.officer-overview-hero-side {
+  position: relative;
+  z-index: 1;
+}
+
+.officer-overview-hero-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  align-items: center;
+  min-width: 0;
+}
+
+.officer-overview-avatar {
+  display: grid;
+  flex-shrink: 0;
+  width: 64px;
+  height: 64px;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #ffffff;
+  background: linear-gradient(135deg, #3b82f6, #7c3aed);
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-radius: 20px;
+  box-shadow: 0 10px 22px rgba(37, 99, 235, 0.35);
+  place-items: center;
+}
+
+.officer-overview-identity {
+  min-width: 0;
+}
+
+.officer-overview-eyebrow,
+.officer-overview-section-eyebrow {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.officer-overview-eyebrow {
+  color: #bfdbfe;
+}
+
+.officer-overview-section-eyebrow {
+  margin-bottom: 5px;
+  color: var(--primary);
+}
+
+.officer-overview-greeting {
+  margin: 5px 0 4px;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.officer-overview-subtitle {
+  max-width: 560px;
+  margin: 0;
+  color: #dbeafe;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.officer-overview-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.officer-overview-role-badge,
+.officer-overview-dept-badge {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 11px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 999px;
+}
+
+.officer-overview-role-badge {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+}
+
+.officer-overview-dept-badge {
+  color: #eff6ff;
+  background: rgba(59, 130, 246, 0.28);
+  border: 1px solid rgba(147, 197, 253, 0.36);
+}
+
+.officer-overview-hero-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 240px;
+  max-width: 310px;
+}
+
+.officer-overview-dept-panel {
+  padding: 14px 17px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 13px;
+  backdrop-filter: blur(6px);
+}
+
+.officer-overview-dept-name {
+  display: block;
+  margin-top: 6px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.officer-overview-dept-panel .skeleton-line {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.officer-overview-dept-meta {
+  display: block;
+  margin-top: 5px;
+  color: #cbd5e1;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.officer-overview-dept-retry {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 0;
+  margin-top: 8px;
+  color: #bfdbfe;
+  font-size: 11px;
+  font-weight: 600;
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.officer-overview-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.btn-overview-primary {
+  color: #0b1220;
+  background: #ffffff;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.22);
+}
+
+.btn-overview-primary:hover {
+  color: #1d4ed8;
+  background: #eff6ff;
+}
+
+.btn-overview-ghost {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.btn-overview-ghost:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.officer-overview-alert {
+  margin: 0;
+}
+
+/* --- Card hierarchy & metric tiles ---------------------------------------- */
+.officer-overview-card {
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04), 0 10px 26px rgba(15, 23, 42, 0.04);
+}
+
+.officer-overview-card .card-header {
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 19px 22px 16px;
+  background: linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
+}
+
+.officer-overview-card .card-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 14.5px;
+  letter-spacing: -0.01em;
+}
+
+.officer-overview-card .card-title svg {
+  color: var(--primary);
+}
+
+.officer-overview-card .card-subtitle {
+  margin-top: 4px;
+  line-height: 1.5;
+}
+
+.officer-overview-card .card-body {
+  padding: 20px 22px 22px;
+}
+
+.officer-overview-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.officer-overview-count {
+  padding: 5px 10px;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--primary-soft);
+  border: 1px solid #dbeafe;
+  border-radius: 999px;
+}
+
+.officer-overview-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.officer-overview-grid-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.officer-overview-metric .stat-card {
+  height: 100%;
+  padding: 18px;
+  background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
+  border-radius: 12px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+
+.officer-overview-metric .stat-card::after {
+  width: 110px;
+  height: 110px;
+  opacity: 0.45;
+}
+
+.officer-overview-metric .stat-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+}
+
+.officer-overview-metric .stat-value {
+  font-size: 29px;
+}
+
+.officer-overview-metric .stat-hint {
+  line-height: 1.45;
+}
+
+.officer-overview-metric .stat-link:hover .stat-card,
+.officer-overview-metric .stat-link:focus-visible .stat-card {
+  border-color: var(--border-strong);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+  transform: translateY(-2px);
+}
+
+.officer-overview-case-table td:first-child strong {
+  color: var(--primary);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+/* --- Balanced lower workspace --------------------------------------------- */
+.officer-overview-lower {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(290px, 0.85fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.officer-overview .side-list {
+  gap: 9px;
+}
+
+.officer-overview .side-item {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 11px 13px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.officer-overview .side-item:hover {
+  background: #f8fbff;
+  border-color: #bfdbfe;
+}
+
+.officer-overview .side-item a {
+  color: var(--primary-strong);
+  font-size: 12px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.officer-overview-shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.officer-overview-shortcut {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 11px 13px;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+
+.officer-overview-shortcut:hover,
+.officer-overview-shortcut:focus-visible {
+  border-color: #bfdbfe;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.08);
+  transform: translateY(-1px);
+}
+
+.officer-overview-shortcut-icon {
+  display: grid;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 1px solid #dbeafe;
+  border-radius: 10px;
+  place-items: center;
+}
+
+.officer-overview-shortcut-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.officer-overview-shortcut-text strong {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.officer-overview-shortcut-text span {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.officer-overview-shortcut-arrow {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--muted);
+}
+
+/* ==========================================================================
+   Phase 4 — Officer My Account (premium profile presentation)
+   ---------------------------------------------------------------------------
+   Scoped to .officer-account-page so no other dashboard is affected. Built
+   from the existing design tokens, profile-input / form-field primitives and
+   the dark-navy-to-blue brand gradient used by the sidebar and brand mark.
+   Everything shown is session or directory data; the shimmer blocks are
+   loading placeholders, never content.
+   ========================================================================== */
+
+.officer-account-page {
+  gap: 20px;
+}
+
+.officer-account-loading {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.officer-account-page .skeleton-line {
+  height: 12px;
+  margin: 6px 0;
+  border-radius: 6px;
+}
+
+.skeleton-line-sm { width: 38%; }
+.skeleton-line-md { width: 62%; }
+.skeleton-line-lg { width: 88%; height: 34px; }
+
+/* --- Profile header ------------------------------------------------------- */
+.officer-account-hero {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 22px;
+  align-items: center;
+  justify-content: space-between;
+  overflow: hidden;
+  padding: 28px 30px;
+  color: #ffffff;
+  background: linear-gradient(125deg, #0b1220 0%, #152346 58%, #1d4ed8 100%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 18px;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.16);
+}
+
+.officer-account-hero::after {
+  position: absolute;
+  top: -110px;
+  right: -70px;
+  width: 320px;
+  height: 320px;
+  content: '';
+  background: radial-gradient(circle, rgba(96, 165, 250, 0.28) 0%, rgba(96, 165, 250, 0) 70%);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.officer-account-hero-main,
+.officer-account-scope {
+  position: relative;
+  z-index: 1;
+}
+
+.officer-account-hero-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  align-items: center;
+  min-width: 0;
+}
+
+.officer-account-avatar,
+.officer-account-avatar-skeleton {
+  display: grid;
+  flex-shrink: 0;
+  width: 68px;
+  height: 68px;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #ffffff;
+  background: linear-gradient(135deg, #3b82f6, #7c3aed);
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-radius: 20px;
+  box-shadow: 0 10px 22px rgba(37, 99, 235, 0.35);
+  place-items: center;
+}
+
+.officer-account-avatar-skeleton {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: none;
+}
+
+.officer-account-identity {
+  min-width: 0;
+}
+
+.officer-account-eyebrow,
+.officer-account-scope-label {
+  display: block;
+  color: #bfdbfe;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.officer-account-name {
+  margin: 5px 0 3px;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.officer-account-email {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 0;
+  color: #dbeafe;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.officer-account-email svg {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.officer-account-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.officer-account-role-badge,
+.officer-account-dept-badge {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 11px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 999px;
+}
+
+.officer-account-role-badge {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+}
+
+.officer-account-dept-badge {
+  color: #eff6ff;
+  background: rgba(59, 130, 246, 0.28);
+  border: 1px solid rgba(147, 197, 253, 0.36);
+}
+
+.officer-account-scope {
+  min-width: 220px;
+  max-width: 300px;
+  padding: 15px 18px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 13px;
+  backdrop-filter: blur(6px);
+}
+
+.officer-account-scope-name {
+  display: block;
+  margin-top: 7px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.officer-account-scope .skeleton-line {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.officer-account-scope-meta {
+  display: block;
+  margin-top: 6px;
+  color: #cbd5e1;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.officer-account-hero-skeleton {
+  min-height: 132px;
+}
+
+.officer-account-lines {
+  flex: 1;
+}
+
+/* --- Card grid & hierarchy ----------------------------------------------- */
+.officer-account-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+
+.officer-account-card {
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04), 0 10px 26px rgba(15, 23, 42, 0.04);
+}
+
+.officer-account-card .card-header {
+  padding: 19px 22px 16px;
+  background: linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
+}
+
+.officer-account-card .card-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 14.5px;
+  letter-spacing: -0.01em;
+}
+
+.officer-account-card .card-title svg {
+  color: var(--primary);
+}
+
+.officer-account-card .card-subtitle {
+  margin-top: 4px;
+  line-height: 1.5;
+}
+
+.officer-account-card .card-body {
+  padding: 20px 22px 22px;
+}
+
+.officer-account-card .form-field + .form-field {
+  margin-top: 16px;
+}
+
+.officer-account-card .form-error,
+.officer-account-card .inline-success {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 14px;
+}
+
+.officer-account-card .form-actions {
+  margin-top: 18px;
+  padding-top: 16px;
+}
+
+/* --- Official department card -------------------------------------------- */
+.officer-account-department-display {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 16px;
+  background: linear-gradient(135deg, #eff6ff 0%, #f5f3ff 100%);
+  border: 1px solid #dbeafe;
+  border-radius: 12px;
+}
+
+.officer-account-department-icon {
+  display: grid;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  color: #1d4ed8;
+  background: #ffffff;
+  border: 1px solid #dbeafe;
+  border-radius: 12px;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.08);
+  place-items: center;
+}
+
+.officer-account-department-name {
+  display: block;
+  margin: 4px 0 2px;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.officer-account-department-sub {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.officer-account-dept-error {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  margin-top: 12px;
+  color: #b91c1c;
+  font-size: 11.5px;
+  background: var(--red-soft);
+  border: 1px solid #fecaca;
+  border-radius: 9px;
+}
+
+.officer-account-dept-error span {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+
+.officer-account-facts {
+  margin: 16px 0;
+}
+
+.officer-account-facts > div {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.officer-account-facts > div:last-child {
+  border-bottom: 0;
+}
+
+.officer-account-facts dt {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.officer-account-facts dt svg {
+  color: var(--primary);
+}
+
+.officer-account-facts dd {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.officer-account-callout {
+  margin-top: 14px;
+}
+
+.officer-account-empty {
+  padding-top: 8px;
+}
+
+/* --- Account & Security card --------------------------------------------- */
+.officer-account-security-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(240px, 0.85fr);
+  gap: 0;
+  align-items: stretch;
+}
+
+.officer-account-security-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 22px;
+  background: var(--surface-soft);
+  border-left: 1px solid var(--border);
+}
+
+.officer-account-aside-icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 1px solid #dbeafe;
+  border-radius: 10px;
+  place-items: center;
+}
+
+.officer-account-security-aside h3 {
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.officer-account-security-aside ul {
+  flex: 1;
+  padding-left: 17px;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.officer-account-security-aside li + li {
+  margin-top: 7px;
+}
+
+.officer-account-security-aside .btn {
+  align-self: flex-start;
+}
+
 /* ===========================================================================
    MEDIA QUERIES THAT WERE MISSING
    ---------------------------------------------------------------------------
@@ -6071,5 +7036,184 @@ tr[tabindex]:focus-visible {
   .chat-bubble,
   .chat-draft-fields dd {
     overflow-wrap: anywhere;
+  }
+}
+
+/* ==========================================================================
+   Phase 4 — officer workspace responsive polish
+   ========================================================================== */
+
+@media (max-width: 960px) {
+  .officer-shell .sidebar-status {
+    border-color: rgba(148, 163, 184, 0.2);
+  }
+}
+
+@media (max-width: 720px) {
+  .officer-page-title {
+    font-size: 21px;
+  }
+
+  .officer-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .topbar-quick-link {
+    display: none;
+  }
+
+  .officer-filter-bar.toolbar {
+    align-items: stretch;
+  }
+
+  .officer-filter-bar.toolbar select,
+  .officer-filter-bar.toolbar .btn {
+    flex: 1 1 130px;
+  }
+
+  .officer-pager {
+    align-items: stretch;
+  }
+
+  .officer-pager-buttons {
+    width: 100%;
+  }
+
+  .officer-pager-buttons .btn {
+    flex: 1;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 480px) {
+  .officer-stat-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .officer-filter-bar.toolbar select,
+  .officer-filter-bar.toolbar .btn {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+}
+
+/* ==========================================================================
+   Phase 4 — Officer Overview responsive layout
+   ========================================================================== */
+
+@media (max-width: 1120px) {
+  .officer-overview-grid,
+  .officer-overview-grid-three {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .officer-overview-lower {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .officer-overview-hero {
+    padding: 22px 18px;
+    gap: 16px;
+  }
+
+  .officer-overview-avatar {
+    width: 56px;
+    height: 56px;
+    font-size: 19px;
+    border-radius: 16px;
+  }
+
+  .officer-overview-greeting {
+    font-size: 20px;
+  }
+
+  .officer-overview-hero-side {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+  }
+
+  .officer-overview-card .card-header,
+  .officer-overview-card .card-body {
+    padding: 16px;
+  }
+
+  .officer-overview-hero-actions .btn {
+    flex: 1 1 140px;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 560px) {
+  .officer-overview-grid,
+  .officer-overview-grid-three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .officer-overview-header-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* ==========================================================================
+   Phase 4 — Officer My Account responsive layout
+   ========================================================================== */
+
+@media (max-width: 1120px) {
+  .officer-account-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .officer-account-security-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .officer-account-security-aside {
+    border-top: 1px solid var(--border);
+    border-left: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .officer-account-hero {
+    padding: 22px 18px;
+    gap: 16px;
+  }
+
+  .officer-account-avatar,
+  .officer-account-avatar-skeleton {
+    width: 58px;
+    height: 58px;
+    font-size: 19px;
+    border-radius: 16px;
+  }
+
+  .officer-account-name {
+    font-size: 20px;
+  }
+
+  .officer-account-scope {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+  }
+
+  .officer-account-card .card-header,
+  .officer-account-card .card-body,
+  .officer-account-security-aside {
+    padding: 16px;
+  }
+
+  .officer-account-card .form-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .officer-account-facts dt,
+  .officer-account-facts dd {
+    font-size: 11px;
   }
 }

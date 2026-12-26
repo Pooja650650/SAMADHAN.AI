@@ -202,10 +202,13 @@ each of these is an explicit, operator-run step.
 | `/user/assistant` | Citizen | AI assistant | Conversation bridge plus ticket-ID status lookup |
 | `/user/notifications` | Citizen | Notifications | Status and escalation updates |
 | `/user/profile` | Citizen | Profile | Edit details and change password |
-| `/officer` | Officer | Officer home | Department-scoped landing page |
+| `/officer` | Officer | Officer home | Real department metrics and the queues waiting for review |
+| `/officer/complaints` | Officer | My department complaints | Every case routed to the officer's session department; search, filter and paginate |
 | `/officer/grievances/:id` | Officer | Duplicate review | Confirm or dismiss a suggested duplicate |
 | `/officer/proposals` | Officer | Drafted resolutions | **The only screen in this system where a case can be closed.** Approve or reject an agent's draft |
 | `/officer/insights` | Officer | Delays & risk | Department bottlenecks, and open cases heading for a breach |
+| `/officer/assistant` | Officer | AI copilot | Department-scoped conversation; suggestions change nothing on their own |
+| `/officer/profile` | Officer | My account | Own details, password and sign out |
 | `/` | Admin | Dashboard | Live KPIs, agent pipeline, volume chart, priority queue |
 | `/grievances` | Admin | Workspace | Search and filter every case |
 | `/grievances/new` | Admin | Intake form | Register a complaint and run the pipeline |

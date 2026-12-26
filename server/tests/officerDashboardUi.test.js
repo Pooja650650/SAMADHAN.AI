@@ -38,6 +38,7 @@ const duplicates = read(path.join('officer', 'OfficerDuplicates.jsx'))
 const insights = read(path.join('officer', 'OfficerInsights.jsx'))
 const assistant = read(path.join('officer', 'OfficerAssistant.jsx'))
 const profile = read(path.join('officer', 'OfficerProfile.jsx'))
+const home = read(path.join('officer', 'OfficerHome.jsx'))
 const css = read('index.css')
 
 // ===========================================================================
@@ -341,6 +342,85 @@ describe('officer profile: built on endpoints that already existed', () => {
     assert.match(profile, /aria-describedby="officer-password-help"/)
     assert.match(profile, /id="officer-password-help"/)
   })
+
+  it('Phase 4: a polished identity header shows the official department name, not only a raw code', () => {
+    assert.match(profile, /getInitials\(user\.name\)/)
+    assert.match(profile, /className="officer-account-role-badge"/)
+    assert.match(profile, /className="officer-account-dept-badge"/)
+    assert.match(profile, /className="officer-account-scope-name"/)
+    assert.match(profile, /departmentLabel\(departmentName, user\.departmentId\)/)
+    assert.match(profile, /Department code \$\{departmentId\}/)
+  })
+
+  it('Phase 4: account information is organised into the three named cards', () => {
+    for (const title of [
+      'Personal Information',
+      'Official Department Information',
+      'Account &amp; Security',
+    ]) {
+      assert.ok(profile.includes(title), `missing card: ${title}`)
+    }
+    assert.match(profile, /className="officer-account-grid"/)
+    assert.match(profile, /className="officer-account-security-grid"/)
+    // The broken flat-label .form-grid layout is gone from this page.
+    assert.ok(!profile.includes('form-grid'), 'must use aligned .form-field wrappers')
+  })
+
+  it('Phase 4: loading, error and empty states are real and never invent data', () => {
+    assert.match(profile, /if \(loading && !user\) return <LoadingAccount \/>/)
+    assert.match(profile, /if \(!user\) return <EmptyAccount \/>/)
+    assert.match(profile, /departmentState === 'failed'/)
+    assert.match(profile, /setDepartmentRetry\(\(current\) => current \+ 1\)/)
+    assert.match(css, /\.officer-account-hero\s*\{/)
+    assert.match(css, /@media \(max-width: 720px\)[\s\S]*\.officer-account-hero/)
+  })
+})
+
+describe('officer overview: a polished, truthful department dashboard', () => {
+  it('the identity banner shows real initials, role and the official department name', () => {
+    assert.match(home, /getInitials\(user\?\.name\)/)
+    assert.match(home, /className="officer-overview-role-badge"/)
+    assert.match(home, /className="officer-overview-dept-badge"/)
+    assert.match(home, /className="officer-overview-dept-name"/)
+    assert.match(home, /departmentLabel\(departmentName, user\?\.departmentId\)/)
+    assert.match(home, /Department code \$\{id\}/)
+    assert.match(home, /departmentState === 'failed'/)
+    assert.match(home, /setDepartmentRetry\(\(current\) => current \+ 1\)/)
+  })
+
+  it('the real metrics are grouped into case flow and review queues with every retry kept', () => {
+    assert.match(home, /officer-overview-grid/)
+    assert.match(home, /officer-overview-grid-three/)
+    assert.match(home, /envelope\?\.meta\?\.total/)
+    assert.match(home, /metric\.state === 'failed'/)
+    assert.match(home, /onClick=\{metric\.retry\}/)
+    for (const to of [
+      '/officer/complaints',
+      '/officer/complaints?status=open',
+      '/officer/complaints?status=in-progress',
+      '/officer/complaints?status=escalated',
+      '/officer/insights',
+      '/officer/proposals',
+    ]) {
+      assert.ok(home.includes(`to="${to}"`), `missing authorised metric link: ${to}`)
+    }
+  })
+
+  it('the lower workspace keeps recent cases, the duplicate queue and real shortcuts', () => {
+    assert.match(home, /className="officer-overview-lower"/)
+    assert.match(home, /className="officer-overview-shortcuts"/)
+    assert.match(home, /<SkeletonRows rows=\{4\}/)
+    assert.match(home, /<EmptyState/)
+    assert.match(home, /retryDuplicateRows/)
+    assert.match(home, /refreshAll/)
+  })
+
+  it('dedicated CSS gives the overview a hero, hierarchy and responsive layouts', () => {
+    assert.match(css, /\.officer-overview-hero\s*\{/)
+    assert.match(css, /\.officer-overview-grid\s*\{/)
+    assert.match(css, /@media \(max-width: 1120px\)[\s\S]*\.officer-overview-lower/)
+    assert.match(css, /@media \(max-width: 720px\)[\s\S]*\.officer-overview-hero/)
+  })
 })
 
 // ===========================================================================
@@ -349,6 +429,7 @@ describe('officer profile: built on endpoints that already existed', () => {
 
 describe('nothing on the officer dashboard is invented', () => {
   for (const [label, source] of [
+    ['home', home],
     ['proposals', proposals],
     ['duplicates', duplicates],
     ['insights', insights],

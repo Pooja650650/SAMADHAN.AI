@@ -5,7 +5,7 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import PriorityBadge from '../components/PriorityBadge'
 import SkeletonRows from '../components/SkeletonRows'
 import { useAuth } from '../context/useAuth'
-import OfficerNav from './OfficerNav'
+import OfficerPageHeader from './OfficerPageHeader'
 
 // ---------------------------------------------------------------------------
 // Drafted resolutions waiting for an officer to answer.
@@ -125,7 +125,23 @@ export default function OfficerProposals() {
     <div className="page-stack">
       {/* The page's own name, for anyone navigating by heading. */}
       <h1 className="sr-only">Resolution proposals</h1>
-      <OfficerNav />
+      <OfficerPageHeader
+        title="Resolution proposals"
+        subtitle="Review drafted replies cleared by the policy gate before anything is sent."
+        actions={
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              setState('loading')
+              setError('')
+              load()
+            }}
+          >
+            <RefreshCw size={14} aria-hidden="true" /> Refresh
+          </button>
+        }
+      />
       <section className="card">
         <div className="card-header">
           <div>

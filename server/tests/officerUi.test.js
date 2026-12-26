@@ -27,6 +27,7 @@ const read = (relative) => fs.readFileSync(path.join(frontend, relative), 'utf8'
 const proposals = read(path.join('officer', 'OfficerProposals.jsx'))
 const insights = read(path.join('officer', 'OfficerInsights.jsx'))
 const nav = read(path.join('officer', 'OfficerNav.jsx'))
+const layout = read(path.join('officer', 'OfficerLayout.jsx'))
 const home = read(path.join('officer', 'OfficerHome.jsx'))
 const client = read(path.join('api', 'client.js'))
 const app = read('App.jsx')
@@ -41,45 +42,43 @@ describe('M3-T4: an officer can reach every surface they are allowed', () => {
     assert.ok(officerBlock.includes('OfficerInsights'))
   })
 
-  it('the navigation is rendered on every officer page', () => {
+  it('the navigation is rendered once by the layout around every officer page', () => {
+    // PHASE 4: the per-page pill bar was replaced with the same sidebar/header
+    // shell the admin and citizen areas use. OfficerLayout renders the sidebar
+    // and topbar around <Outlet />, so no page has to remember to include them.
+    assert.match(layout, /<OfficerSidebar\b/)
+    assert.match(layout, /<OfficerTopbar\b/)
+    assert.match(layout, /<Outlet \/>/)
+    assert.match(nav, /className="sidebar-nav"/)
+    assert.match(nav, /className=\{\(\{ isActive \}\) => `nav-link \$\{isActive \? 'active' : ''\}`\}/)
+
+    const officerBlock = app.slice(app.indexOf('path="officer"'), app.indexOf('role="admin"'))
+    assert.match(officerBlock, /<Route element=\{<OfficerLayout \/>\}>/)
     for (const [name, source] of [
       ['OfficerHome', home],
       ['OfficerProposals', proposals],
       ['OfficerInsights', insights],
     ]) {
-      assert.ok(source.includes('<OfficerNav />'), `${name} must render the navigation`)
+      assert.ok(
+        !source.includes('<OfficerNav />'),
+        `${name} must not duplicate the layout's navigation`,
+      )
     }
   })
 
   it('NO PAGE CAN STRAND AN OFFICER in a loading or error state', () => {
-    // OfficerInsights returns early while loading and on failure. That branch
-    // must carry the navigation, or an officer who hits an error has no way
-    // to leave the page.
-    //
-    // BOUND TO THE EARLY RETURN, NOT TO A WINDOW OF CHARACTERS. An earlier
-    // version of this test matched 400 characters after the condition and
-    // asserted a nav appeared somewhere inside them. It passed with the
-    // early-return nav deleted, because that window reached as far as the
-    // MAIN return's nav 384 characters later - an assertion that looked like
-    // protection and was not. The branch is now sliced exactly.
-    const conditionAt = insights.indexOf("state === 'loading' || state === 'failed'")
-    assert.notEqual(conditionAt, -1, 'the combined loading/error branch must exist')
-
-    const mainReturnAt = insights.lastIndexOf('return (')
-    assert.ok(mainReturnAt > conditionAt, 'the main return must follow the early one')
-
-    // Everything between the condition and the start of the main return is
-    // the early-return branch, and nothing else.
-    const earlyBranch = insights.slice(conditionAt, mainReturnAt)
+    // THIS IS NOW A STRUCTURAL GUARANTEE OF THE LAYOUT, not a copy of the nav
+    // on every branch of every page. OfficerInsights and other screens return
+    // early while loading or on failure; those early returns are children of
+    // OfficerLayout, whose sidebar and header are rendered unconditionally
+    // before <Outlet />. There is no early return in the layout itself.
     assert.ok(
-      earlyBranch.includes('<OfficerNav />'),
-      'the loading/error branch itself must render the navigation',
+      !/\bif\s*\(|\?\s*return\b/.test(layout),
+      'the shell must never conditionally withhold navigation',
     )
-
-    // And the count is pinned, so neither nav can be removed without failing:
-    // one in the early branch, one in the main return.
-    const navCount = (insights.match(/<OfficerNav \/>/g) ?? []).length
-    assert.equal(navCount, 2, 'exactly one navigation per return path')
+    const sidebarAt = layout.lastIndexOf('<OfficerSidebar')
+    const outletAt = layout.lastIndexOf('<Outlet />')
+    assert.ok(sidebarAt > -1 && outletAt > sidebarAt, 'navigation precedes the page outlet')
   })
 
   it('the navigation links only to surfaces an officer is authorised for', () => {
@@ -99,10 +98,18 @@ describe('M3-T4: an officer can reach every surface they are allowed', () => {
     // /api/auth/profile and PATCH /api/auth/password, which already existed
     // and are already authorised for any signed-in user - no new route, no new
     // permission and nothing department-scoped to get wrong.
+    // /officer/complaints joined it with the department case list. It is
+    // authorised by the same rule as the rest: the route sits inside the
+    // officer subtree, and GET /api/my-department/grievances is mounted behind
+    // requireRole('officer') and scoped to the officer's own department from
+    // their session. myDepartmentRoute.test.js exercises that endpoint against
+    // the real middleware, including the admin and citizen refusals and a
+    // forged departmentId parameter.
     const links = [...nav.matchAll(/to:\s*'([^']+)'/g)].map((m) => m[1])
     assert.deepEqual(links.sort(), [
       '/officer',
       '/officer/assistant',
+      '/officer/complaints',
       '/officer/insights',
       '/officer/profile',
       '/officer/proposals',
