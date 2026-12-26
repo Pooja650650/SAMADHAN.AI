@@ -229,18 +229,44 @@ describe('M3-T2(c): a pre-emptive alert, raised before the deadline', () => {
   })
 
   it('no alert is raised where the history does not support one', async () => {
-    // D002 has no history at all in this fixture, so no case of its can be
-    // flagged - and INSUFFICIENT_DATA must never become a warning.
+    // D003 is fast and D002 does not exist in this fixture, so neither can
+    // produce a warning - and INSUFFICIENT_DATA must never become one.
     for (const days of [1, 1, 1, 2, 2, 1]) addHistory('D003', days, 5)
     const created = await runIntake({ ...POTHOLE, title: 'Drinking water tanker did not arrive' })
     await settle()
     runEscalationSweep(hoursAfter(created, 2))
+    // UNCONDITIONAL. This assertion used to sit behind `if (alerts.length > 0)`,
+    // which meant the test also passed when nothing was flagged at all - it
+    // could not tell "correctly silent" from "silently broken".
+    //
+    // This text names both fixture categories at once: "drinking water tanker"
+    // is C002 and "pothole ... road surface" is C001. They tie, so no category
+    // resolves - but both rows are D001, so the case reaches the department the
+    // six slow records above (line ~142) describe, and is flagged on that
+    // recorded evidence.
     const alerts = alertsOn(created.id)
-    if (alerts.length > 0) {
-      // If it was flagged, it must be because D001 really is slow - not
-      // because an unknown department was treated as risky.
-      assert.equal(getGrievance(created.id).categoryId, 'C001')
-    }
+    assert.equal(alerts.length, 1, 'D001 is genuinely slow, so exactly one alert')
+
+    // Read the columns themselves. getGrievance() exposes the department NAME
+    // (repository.js:135) but not department_id, and department_id is the
+    // column both the statistic and the officer queues scope on. The category
+    // is never consulted by the alert (data/riskStats.js:101,107 group on
+    // department_id alone), so asserting on categoryId would be asserting on a
+    // field this feature does not read.
+    const row = db
+      .prepare('SELECT category_id, department_id FROM grievances WHERE id = ?')
+      .get(created.id)
+    assert.equal(row.department_id, 'D001')
+    assert.equal(row.category_id, null, 'and no category was invented')
+
+    // INSUFFICIENT_DATA IS NOT A WARNING. The alert cites the size of the
+    // sample it rests on, and raiseRiskAlertSafely (pipeline.js:1117) returns
+    // early unless the department's level is HIGH - which a department with no
+    // recorded history can never reach. D003, seeded fast just above, and D002,
+    // which does not exist in this fixture at all, therefore flag nothing.
+    const cited = /last (\d+) comparable cases/.exec(alerts[0].note ?? '')
+    assert.ok(cited, `the alert must cite its sample: ${alerts[0].note}`)
+    assert.equal(Number(cited[1]), 6, 'the six D001 records are the whole sample')
   })
 })
 
