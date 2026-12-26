@@ -69,9 +69,34 @@ the same either way.
   `mock_webhook_id` and nothing posts to it. Risk alerts are recorded on the
   case and surfaced through `/api/insights/at-risk`; they are not pushed to an
   external system.
-- **A Tier A corpus.** The knowledge base holds historical resolutions
-  (Tier B) only. No policy or procedure document has been ingested, so Tier A
-  searches return nothing.
+- **A rich retrieval corpus.** The knowledge base holds **Tier B** only — the
+  department's own recorded outcome for each historical case. Tier A, approved
+  public documents, is empty: no document has been approved for ingestion, so
+  Tier A searches return nothing.
+
+  **Citizen-written complaint text is excluded deliberately, by design.**
+  `complaint_text` is the citizen's own words, and it never becomes
+  officer-searchable knowledge. The restriction is narrow and specific, and it
+  is enforced by architecture tests rather than by convention:
+  `data/kbIngest.js` reads the history table but may not name `complaint_text`
+  even in a projection, and the retrieval modules — `data/kbRetrieval.js`,
+  `data/rag.js`, `data/embeddingProvider.js` and `routes/knowledge.js` — may
+  neither name that column nor read the history table at all. The rest of the
+  application still uses that table for what it is for: delay statistics,
+  recurrence counts and the admin history view.
+
+  That choice has a measurable cost, and it is better stated than discovered.
+  The supplied history yields 435 eligible records carrying only **32 distinct
+  resolution sentences** — reused about 13.6 times each, averaging 61
+  characters, several of them saying "demo" or "mock" outright. Scoped to a
+  department, an officer can receive at most two different sentences however
+  they search.
+
+  **Retrieval here demonstrates the mechanism, not an evidence base.** The
+  hybrid pipeline, tier binding, department scoping, citation handling and
+  provenance are real and covered by tests; what they retrieve, on this
+  dataset, is thin. Ingesting a genuine Tier A corpus would change that.
+  Indexing the complaint text would too, and is refused on privacy grounds.
 - **Retrieval citations in the audit record.** The trace names the chunks that
   informed a decision; `GET /api/grievances/:id/audit` does not.
 - **Device and screen-reader testing.** The citizen and officer screens are
@@ -1015,7 +1040,9 @@ Ordered by what blocks a working demonstration.
 4. **Ingest a Tier A corpus** — a real policy or procedure document. Tier A is
    empty, and the Tier B history is demo boilerplate: 435 chunks hold only 32
    distinct sentences, so retrieval demonstrates the mechanism rather than the
-   evidence.
+   evidence. This is the supported way to deepen retrieval; indexing the
+   citizen's complaint text is not, and is refused on privacy grounds — see
+   *Not built*.
 5. **Code-split the frontend.** One 841 kB chunk is served to every role;
    the chart-heavy admin routes are the obvious thing to lazy-load.
 6. **Holistic priority** from severity, urgency and affected population rather
