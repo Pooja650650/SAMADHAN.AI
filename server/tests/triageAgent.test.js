@@ -57,22 +57,162 @@ describe('triage: detectCategory', () => {
     assert.equal(detectCategory('water pipeline leak beside the road'), 'Water Supply')
   })
 
-  it('is case SENSITIVE: uppercase text matches nothing', () => {
-    // Documents why every caller lowercases first. Not a defect - the engine's
-    // contract is "give me lowercase text" - but a silent fallback otherwise.
-    assert.equal(detectCategory('POTHOLE ON THE ROAD', 'Sanitation'), 'Sanitation')
-    assert.equal(detectCategory('pothole on the road', 'Sanitation'), 'Infrastructure')
+  it('is case INSENSITIVE: the same text classifies in any case', () => {
+    // THIS ASSERTION WAS INVERTED, AND THE COMMENT IT CARRIED IS WHY THE BUG
+    // LIVED. It used to assert that uppercase matched nothing, and called that
+    // the engine's contract - "give me lowercase text" - rather than a defect.
+    // No caller honoured that contract: the pipeline passes the citizen's own
+    // title and description straight through, so every properly capitalised
+    // complaint fell through to the fallback.
+    assert.equal(detectCategory('POTHOLE IN THE CARRIAGEWAY', 'Sanitation'), 'Infrastructure')
+    assert.equal(detectCategory('pothole in the carriageway', 'Sanitation'), 'Infrastructure')
+    assert.equal(detectCategory('Pothole In The Carriageway', 'Sanitation'), 'Infrastructure')
   })
 
   it('resolves a tie in declaration order', () => {
-    // 'road' (Infrastructure) and 'water' (Water Supply) each score 1.
+    // 'pothole' (Infrastructure) and 'water' (Water Supply) each score 1.
     // `score > best.score` keeps the first, and Infrastructure is declared first.
-    assert.equal(detectCategory('road water'), 'Infrastructure')
+    //
+    // The fixture was 'road water'. Bare 'road' is no longer an Infrastructure
+    // keyword - it matched every address containing the word - so that text no
+    // longer ties. The tie-breaking RULE is unchanged and still pinned here.
+    assert.equal(detectCategory('pothole water'), 'Infrastructure')
   })
 
   it('handles empty text without throwing', () => {
     assert.equal(detectCategory(''), 'Infrastructure')
     assert.equal(detectCategory('', 'Electricity'), 'Electricity')
+  })
+})
+
+describe('triage: classification is case-insensitive', () => {
+  // THE DEFECT. countMatches compared the RAW text against lower-case tables,
+  // so a sentence that begins with the keyword - which is how a person writes
+  // one - matched nothing. Every fixture in this suite was lower case, which
+  // is exactly why it survived: a holdout of ordinary sentences found it in
+  // one run.
+  it('A CAPITALISED SANITATION COMPLAINT CLASSIFIES', () => {
+    assert.equal(detectCategory('Garbage has not been collected here.', '(none)'), 'Sanitation')
+    assert.equal(detectCategory('Waste is piling up near the market.', '(none)'), 'Sanitation')
+    assert.equal(detectCategory('Sewage is backing up through the manhole.', '(none)'), 'Sanitation')
+  })
+
+  it('and the lower-case form still classifies identically', () => {
+    for (const text of [
+      'garbage has not been collected here.',
+      'waste is piling up near the market.',
+      'sewage is backing up through the manhole.',
+    ]) {
+      assert.equal(detectCategory(text, '(none)'), 'Sanitation', text)
+    }
+  })
+
+  it('case makes no difference to the answer, whatever the shape', () => {
+    const samples = [
+      'No water supply in the ward today.',
+      'The transformer is sparking.',
+      'A deep pothole has formed.',
+      'Stray dogs are attacking people.',
+    ]
+    for (const text of samples) {
+      assert.equal(
+        detectCategory(text, '(none)'),
+        detectCategory(text.toLowerCase(), '(none)'),
+        text,
+      )
+      assert.equal(
+        detectCategory(text, '(none)'),
+        detectCategory(text.toUpperCase(), '(none)'),
+        text,
+      )
+    }
+  })
+
+  it('and Devanagari is unaffected, because the script is caseless', () => {
+    assert.equal(detectCategory('पाणी येत नाही', '(none)'), 'Water Supply')
+    assert.equal(detectCategory('कचरा उचलला जात नाही', '(none)'), 'Sanitation')
+  })
+})
+
+describe('triage: keyword collisions that case folding exposed', () => {
+  it('"POWER SUPPLY" IS ELECTRICITY, NOT WATER SUPPLY', () => {
+    // 'supply' belongs to Water Supply, so this scored one each and the tie
+    // went to whichever category is declared first. Naming the phrase makes
+    // Electricity win on score.
+    assert.equal(
+      detectCategory('Power supply in the ward has been cut since yesterday.', '(none)'),
+      'Electricity',
+    )
+    assert.equal(detectCategory('The electricity supply is erratic.', '(none)'), 'Electricity')
+  })
+
+  it('and a water complaint still keeps "supply"', () => {
+    assert.equal(detectCategory('Water supply has been irregular.', '(none)'), 'Water Supply')
+    assert.equal(detectCategory('There is no water supply in our lane.', '(none)'), 'Water Supply')
+  })
+
+  it('STREET LIGHTING VARIANTS ALL LAND ON INFRASTRUCTURE', () => {
+    for (const text of [
+      'Street lighting on the approach road has been out for a week.',
+      'The streetlight outside our gate is dead.',
+      'street light not working near the bus stand',
+    ]) {
+      assert.equal(detectCategory(text, '(none)'), 'Infrastructure', text)
+    }
+  })
+
+  it('and a power cut is still Electricity, not a streetlight', () => {
+    assert.equal(detectCategory('Nanded madhe light nahi', '(none)'), 'Electricity')
+    assert.equal(detectCategory('power cut since morning', '(none)'), 'Electricity')
+  })
+
+  it('A BLOCKED, OVERFLOWING DRAIN IS SANITATION', () => {
+    // Previously 'drain' scored for Sanitation and 'road' for Infrastructure -
+    // a tie handed to Infrastructure by declaration order.
+    assert.equal(
+      detectCategory('The drain is blocked and overflowing onto the road.', '(none)'),
+      'Sanitation',
+    )
+    assert.equal(detectCategory('Sewage is overflowing near the market.', '(none)'), 'Sanitation')
+  })
+
+  it('NON-ELECTRICAL PUBLIC SAFETY HAZARDS ARE RECOGNISED', () => {
+    // The list covered electrical hazards and dogs, and almost nothing else.
+    for (const text of [
+      'A compound wall collapse has blocked the lane.',
+      'An open pit has been left unguarded beside the gate.',
+      'There was an accident because of the unguarded excavation.',
+      'दीवार गिर गई है, बहुत खतरा है।',
+      'भिंत पडली आहे, खूप धोका आहे.',
+      'deewar gir gayi hai bahut khatra hai',
+    ]) {
+      assert.equal(detectCategory(text, '(none)'), 'Public Safety', text)
+    }
+  })
+
+  it('AN ADDRESS IS NOT A COMPLAINT', () => {
+    // The regression case folding would otherwise have introduced: bare 'road'
+    // matched every address containing the word, so "Sai Mandir Road mein
+    // paani nahi aa raha" was filed as a road defect instead of a water one.
+    for (const text of ['Gandhi Road', 'Station Road, Nanded', 'Mill Road Colony', 'Old Mill Road']) {
+      assert.equal(detectCategory(text, '(none)'), '(none)', text)
+    }
+    assert.equal(
+      detectCategory('Sai Mandir Road mein paani nahi aa raha hai', '(none)'),
+      'Water Supply',
+      'the complaint decides the category, not the address',
+    )
+  })
+
+  it('and a genuine road complaint still classifies', () => {
+    for (const text of [
+      'The road surface has caved in after the rain.',
+      'A deep pothole has formed on the carriageway.',
+      'The pavement outside the library is broken.',
+      'rasta kharab aahe',
+    ]) {
+      assert.equal(detectCategory(text, '(none)'), 'Infrastructure', text)
+    }
   })
 })
 
