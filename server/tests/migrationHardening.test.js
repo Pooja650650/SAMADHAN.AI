@@ -456,7 +456,11 @@ describe('R-6: the migration CLI names its target and guards custom ones', () =>
     })
 
     assert.equal(r.status, 1, 'a repair failure must fail the command')
-    assert.match(r.stdout, /applied\. schema version is now 2/, 'migration must have committed')
+    assert.match(
+      r.stdout,
+      new RegExp(`applied\\. schema version is now ${SCHEMA_VERSION}`),
+      'migration must have committed',
+    )
     assert.match(r.stderr, /FAILED: injected FTS repair failure/)
     assert.match(r.stderr, /schema migration was ALREADY COMMITTED before this failure/)
     assert.ok(

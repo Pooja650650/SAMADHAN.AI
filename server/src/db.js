@@ -7,6 +7,7 @@ import {
   SCHEMA_VERSION,
   applyPhase1MigrationBody,
   applyPhase2MigrationBody,
+  applyPhase3MigrationBody,
   readSchemaVersion,
   writeSchemaVersion,
 } from './data/migrations.js'
@@ -267,6 +268,10 @@ function migrateIfNeeded(handle, capability, targetIsProtected) {
     applyBaseSchema(handle)
     const applied = applyPhase1MigrationBody(handle)
     applied.knowledgeBase = applyPhase2MigrationBody(handle)
+    // Version 3. Reported under its own key for the same reason the knowledge
+    // base is: an operator should see WHICH part of the schema changed, not a
+    // single merged list that hides it.
+    applied.evidence = applyPhase3MigrationBody(handle)
     writeSchemaVersion(handle, SCHEMA_VERSION)
 
     handle.exec('COMMIT')

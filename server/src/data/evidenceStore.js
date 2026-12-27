@@ -1,0 +1,192 @@
+// ---------------------------------------------------------------------------
+// Schema version 3: citizen-attached evidence.
+//
+// WHAT A ROW IS. One photograph a citizen chose to attach to their own
+// complaint, described by facts the SERVER established: where the bytes were
+// put, what type they turned out to be, how many there were, their SHA-256,
+// and when this system received them. Everything the uploading device merely
+// CLAIMED - the capture time, the coordinates - lives in separate, nullable
+// columns and is never mixed with the server's own record.
+//
+// WHAT A ROW IS NOT. It is not corroboration. Nothing in this table says a
+// complaint is genuine, verified or trustworthy, and no column may be added
+// that implies it: a photograph proves that a photograph exists. The officer
+// screens that will read these rows are being given material to judge, not a
+// judgement to accept.
+//
+// THE BYTES ARE NOT IN HERE, DELIBERATELY. This application uses node:sqlite's
+// DatabaseSync, which is synchronous: every query blocks the event loop for
+// every concurrent request, so reading a five-megabyte BLOB to answer one
+// officer would stall everyone else behind it. The image lives in private
+// storage under a server-generated key (src/evidence/storage.js) and this
+// table holds the facts about it. `storage_key` is the only link, and it is
+// UNIQUE so two rows can never claim the same file.
+//
+// WHY REAL FOREIGN KEYS, WITH NO ACTION. This follows duplicate_suggestions
+// rather than audit_log. An evidence row is meaningless without the complaint
+// it belongs to and the account that attached it, so both are declared
+// references with no ON DELETE clause: under PRAGMA foreign_keys = ON, deleting
+// a referenced grievance or user FAILS rather than silently orphaning or
+// erasing the row. CASCADE was considered and rejected for the same reason it
+// was rejected there - losing evidence as a side effect of an unrelated
+// deletion is the opposite of what retention means. Nothing in src/ deletes a
+// grievance today, so this constraint can only fire during maintenance, which
+// is exactly when a person should be told what is about to be lost.
+//
+// WITHDRAWAL IS A STATUS, NOT A DELETE. A citizen who withdraws a photo sets
+// `status = 'withdrawn'` and `withdrawn_at`; the row stays, the complaint is
+// untouched, and the fact that something was once attached remains legible.
+// Whether the file behind it is also removed from disk is a retention decision
+// that is NOT made here and is not implied by this schema.
+//
+// THE CHECKS ARE THE LAST LINE, NOT THE FIRST. src/evidence/validate.js is
+// where an upload is judged, and it is far more precise than SQL can be. These
+// constraints exist so that a row which never passed that validator - written
+// by a future caller, a script, or a mistake - cannot sit in the table looking
+// exactly like one that did.
+//
+// NO HANDLE IS IMPORTED. Every function takes the database it is to act on, so
+// this module can be exercised against a disposable database without the
+// application one ever being opened.
+// ---------------------------------------------------------------------------
+
+/** Status vocabulary. Closed: a row is in exactly one of these three states. */
+export const EVIDENCE_STATUS = Object.freeze({
+  /** The file is present and may be served to an authorised reader. */
+  STORED: 'stored',
+  /** Held back from readers. Set by an operator, never by an uploader. */
+  QUARANTINED: 'quarantined',
+  /** The citizen withdrew it. The row survives; the complaint is unaffected. */
+  WITHDRAWN: 'withdrawn',
+})
+
+export const EVIDENCE_STATUS_VALUES = Object.freeze(Object.values(EVIDENCE_STATUS))
+
+/**
+ * DDL. Idempotent and additive, like every other table in this schema.
+ *
+ * The literals inside the CHECK constraints intentionally repeat values that
+ * src/evidence/validate.js also knows: the two are different enforcement
+ * layers, and a constraint that imported its bounds from application code
+ * would stop being a constraint on application code. evidenceSchema.test.js
+ * asserts that the two agree, so they cannot drift silently.
+ */
+export const GRIEVANCE_EVIDENCE_TABLE = Object.freeze({
+  name: 'grievance_evidence',
+  sql: `
+    CREATE TABLE IF NOT EXISTS grievance_evidence (
+      id             TEXT PRIMARY KEY,
+      grievance_id   TEXT NOT NULL REFERENCES grievances(id),
+      uploader_id    TEXT NOT NULL REFERENCES users(id),
+      storage_key    TEXT NOT NULL UNIQUE,
+      mime_type      TEXT NOT NULL,
+      byte_size      INTEGER NOT NULL,
+      sha256         TEXT NOT NULL,
+      display_name   TEXT,
+      created_at     TEXT NOT NULL,
+      captured_at    TEXT,
+      gps_latitude   REAL,
+      gps_longitude  REAL,
+      gps_accuracy_m REAL,
+      gps_source     TEXT,
+      status         TEXT NOT NULL DEFAULT 'stored',
+      withdrawn_at   TEXT,
+
+      -- Identifiers this application generated, not ones a caller chose.
+      CHECK (length(id) = 36 AND id GLOB 'EVD-*'),
+
+      -- The server-derived key must stay a relative path inside the storage
+      -- root. The application decides the key; this refuses to record one that
+      -- could not possibly have come from it.
+      CHECK (
+        storage_key NOT GLOB '/*'
+        AND instr(storage_key, char(92)) = 0
+        AND instr(storage_key, '..') = 0
+        AND length(storage_key) BETWEEN 16 AND 255
+      ),
+
+      -- The three types this system stores, repeated from the validator.
+      CHECK (mime_type IN ('image/jpeg', 'image/png', 'image/webp')),
+
+      -- A stored file always has bytes, and never more than 5 MiB of them.
+      CHECK (byte_size > 0 AND byte_size <= 5242880),
+
+      -- Exactly 64 lower-case hex digits: a SHA-256, not a truncation of one.
+      CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+
+      CHECK (status IN ('stored', 'quarantined', 'withdrawn')),
+
+      -- A withdrawal has a time, and a time means a withdrawal. Neither half
+      -- of that fact can be recorded without the other.
+      CHECK ((status = 'withdrawn') = (withdrawn_at IS NOT NULL)),
+
+      -- Half a coordinate is not a place.
+      CHECK ((gps_latitude IS NULL) = (gps_longitude IS NULL)),
+      CHECK (gps_latitude IS NULL OR (gps_latitude BETWEEN -90 AND 90)),
+      CHECK (gps_longitude IS NULL OR (gps_longitude BETWEEN -180 AND 180)),
+
+      -- An accuracy or a source without a position describes nothing.
+      CHECK (gps_accuracy_m IS NULL OR gps_latitude IS NOT NULL),
+      CHECK (gps_accuracy_m IS NULL OR (gps_accuracy_m >= 0 AND gps_accuracy_m <= 100000)),
+      CHECK (gps_source IS NULL OR gps_latitude IS NOT NULL),
+      CHECK (gps_source IS NULL OR gps_source IN ('device', 'manual'))
+    )`,
+})
+
+export const GRIEVANCE_EVIDENCE_INDEXES = Object.freeze([
+  {
+    name: 'idx_grievance_evidence_grievance',
+    // The query every reader makes: "what is attached to this complaint, that
+    // I am allowed to see, newest first". Authorization is applied by the
+    // route from the session; this index only makes the lookup cheap.
+    sql: `CREATE INDEX IF NOT EXISTS idx_grievance_evidence_grievance
+          ON grievance_evidence (grievance_id, status, created_at)`,
+  },
+  {
+    name: 'idx_grievance_evidence_uploader',
+    // Answers "what has this account attached", which is what a subject-access
+    // or deletion request needs and what a per-account quota would read.
+    sql: `CREATE INDEX IF NOT EXISTS idx_grievance_evidence_uploader
+          ON grievance_evidence (uploader_id, created_at)`,
+  },
+])
+
+function hasTable(db, name) {
+  return Boolean(
+    db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name = ?`).get(name),
+  )
+}
+
+function hasIndex(db, name) {
+  return Boolean(
+    db.prepare(`SELECT name FROM sqlite_master WHERE type='index' AND name = ?`).get(name),
+  )
+}
+
+/**
+ * Create the evidence schema. Idempotent, additive, transaction-neutral.
+ *
+ * Transaction-neutral so db.js can run it inside the single BEGIN IMMEDIATE it
+ * already holds for the base schema and the earlier migrations - nesting a
+ * BEGIN inside a BEGIN is not something SQLite supports.
+ *
+ * It creates one table and two indexes. It reads no existing row, alters no
+ * existing table and writes to nothing that already contained data.
+ *
+ * @returns {{tablesCreated: string[], indexesCreated: string[]}}
+ */
+export function createEvidenceSchema(db) {
+  const applied = { tablesCreated: [], indexesCreated: [] }
+
+  if (!hasTable(db, GRIEVANCE_EVIDENCE_TABLE.name)) {
+    applied.tablesCreated.push(GRIEVANCE_EVIDENCE_TABLE.name)
+  }
+  db.exec(GRIEVANCE_EVIDENCE_TABLE.sql)
+
+  for (const index of GRIEVANCE_EVIDENCE_INDEXES) {
+    if (!hasIndex(db, index.name)) applied.indexesCreated.push(index.name)
+    db.exec(index.sql)
+  }
+
+  return applied
+}

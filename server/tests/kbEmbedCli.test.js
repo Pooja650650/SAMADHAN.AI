@@ -232,7 +232,22 @@ describe('kb:embed CLI: schema must already be current', () => {
     const r = cli(dbPath, ['--tier=A'], { EMBEDDING_MODEL: 'test-model', EMBEDDING_DIM: '4' })
 
     assert.equal(r.status, 1)
-    assert.match(r.stderr, /schema version 0|version 2 is required/)
+    // EXACT, AND DERIVED FROM THE CONSTANT.
+    //
+    // This was an alternation - /schema version 0|version 2 is required/ - and
+    // both halves described the SAME single sentence, because the database
+    // here is always a brand-new one at version 0. So the alternation never
+    // distinguished anything: either half passing was enough, and the second
+    // half silently stopped being reachable the moment SCHEMA_VERSION moved
+    // past 2. The claim this test exists to make is that the CLI refuses a
+    // database whose version is behind the build's, naming both numbers, so
+    // that is now asserted as one phrase with the required version read from
+    // the constant rather than written out.
+    assert.match(
+      r.stderr,
+      new RegExp(`schema version 0; version ${SCHEMA_VERSION} is required`),
+      'the refusal must name the version found and the version required',
+    )
 
     const h = new DatabaseSync(dbPath)
     try {

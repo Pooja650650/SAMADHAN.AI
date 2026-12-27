@@ -26,6 +26,7 @@ import {
   DUPLICATE_SUGGESTIONS_INDEXES,
   DUPLICATE_SUGGESTIONS_TABLE,
 } from './duplicateSuggestions.js'
+import { createEvidenceSchema } from './evidenceStore.js'
 import { createKnowledgeBaseSchema } from './knowledgeBase.js'
 
 /** Tables created by this migration, in creation order. */
@@ -235,13 +236,14 @@ function hasTable(db, name) {
  *
  *   1  official dataset foundation, audit log, duplicate suggestions/decisions
  *   2  knowledge base for retrieval (kb_documents, kb_chunks, kb_chunks_fts)
+ *   3  citizen-attached evidence (grievance_evidence)
  *
- * Every version's migration is additive and idempotent, so a database at 0 and
- * a database at 1 are both brought to 2 by running the bodies in order. There
- * is no per-version branching to get wrong: running an already-applied body
- * creates nothing and reports nothing.
+ * Every version's migration is additive and idempotent, so a database at 0, at
+ * 1 or at 2 is brought to the current version by running the bodies in order.
+ * There is no per-version branching to get wrong: running an already-applied
+ * body creates nothing and reports nothing.
  */
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 /** Reads PRAGMA user_version. Returns 0 when it has never been set. */
 export function readSchemaVersion(db) {
@@ -359,6 +361,45 @@ export function applyPhase2Migration(db, options = {}) {
   db.exec('BEGIN')
   try {
     const applied = applyPhase2MigrationBody(db, options)
+    db.exec('COMMIT')
+    return applied
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* transaction already resolved */
+    }
+    throw error
+  }
+}
+
+/**
+ * Schema version 3: citizen-attached evidence. Transaction-neutral, like the
+ * two bodies above, so db.js can run all three inside its single
+ * BEGIN IMMEDIATE.
+ *
+ * Strictly additive: ONE new table and its two indexes. It reads no existing
+ * row, adds no column to `grievances` or `users`, and changes nothing that any
+ * existing query selects - which is what keeps repository.js's INSERT contract
+ * and mapRow projection byte-identical across this migration.
+ *
+ * @returns {{tablesCreated: string[], indexesCreated: string[]}}
+ */
+export function applyPhase3MigrationBody(db) {
+  return createEvidenceSchema(db)
+}
+
+/**
+ * Applies schema version 3 in a transaction of its own. Idempotent.
+ *
+ * The public entry point, mirroring applyPhase1Migration and
+ * applyPhase2Migration: a caller that already holds a transaction should use
+ * applyPhase3MigrationBody instead.
+ */
+export function applyPhase3Migration(db) {
+  db.exec('BEGIN')
+  try {
+    const applied = applyPhase3MigrationBody(db)
     db.exec('COMMIT')
     return applied
   } catch (error) {

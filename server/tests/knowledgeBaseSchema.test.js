@@ -586,8 +586,16 @@ describe('schema version 2: migration from scratch', () => {
 
     assert.equal(r.ok, true, r.message)
     assert.equal(r.migrated, true)
-    assert.equal(r.version, 2)
-    assert.equal(SCHEMA_VERSION, 2, 'the constant and the behaviour agree')
+    // THE CONSTANT AND THE BEHAVIOUR AGREE. This used to read
+    // `assert.equal(SCHEMA_VERSION, 2)` beside a literal `r.version` of 2,
+    // which meant every additive migration had to edit this suite. The
+    // comparison against the constant makes the same statement and does not
+    // go stale; the literal pin on the CURRENT version now lives in
+    // evidenceSchema.test.js, the suite that introduced it.
+    //
+    // What this suite still proves by NAME, and must keep proving, is that the
+    // knowledge-base objects are present after the upgrade.
+    assert.equal(r.version, SCHEMA_VERSION)
 
     const tables = tableNames(dbPath)
     assert.ok(tables.includes('kb_documents'))
@@ -612,7 +620,7 @@ describe('schema version 2: migration from scratch', () => {
 
     const again = run(INIT_WITH_CAPABILITY, dbPath)
     assert.equal(again.migrated, false)
-    assert.equal(again.version, 2)
+    assert.equal(again.version, SCHEMA_VERSION)
     assert.deepEqual(tableNames(dbPath), before)
   })
 })
@@ -663,7 +671,7 @@ describe('schema version 2: upgrade from a version-1 database', () => {
     const r = run(INIT_WITH_CAPABILITY, dbPath)
     assert.equal(r.ok, true, r.message)
     assert.equal(r.migrated, true, 'a version-1 database still has work to do')
-    assert.equal(r.version, 2)
+    assert.equal(r.version, SCHEMA_VERSION)
 
     const tables = tableNames(dbPath)
     assert.ok(tables.includes('kb_documents'), 'the knowledge base was added')
@@ -671,7 +679,7 @@ describe('schema version 2: upgrade from a version-1 database', () => {
 
     const check = new DatabaseSync(dbPath)
     try {
-      assert.equal(readSchemaVersion(check), 2)
+      assert.equal(readSchemaVersion(check), SCHEMA_VERSION)
       const row = check.prepare('SELECT category FROM category_master WHERE category_id = ?').get('C001')
       assert.equal(row.category, 'Roads', 'version-1 data survived the upgrade')
     } finally {
@@ -687,7 +695,7 @@ describe('schema version 2: upgrade from a version-1 database', () => {
     const second = run(INIT_WITHOUT_CAPABILITY, dbPath)
     assert.equal(second.ok, true, second.message)
     assert.equal(second.migrated, false)
-    assert.equal(second.version, 2)
+    assert.equal(second.version, SCHEMA_VERSION)
   })
 
   it('a version-1 database is REFUSED without migration authorization', () => {
@@ -696,7 +704,7 @@ describe('schema version 2: upgrade from a version-1 database', () => {
 
     const r = run(INIT_WITHOUT_CAPABILITY, dbPath)
     assert.equal(r.ok, false, 'a pending upgrade must refuse, not proceed')
-    assert.match(r.message, /schema version 1; version 2 is required/)
+    assert.match(r.message, new RegExp(`schema version 1; version ${SCHEMA_VERSION} is required`))
     assert.match(r.message, /npm run migrate/)
 
     assert.ok(!tableNames(dbPath).includes('kb_documents'), 'nothing was created')
@@ -709,8 +717,8 @@ describe('schema version 2: upgrade from a version-1 database', () => {
   })
 })
 
-describe('schema version 2: a future version is still refused', () => {
-  it('version 3 is rejected even with authorization', () => {
+describe('schema version: a future version is still refused', () => {
+  it('a version newer than this build understands is rejected even with authorization', () => {
     const dbPath = tempDb('future')
     const h = new DatabaseSync(dbPath)
     h.exec('CREATE TABLE marker (id TEXT)')
@@ -719,7 +727,7 @@ describe('schema version 2: a future version is still refused', () => {
 
     const r = run(INIT_WITH_CAPABILITY, dbPath)
     assert.equal(r.ok, false)
-    assert.match(r.message, /only understands version 2/)
+    assert.match(r.message, new RegExp(`only understands version ${SCHEMA_VERSION}`))
     assert.deepEqual(tableNames(dbPath), ['marker'], 'nothing was created')
   })
 })

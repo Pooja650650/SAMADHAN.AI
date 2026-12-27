@@ -109,11 +109,29 @@ try {
       }
     }
 
+    // Schema version 3 reports separately too, for the same reason.
+    const evidence = migration.applied?.evidence
+    if (evidence) {
+      list('evidence tables created', evidence.tablesCreated)
+      list('evidence indexes created', evidence.indexesCreated)
+    }
+
+    // EVERY PHASE IS COUNTED HERE, not only the first.
+    //
+    // This used to count the version-1 arrays alone, so an upgrade that created
+    // only later-version objects - a version-1 database gaining the knowledge
+    // base, or a version-2 one gaining the evidence table - printed "no schema
+    // object needed creating" immediately after listing what it had just
+    // created.
     const nothing =
       (migration.applied?.tablesCreated?.length ?? 0) === 0 &&
       (migration.applied?.columnsAdded?.length ?? 0) === 0 &&
       (migration.applied?.userColumnsAdded?.length ?? 0) === 0 &&
-      (migration.applied?.indexesCreated?.length ?? 0) === 0
+      (migration.applied?.indexesCreated?.length ?? 0) === 0 &&
+      (kb?.tablesCreated?.length ?? 0) === 0 &&
+      (kb?.indexesCreated?.length ?? 0) === 0 &&
+      (evidence?.tablesCreated?.length ?? 0) === 0 &&
+      (evidence?.indexesCreated?.length ?? 0) === 0
     if (nothing) {
       // The schema was already in place but carried no version marker - a
       // database created before this mechanism existed. Only the marker moved.
