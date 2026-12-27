@@ -59,9 +59,32 @@ function withBody(signature, totalBytes = 64) {
   return out
 }
 
-const JPEG = withBody([0xff, 0xd8, 0xff, 0xe0])
+// A MINIMAL, WELL-FORMED JPEG: start of image, then start of scan. The
+// metadata check walks the segment chain, so a fixture has to be a real chain
+// - an earlier version of this file used FFD8 FFE0 0000, an APP0 marker with
+// an impossible length, and the fail-closed scan refused it exactly as it
+// should have.
+const JPEG_HEAD = [0xff, 0xd8, 0xff, 0xda, 0x00, 0x02]
+const JPEG = withBody(JPEG_HEAD)
 const PNG = withBody([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const ZIP = withBody([0x50, 0x4b, 0x03, 0x04])
+
+/** The same, but carrying an APP1 segment - what a camera would produce. */
+function jpegWithExif(totalBytes = 128) {
+  const exif = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), Buffer.alloc(32)])
+  const header = Buffer.alloc(4)
+  header[0] = 0xff
+  header[1] = 0xe1
+  header.writeUInt16BE(exif.length + 2, 2)
+  const out = Buffer.alloc(totalBytes)
+  Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    header,
+    exif,
+    Buffer.from([0xff, 0xda, 0x00, 0x02]),
+  ]).copy(out, 0)
+  return out
+}
 
 function webp(totalBytes = 64) {
   const out = Buffer.alloc(totalBytes)
@@ -73,7 +96,7 @@ function webp(totalBytes = 64) {
 
 /** A jpeg of an exact size, so size limits can be tested at the boundary. */
 function jpegOf(totalBytes) {
-  return withBody([0xff, 0xd8, 0xff, 0xe0], totalBytes)
+  return withBody(JPEG_HEAD, totalBytes)
 }
 
 const FIXED_NOW = new Date('2026-01-15T10:00:00.000Z')
@@ -282,6 +305,59 @@ describe('evidence storage: a refused upload leaves NOTHING behind', () => {
       }),
     )
     assert.deepEqual(await walk(root), [])
+  })
+
+  it('A JPEG CARRYING CAMERA METADATA IS REFUSED AND REMOVED', async () => {
+    // The browser client re-encodes every photo, which destroys EXIF - but the
+    // server cannot assume its client, and an original file would carry the
+    // exact place the photo was taken.
+    const root = await tempRoot('exif')
+    await expectCode(EVIDENCE_ERRORS.METADATA_PRESENT, () =>
+      storeEvidence({
+        root,
+        grievanceId: GRIEVANCE,
+        mimeType: 'image/jpeg',
+        source: jpegWithExif(),
+        now: FIXED_NOW,
+      }),
+    )
+    assert.deepEqual(await walk(root), [], 'nothing may survive the refusal')
+  })
+
+  it('a JPEG whose segment chain cannot be read is refused, failing closed', async () => {
+    const root = await tempRoot('unverified')
+    // An APP0 marker claiming an impossible length: unreadable, so unverified.
+    const malformed = Buffer.alloc(64)
+    Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00]).copy(malformed, 0)
+    await expectCode(EVIDENCE_ERRORS.METADATA_UNVERIFIED, () =>
+      storeEvidence({
+        root,
+        grievanceId: GRIEVANCE,
+        mimeType: 'image/jpeg',
+        source: malformed,
+        now: FIXED_NOW,
+      }),
+    )
+    assert.deepEqual(await walk(root), [])
+  })
+
+  it('PNG and WebP are stored without a metadata scan, as documented', async () => {
+    const root = await tempRoot('other-formats')
+    await storeEvidence({
+      root,
+      grievanceId: GRIEVANCE,
+      mimeType: 'image/png',
+      source: PNG,
+      now: FIXED_NOW,
+    })
+    await storeEvidence({
+      root,
+      grievanceId: GRIEVANCE,
+      mimeType: 'image/webp',
+      source: webp(96),
+      now: FIXED_NOW,
+    })
+    assert.equal((await walk(root)).length, 2)
   })
 
   it('content that is no image at all is refused', async () => {

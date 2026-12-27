@@ -1,5 +1,14 @@
 import { Router } from 'express'
-import { countGrievancesMatching, listGrievances } from '../repository.js'
+import {
+  countGrievancesMatching,
+  getEvidence,
+  getGrievanceCategoryId,
+  getGrievanceDepartmentId,
+  listEvidence,
+  listGrievances,
+} from '../repository.js'
+import { getLookups } from '../data/lookupStore.js'
+import { sendEvidenceFile, toPublicEvidence } from '../evidence/service.js'
 import { HttpError } from '../errors.js'
 import { PRIORITY_VALUES, STATUS_VALUES } from '../constants.js'
 
@@ -148,4 +157,149 @@ myDepartmentRouter.get('/grievances', (req, res) => {
       departmentId,
     },
   })
+})
+
+// ---------------------------------------------------------------------------
+// EVIDENCE AN OFFICER MAY SEE.
+//
+// THE SAME DEPARTMENT RULE AS THE CASE LIST, APPLIED PER REQUEST. The list
+// above filters in SQL on the session's department; a single case cannot be
+// filtered, so the complaint's department is READ FROM THE DATABASE by primary
+// key and compared with the session's. Nothing is taken from the path, the
+// query or the body except the identifier being asked about.
+//
+// 403, NOT 404, on a department mismatch. The officer is a staff member and
+// the complaint's existence is not a secret from them; pretending otherwise
+// would make a real authorization failure indistinguishable from a typo. That
+// is the same choice auth.js documents for requireOfficerForDepartments.
+//
+// A COMPLAINT WITH NO DEPARTMENT IS REFUSED. NULL means it was never routed,
+// so it belongs to no department's queue - the same fail-closed rule the case
+// list applies by excluding NULL in SQL.
+//
+// WITHDRAWN PHOTOS ARE NOT SHOWN. listEvidence excludes them: a citizen who
+// withdrew one has said they do not want it looked at.
+//
+// AN OFFICER CANNOT UPLOAD OR WITHDRAW. There is no POST and no DELETE here,
+// and that is deliberate - evidence is the citizen's own account of their
+// complaint, and a staff member adding to it, or removing from it, would make
+// the record something other than what the citizen said.
+// ---------------------------------------------------------------------------
+
+/**
+ * ONE REFUSAL FOR EVERY REASON AN OFFICER MAY NOT SEE A PHOTO.
+ *
+ * Identical status and identical text whether the identifier does not exist,
+ * belongs to another department, or names a case whose category restricts its
+ * evidence. Three different answers would let an officer sort identifiers into
+ * "nothing here", "someone else's" and "restricted" simply by asking, which is
+ * the enumeration this one message exists to deny.
+ */
+const refuseEvidence = () =>
+  new HttpError(403, 'That photo is not available to your department.')
+
+/** The complaint id, if it belongs to this officer's department. */
+function departmentGrievanceId(req, grievanceId) {
+  const own = ownDepartment(req)
+  const scope = getGrievanceDepartmentId(grievanceId)
+  if (scope === null || scope !== own) {
+    throw new HttpError(403, 'That case is not in your department.')
+  }
+  return grievanceId
+}
+
+// ---------------------------------------------------------------------------
+// SENSITIVE AND IDENTITY-HIDDEN CASES: EVIDENCE IS WITHHELD, FAIL CLOSED.
+//
+// A photograph discloses far more than the title an officer is given today - a
+// face, a house number, a document - and for a category the official master
+// marks `sensitive` or `identity_hiding`, that disclosure can undo the very
+// protection the marking exists to provide. No policy has been approved for
+// granting access to it, so none is granted.
+//
+// EVERY UNCERTAINTY IS A REFUSAL, not a default of "not sensitive":
+//
+//   - the complaint has no category id, so it was never assessed;
+//   - the official lookups are not loaded, so nothing can be checked;
+//   - getPolicyFlags has no row for that id, or throws.
+//
+// Each of those means "I do not know whether this is sensitive", and the only
+// safe reading of that is "do not show it". This mirrors the shape
+// notifyPolicy.js uses for the same lookup.
+//
+// THE CITIZEN IS UNAFFECTED. This governs /api/my-department only; the owner
+// of the complaint reaches their own photographs through /api/my exactly as
+// before. The restriction protects them, so it must never lock them out.
+// ---------------------------------------------------------------------------
+
+/** True when evidence for this complaint may be shown to an officer. */
+function evidenceIsReleasable(grievanceId) {
+  const categoryId = getGrievanceCategoryId(grievanceId)
+  // Never assessed against the official master: unknown, therefore withheld.
+  if (typeof categoryId !== 'string' || categoryId === '') return false
+
+  const lookups = getLookups()
+  if (!lookups || lookups.ready !== true || typeof lookups.getPolicyFlags !== 'function') {
+    return false
+  }
+
+  let flags
+  try {
+    flags = lookups.getPolicyFlags(categoryId)
+  } catch {
+    return false
+  }
+  if (!flags || typeof flags !== 'object') return false
+
+  // The two markings this withholds for. Anything other than an explicit
+  // `false` is treated as set, so a missing or malformed flag withholds too.
+  return flags.sensitive !== true && flags.identityHiding !== true
+}
+
+// GET /api/my-department/grievances/:id/evidence
+//
+// A RESTRICTED CASE ANSWERS 200 WITH AN EMPTY LIST AND SAYS SO. The case list
+// already told this officer the complaint exists and is theirs to work on, so
+// refusing the whole request would be answering a question they did not ask.
+// What they must not receive is the photographs - and an empty array with no
+// explanation would read as "nothing was attached", which is a different and
+// possibly untrue statement.
+myDepartmentRouter.get('/grievances/:id/evidence', (req, res) => {
+  const grievanceId = departmentGrievanceId(req, req.params.id)
+
+  if (!evidenceIsReleasable(grievanceId)) {
+    res.json({
+      data: [],
+      meta: {
+        count: 0,
+        grievanceId,
+        restricted: true,
+        reason: 'This case is in a category whose evidence is not released to officers.',
+      },
+    })
+    return
+  }
+
+  const data = listEvidence(grievanceId).map(toPublicEvidence)
+  res.json({ data, meta: { count: data.length, grievanceId, restricted: false } })
+})
+
+// GET /api/my-department/evidence/:evidenceId/file
+myDepartmentRouter.get('/evidence/:evidenceId/file', async (req, res) => {
+  // THE OFFICER'S OWN DEPARTMENT IS ESTABLISHED FIRST, from the session, so a
+  // caller with no department is refused before any identifier is looked up.
+  ownDepartment(req)
+
+  const row = getEvidence(req.params.evidenceId)
+  // The row is found first and then checked against ITS OWN complaint, so
+  // knowing an identifier is never enough. That is the IDOR guard, and it is
+  // the reason the lookup is not scoped by department in SQL.
+  //
+  // UNKNOWN, FOREIGN AND RESTRICTED ALL ANSWER THE SAME WAY - see
+  // refuseEvidence above.
+  if (!row) throw refuseEvidence()
+  if (getGrievanceDepartmentId(row.grievance_id) !== ownDepartment(req)) throw refuseEvidence()
+  if (!evidenceIsReleasable(row.grievance_id)) throw refuseEvidence()
+
+  await sendEvidenceFile(res, row)
 })

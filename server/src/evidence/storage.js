@@ -4,9 +4,11 @@ import path from 'node:path'
 import {
   ALLOWED_MIME_TYPES,
   EVIDENCE_ERRORS,
+  JPEG_SCAN_BYTES,
   MAX_FILE_BYTES,
   SNIFF_BYTES,
   extensionForMime,
+  inspectImageMetadata,
   normalizeMimeType,
   sniffImageType,
 } from './validate.js'
@@ -285,6 +287,9 @@ export async function storeEvidence({
   const partPath = `${absolutePath}${PART_SUFFIX}`
 
   const hash = crypto.createHash('sha256')
+  // THE HEAD IS KEPT FOR TWO SEPARATE CHECKS, and it is bounded: the first
+  // JPEG_SCAN_BYTES of the file, never the whole upload. The first few bytes
+  // identify the format; the rest is what the metadata scan walks.
   const head = []
   let headLength = 0
   let byteSize = 0
@@ -306,9 +311,10 @@ export async function storeEvidence({
       }
 
       hash.update(bytes)
-      if (headLength < SNIFF_BYTES) {
-        head.push(bytes.subarray(0, SNIFF_BYTES - headLength))
-        headLength += Math.min(bytes.byteLength, SNIFF_BYTES - headLength)
+      if (headLength < JPEG_SCAN_BYTES) {
+        const wanted = JPEG_SCAN_BYTES - headLength
+        head.push(bytes.subarray(0, wanted))
+        headLength += Math.min(bytes.byteLength, wanted)
       }
 
       await handle.write(bytes)
@@ -318,7 +324,8 @@ export async function storeEvidence({
       refuse(EVIDENCE_ERRORS.EMPTY_FILE, 'The uploaded file is empty.')
     }
 
-    const sniffed = sniffImageType(Buffer.concat(head.map((part) => Buffer.from(part))))
+    const leading = Buffer.concat(head.map((part) => Buffer.from(part)))
+    const sniffed = sniffImageType(leading.subarray(0, SNIFF_BYTES))
     if (sniffed === null) {
       refuse(
         EVIDENCE_ERRORS.UNSUPPORTED_IMAGE_TYPE,
@@ -330,6 +337,16 @@ export async function storeEvidence({
         EVIDENCE_ERRORS.MIME_MISMATCH,
         'The file contents do not match the file type that was sent.',
       )
+    }
+
+    // CAMERA METADATA IS REFUSED HERE, against the bytes that actually landed
+    // rather than against anything the client said about them. A JPEG carrying
+    // APP1 - EXIF or XMP, either of which can hold the exact place the photo
+    // was taken - is rejected and removed with the rest of the failure path
+    // below. See validate.js for why it is refused rather than stripped.
+    const metadata = inspectImageMetadata(sniffed, leading)
+    if (!metadata.ok) {
+      refuse(metadata.code, metadata.message)
     }
 
     // Durable before the rename, so the name that the database will record

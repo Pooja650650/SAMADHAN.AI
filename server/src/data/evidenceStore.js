@@ -151,6 +151,172 @@ export const GRIEVANCE_EVIDENCE_INDEXES = Object.freeze([
   },
 ])
 
+/**
+ * The columns, in the order the INSERT binds them.
+ *
+ * ONE ORDERED LIST, so the column list and the placeholder list are generated
+ * from the same source and cannot drift - the pattern repository.js already
+ * uses for `grievances`, and the classic failure when a hand-written
+ * VALUES (?, ?, ...) is extended by hand.
+ */
+const INSERT_COLUMNS = Object.freeze([
+  'id',
+  'grievance_id',
+  'uploader_id',
+  'storage_key',
+  'mime_type',
+  'byte_size',
+  'sha256',
+  'display_name',
+  'created_at',
+  'captured_at',
+  'gps_latitude',
+  'gps_longitude',
+  'gps_accuracy_m',
+  'gps_source',
+  'status',
+  'withdrawn_at',
+])
+
+/**
+ * The INSERT, GUARDED BY A COUNT IN THE SAME STATEMENT.
+ *
+ * WHY NOT A SEPARATE COUNT FIRST. The route does check the ceiling before it
+ * accepts any bytes, and that check is worth keeping - it refuses a doomed
+ * upload before a phone spends thirty seconds sending it. But a whole upload
+ * happens between that count and this insert, so two requests racing for the
+ * last slot both pass it and both store a file.
+ *
+ * Expressing the limit as a WHERE clause on the INSERT closes that: SQLite
+ * evaluates the subquery and performs the insert as ONE statement, so exactly
+ * one of two racing writers can succeed. A caller that gets zero changed rows
+ * has lost the race and is told the complaint is full - the same answer the
+ * early check gives, reached a moment later.
+ */
+const INSERT_SQL = `
+  INSERT INTO grievance_evidence (${INSERT_COLUMNS.join(', ')})
+  SELECT ${INSERT_COLUMNS.map(() => '?').join(', ')}
+  WHERE (
+    SELECT COUNT(*) FROM grievance_evidence
+    WHERE grievance_id = ? AND status = '${EVIDENCE_STATUS.STORED}'
+  ) < ?`
+
+/**
+ * Record one stored file.
+ *
+ * EVERY VALUE IS SUPPLIED BY THE SERVER. The caller is the upload route, which
+ * takes the type, size and hash from evidence/storage.js - which in turn took
+ * them from the bytes it actually wrote - and the identifiers from the session
+ * and the complaint it already authorised. Nothing here is read from a request.
+ *
+ * The CHECK constraints refuse anything that did not come through that path,
+ * so a future caller cannot insert a row that merely looks validated.
+ *
+ * `maxPerComplaint` is enforced INSIDE the statement - see INSERT_SQL - so two
+ * uploads racing for the last slot cannot both take it.
+ *
+ * @returns {object|null} the stored row, read back so the caller reports what
+ *          the database holds rather than what it hoped to write; null when the
+ *          complaint was already at its ceiling.
+ */
+export function insertEvidence(db, record, { maxPerComplaint } = {}) {
+  if (!Number.isInteger(maxPerComplaint) || maxPerComplaint < 1) {
+    throw new TypeError('[evidenceStore] insertEvidence requires a positive maxPerComplaint')
+  }
+
+  const result = db.prepare(INSERT_SQL).run(
+    record.id,
+    record.grievanceId,
+    record.uploaderId,
+    record.storageKey,
+    record.mimeType,
+    record.byteSize,
+    record.sha256,
+    record.displayName ?? null,
+    record.createdAt,
+    record.capturedAt ?? null,
+    record.gps?.latitude ?? null,
+    record.gps?.longitude ?? null,
+    record.gps?.accuracyM ?? null,
+    record.gps?.source ?? null,
+    EVIDENCE_STATUS.STORED,
+    null,
+    // The guard's own parameters: which complaint to count, and the ceiling.
+    record.grievanceId,
+    maxPerComplaint,
+  )
+
+  // Zero changed rows means the WHERE clause refused it: the complaint was
+  // already full. The caller removes the file it had just written.
+  if (result.changes === 0) return null
+  return getEvidenceById(db, record.id)
+}
+
+/**
+ * One row by id, or null. NO AUTHORIZATION IS APPLIED HERE.
+ *
+ * The caller must establish that the asker may read this complaint before
+ * showing anything from the result. The row carries `grievance_id` precisely
+ * so that check is possible, and the route performs it against the session.
+ */
+export function getEvidenceById(db, evidenceId) {
+  if (typeof evidenceId !== 'string' || evidenceId === '') return null
+  return db.prepare('SELECT * FROM grievance_evidence WHERE id = ?').get(evidenceId) ?? null
+}
+
+/**
+ * Everything attached to one complaint, newest first.
+ *
+ * WITHDRAWN ROWS ARE EXCLUDED BY DEFAULT. A citizen who withdrew a photo has
+ * said they do not want it looked at; the row survives so the fact is legible
+ * to an operator, but no ordinary reader is shown it.
+ */
+export function listEvidenceForGrievance(db, grievanceId, options = {}) {
+  const { includeWithdrawn = false, limit = 50 } = options
+  if (typeof grievanceId !== 'string' || grievanceId === '') return []
+
+  const bounded = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : 50
+  const sql = includeWithdrawn
+    ? `SELECT * FROM grievance_evidence WHERE grievance_id = ?
+       ORDER BY created_at DESC, id DESC LIMIT ?`
+    : `SELECT * FROM grievance_evidence WHERE grievance_id = ? AND status = 'stored'
+       ORDER BY created_at DESC, id DESC LIMIT ?`
+  return db.prepare(sql).all(grievanceId, bounded)
+}
+
+/** How many usable files one complaint already carries. Backs the per-case cap. */
+export function countEvidenceForGrievance(db, grievanceId) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return 0
+  return db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM grievance_evidence
+       WHERE grievance_id = ? AND status = 'stored'`,
+    )
+    .get(grievanceId).n
+}
+
+/**
+ * Withdraw one stored row.
+ *
+ * A STATUS CHANGE, NOT A DELETE, AND NOT A FILE OPERATION. The row stays, the
+ * complaint is untouched, and the file on disk is left alone: removing bytes
+ * is a retention decision that nothing here is entitled to make. The WHERE
+ * clause requires the current status to be 'stored', so a second withdrawal
+ * changes nothing and reports it.
+ *
+ * @returns {boolean} true when this call performed the withdrawal
+ */
+export function withdrawEvidence(db, evidenceId, withdrawnAt) {
+  if (typeof evidenceId !== 'string' || evidenceId === '') return false
+  const result = db
+    .prepare(
+      `UPDATE grievance_evidence SET status = 'withdrawn', withdrawn_at = ?
+       WHERE id = ? AND status = 'stored'`,
+    )
+    .run(withdrawnAt, evidenceId)
+  return result.changes === 1
+}
+
 function hasTable(db, name) {
   return Boolean(
     db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name = ?`).get(name),

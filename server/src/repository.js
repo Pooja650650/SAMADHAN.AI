@@ -6,6 +6,13 @@ import {
   recordDuplicateDecision,
 } from './data/duplicateDecisions.js'
 import { listDuplicateSuggestions } from './data/duplicateSuggestions.js'
+import {
+  countEvidenceForGrievance,
+  getEvidenceById,
+  insertEvidence,
+  listEvidenceForGrievance,
+  withdrawEvidence,
+} from './data/evidenceStore.js'
 import { requireDatabase } from './db.js'
 import { DECISION_ACTIONS, deriveProposalState, OFFICER_ACTOR } from './policy/proposalState.js'
 import { deriveReviewState } from './policy/reviewState.js'
@@ -486,10 +493,74 @@ export function getDuplicateSuggestionContext(suggestionId) {
  * shared projection to suit one guard would change every existing read, so the
  * guard gets its own narrow query instead.
  */
+// ---------------------------------------------------------------------------
+// Citizen-attached evidence.
+//
+// Thin bindings of data/evidenceStore.js to the application database. All the
+// SQL, the ordering and the withdrawn-row rule live there so the same
+// behaviour can be exercised against a disposable database; these only supply
+// the handle, exactly as the audit-log and duplicate bindings above do.
+//
+// NONE OF THESE APPLIES AUTHORIZATION. Each returns rows for a complaint id
+// the CALLER has already established the asker may read - ownership for a
+// citizen, department for an officer - and the routes do that against the
+// session before calling in here.
+// ---------------------------------------------------------------------------
+
+/**
+ * Record one stored file. Every value comes from the server, never a request.
+ *
+ * Returns null when the complaint was already at `maxPerComplaint`, which the
+ * INSERT itself enforces so two concurrent uploads cannot both take the last
+ * slot. The caller removes the file it had written.
+ */
+export function recordEvidence(record, options) {
+  return insertEvidence(db, record, options)
+}
+
+/** One evidence row by id, or null. The caller must still check who may see it. */
+export function getEvidence(evidenceId) {
+  return getEvidenceById(db, evidenceId)
+}
+
+/** Everything attached to one complaint. Withdrawn rows are excluded. */
+export function listEvidence(grievanceId, options = {}) {
+  return listEvidenceForGrievance(db, grievanceId, options)
+}
+
+/** How many usable files a complaint already carries. Backs the per-case cap. */
+export function countEvidence(grievanceId) {
+  return countEvidenceForGrievance(db, grievanceId)
+}
+
+/** Withdraw one row. A status change: no row and no file is deleted. */
+export function withdrawEvidenceRecord(evidenceId, withdrawnAt) {
+  return withdrawEvidence(db, evidenceId, withdrawnAt)
+}
+
 export function getGrievanceDepartmentId(grievanceId) {
   if (typeof grievanceId !== 'string' || grievanceId === '') return null
   const row = db.prepare('SELECT department_id FROM grievances WHERE id = ?').get(grievanceId)
   return row?.department_id ?? null
+}
+
+/**
+ * The official category a grievance was assessed as, or null.
+ *
+ * ITS OWN NARROW QUERY, for the same reason getGrievanceDepartmentId has one:
+ * a guard must read the value it is about to decide on directly from the
+ * database, by primary key, rather than from a shared projection that a future
+ * change could reshape. mapRow does expose `categoryId`, but building an
+ * authorization decision on a projection shared by every read is how a check
+ * ends up silently depending on a field somebody else owns.
+ *
+ * NULL MEANS "NEVER ASSESSED", and a caller deciding whether sensitive
+ * material may be shown must treat that as a refusal, not as "not sensitive".
+ */
+export function getGrievanceCategoryId(grievanceId) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return null
+  const row = db.prepare('SELECT category_id FROM grievances WHERE id = ?').get(grievanceId)
+  return row?.category_id ?? null
 }
 
 /**

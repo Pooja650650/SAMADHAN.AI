@@ -113,7 +113,140 @@ export const EVIDENCE_ERRORS = Object.freeze({
   GPS_ACCURACY_INVALID: 'GPS_ACCURACY_INVALID',
   GPS_SOURCE_INVALID: 'GPS_SOURCE_INVALID',
   CAPTURED_AT_INVALID: 'CAPTURED_AT_INVALID',
+  /** A JPEG arrived carrying an APP1 metadata segment - usually EXIF. */
+  METADATA_PRESENT: 'METADATA_PRESENT',
+  /** The metadata could not be read to the end, so it cannot be cleared. */
+  METADATA_UNVERIFIED: 'METADATA_UNVERIFIED',
 })
+
+// ---------------------------------------------------------------------------
+// JPEG METADATA, AND WHY THE SERVER REFUSES IT RATHER THAN TRUSTING THE CLIENT.
+//
+// A photograph from a phone normally carries an APP1 segment: EXIF, which
+// routinely includes the exact GPS coordinates where the picture was taken,
+// and sometimes XMP, which can carry the same. The browser client re-encodes
+// every photo through a canvas before sending it, which destroys all of that -
+// but THE SERVER CANNOT ASSUME ITS CLIENT. A curl command, a patched page or a
+// future mobile app can post straight to the API with a valid session, and
+// without this check the original file would be stored and served to an
+// officer complete with a location the citizen never agreed to share.
+//
+// SO THE RULE IS STRUCTURAL: a JPEG whose header carries APP1 is refused. It is
+// not stripped - stripping would mean rewriting image data this project has no
+// library to rewrite safely - and it is not accepted with a warning nobody
+// reads. The client is told to send a re-encoded photo, which it already does.
+//
+// ANY APP1 IS REFUSED, NOT ONLY ONES THAT SAY 'Exif'. XMP lives in APP1 too and
+// can hold the same coordinates, and a segment this code cannot identify is not
+// one it can clear. Refusing the whole marker class is both simpler to verify
+// and stricter than matching a signature.
+//
+// FAIL CLOSED ON ANYTHING UNREADABLE. If the segment chain is malformed, or the
+// scan runs out of bytes before reaching the start of image data, the file is
+// refused: "I could not find metadata" and "there is no metadata" are different
+// statements, and only the second one is safe to act on.
+// ---------------------------------------------------------------------------
+
+/**
+ * How many leading bytes are kept to walk the JPEG segment chain.
+ *
+ * One JPEG segment cannot exceed 65,535 bytes, so this holds at least one
+ * complete segment plus its header. A canvas-encoded photo reaches the start
+ * of image data within roughly a kilobyte, so in practice the scan ends long
+ * before this bound.
+ */
+export const JPEG_SCAN_BYTES = 65_536
+
+/** Outcome codes from the raw segment walk. null means "clean". */
+export const JPEG_SCAN = Object.freeze({
+  CLEAN: null,
+  APP1: 'APP1',
+  MALFORMED: 'MALFORMED',
+  TRUNCATED: 'TRUNCATED',
+  NOT_JPEG: 'NOT_JPEG',
+})
+
+/**
+ * Walk a JPEG's segment chain looking for APP1.
+ *
+ * Returns null when the chain was read to the start of image data (SOS) or to
+ * the end of the image (EOI) with no APP1 seen. Anything else is a refusal
+ * code; the caller decides the wording.
+ *
+ * @param {Uint8Array|ArrayBuffer|Buffer} input the leading bytes of the file
+ */
+export function scanJpegSegments(input) {
+  const bytes = toBytes(input)
+  if (!bytes || bytes.length < 4) return JPEG_SCAN.TRUNCATED
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return JPEG_SCAN.NOT_JPEG
+
+  let offset = 2
+  while (offset + 1 < bytes.length) {
+    if (bytes[offset] !== 0xff) return JPEG_SCAN.MALFORMED
+
+    // 0xFF may be repeated as fill before the marker byte.
+    let marker = bytes[offset + 1]
+    while (marker === 0xff) {
+      offset += 1
+      if (offset + 1 >= bytes.length) return JPEG_SCAN.TRUNCATED
+      marker = bytes[offset + 1]
+    }
+
+    // Start of scan, or end of image: every metadata segment has been seen.
+    if (marker === 0xda || marker === 0xd9) return JPEG_SCAN.CLEAN
+
+    // THE SEGMENT THIS CHECK EXISTS FOR.
+    if (marker === 0xe1) return JPEG_SCAN.APP1
+
+    // Standalone markers carry no length: SOI, TEM and the restart markers.
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      offset += 2
+      continue
+    }
+
+    if (offset + 3 >= bytes.length) return JPEG_SCAN.TRUNCATED
+    const length = (bytes[offset + 2] << 8) | bytes[offset + 3]
+    // A segment length includes its own two bytes, so anything below two is
+    // not a length at all.
+    if (length < 2) return JPEG_SCAN.MALFORMED
+    offset += 2 + length
+  }
+
+  // The chain did not reach image data within the bytes supplied. Unverified,
+  // and therefore refused.
+  return JPEG_SCAN.TRUNCATED
+}
+
+/**
+ * Decide whether a stored file's metadata is acceptable.
+ *
+ * ONLY JPEG IS INSPECTED. PNG and WebP can carry metadata chunks of their own,
+ * and that is a known gap recorded in the report rather than a silent one: the
+ * browser client re-encodes everything to JPEG, so a PNG or WebP arriving here
+ * came from a client this check cannot vouch for either way.
+ *
+ * @param {string} mimeType the SNIFFED type, not the declared one
+ * @param {Uint8Array|Buffer} head the leading bytes, up to JPEG_SCAN_BYTES
+ */
+export function inspectImageMetadata(mimeType, head) {
+  if (normalizeMimeType(mimeType) !== 'image/jpeg') return ok(null)
+
+  const outcome = scanJpegSegments(head)
+  if (outcome === JPEG_SCAN.CLEAN) return ok(null)
+
+  if (outcome === JPEG_SCAN.APP1) {
+    return fail(
+      EVIDENCE_ERRORS.METADATA_PRESENT,
+      'This photo still carries camera metadata, which can include the exact ' +
+        'place it was taken. Please re-save it before attaching it.',
+    )
+  }
+
+  return fail(
+    EVIDENCE_ERRORS.METADATA_UNVERIFIED,
+    'This photo could not be checked for hidden camera metadata, so it was not stored.',
+  )
+}
 
 const ok = (value) => ({ ok: true, value })
 const fail = (code, message) => ({ ok: false, code, message })

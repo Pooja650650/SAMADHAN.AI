@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { MAX_FILE_BYTES } from './evidence/validate.js'
 import { parseThreshold } from './policy/threshold.js'
 
 const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -511,6 +512,32 @@ export const config = {
       'RETRIEVAL_MIN_SIMILARITY',
       process.env.RETRIEVAL_MIN_SIMILARITY,
       0.25,
+    ),
+  },
+  // Citizen-attached evidence (Phase 1).
+  //
+  // THE STORAGE ROOT IS PRIVATE AND IS NEVER SERVED. Nothing mounts
+  // express.static over it; the only way bytes leave is an authenticated route
+  // that checks who is asking and then streams the file. The default sits
+  // beside the database under server/data, which .gitignore already excludes
+  // from the repository.
+  //
+  // THE CEILING IS THE VALIDATOR'S CEILING by default, imported rather than
+  // repeated: a storage limit above the validated one would be a hole, and one
+  // below it would reject what the API said it would accept. A deployment may
+  // lower it; evidence/storage.js enforces whatever value arrives, while the
+  // bytes are still arriving.
+  evidence: {
+    dir: process.env.EVIDENCE_DIR
+      ? path.resolve(process.env.EVIDENCE_DIR)
+      : path.join(serverRoot, 'data', 'evidence'),
+    maxBytes: readPositiveInt('EVIDENCE_MAX_BYTES', process.env.EVIDENCE_MAX_BYTES, MAX_FILE_BYTES),
+    // A bound on what one complaint may accumulate, so a single account cannot
+    // fill the disk through one ticket. Refused with 409, never silently.
+    maxPerComplaint: readPositiveInt(
+      'EVIDENCE_MAX_PER_COMPLAINT',
+      process.env.EVIDENCE_MAX_PER_COMPLAINT,
+      5,
     ),
   },
   // Policy gate. The threshold is an ENGINEERING choice, not official policy,

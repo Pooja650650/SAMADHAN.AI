@@ -3,13 +3,17 @@ import { describe, it } from 'node:test'
 import {
   ALLOWED_MIME_TYPES,
   EVIDENCE_ERRORS,
+  JPEG_SCAN,
+  JPEG_SCAN_BYTES,
   MAX_ACCURACY_METRES,
   MAX_DISPLAY_NAME_LENGTH,
   MAX_FILE_BYTES,
   MIN_SNIFF_BYTES,
   extensionForMime,
+  inspectImageMetadata,
   isAllowedMimeType,
   normalizeMimeType,
+  scanJpegSegments,
   resolveImageType,
   sanitizeDisplayName,
   sniffImageType,
@@ -153,6 +157,109 @@ describe('evidence validation: the bytes decide the type, never the label', () =
     assert.equal(extensionForMime('image/gif'), null)
     assert.equal(isAllowedMimeType('image/gif'), false)
     assert.equal(isAllowedMimeType('image/webp'), true)
+  })
+})
+
+describe('evidence validation: camera metadata is refused, never trusted away', () => {
+  /** Build a JPEG header: SOI, then the segments given, then SOS. */
+  function jpegWith(segments = [], { withSos = true } = {}) {
+    const parts = [Buffer.from([0xff, 0xd8])]
+    for (const [marker, payload] of segments) {
+      const body = Buffer.from(payload)
+      const header = Buffer.alloc(4)
+      header[0] = 0xff
+      header[1] = marker
+      header.writeUInt16BE(body.length + 2, 2)
+      parts.push(header, body)
+    }
+    if (withSos) parts.push(Buffer.from([0xff, 0xda, 0x00, 0x02]))
+    return Buffer.concat(parts)
+  }
+
+  const JFIF = [0xe0, Buffer.from('JFIF\0\u0001\u0002\0\0\u0001\0\u0001\0\0', 'latin1')]
+  const EXIF = [0xe1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), Buffer.alloc(40)])]
+  const XMP = [0xe1, Buffer.from('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta/>', 'latin1')]
+
+  it('a canvas-style JPEG with only JFIF is clean', () => {
+    assert.equal(scanJpegSegments(jpegWith([JFIF])), JPEG_SCAN.CLEAN)
+    assert.equal(inspectImageMetadata('image/jpeg', jpegWith([JFIF])).ok, true)
+  })
+
+  it('a JPEG with no segments at all is clean', () => {
+    assert.equal(scanJpegSegments(jpegWith([])), JPEG_SCAN.CLEAN)
+  })
+
+  it('AN APP1 SEGMENT IS REFUSED - this is the GPS leak being closed', () => {
+    assert.equal(scanJpegSegments(jpegWith([EXIF])), JPEG_SCAN.APP1)
+    const result = inspectImageMetadata('image/jpeg', jpegWith([EXIF]))
+    assert.equal(result.ok, false)
+    assert.equal(result.code, EVIDENCE_ERRORS.METADATA_PRESENT)
+    assert.match(result.message, /re-save/i)
+  })
+
+  it('APP1 IS REFUSED WHEREVER IT APPEARS IN THE CHAIN', () => {
+    assert.equal(scanJpegSegments(jpegWith([JFIF, EXIF])), JPEG_SCAN.APP1)
+    assert.equal(scanJpegSegments(jpegWith([JFIF, [0xe2, Buffer.alloc(8)], EXIF])), JPEG_SCAN.APP1)
+  })
+
+  it('XMP is refused too, because it carries the same coordinates', () => {
+    // Matching the literal 'Exif' would miss this one entirely.
+    assert.equal(scanJpegSegments(jpegWith([XMP])), JPEG_SCAN.APP1)
+  })
+
+  it('OTHER METADATA-FREE SEGMENTS DO NOT TRIGGER A REFUSAL', () => {
+    // APP2 holds colour profiles and DQT holds quantisation tables; neither is
+    // camera metadata, and refusing them would reject ordinary photographs.
+    assert.equal(scanJpegSegments(jpegWith([[0xe2, Buffer.alloc(16)]])), JPEG_SCAN.CLEAN)
+    assert.equal(scanJpegSegments(jpegWith([[0xdb, Buffer.alloc(64)]])), JPEG_SCAN.CLEAN)
+  })
+
+  it('FAILS CLOSED when the chain cannot be read to the image data', () => {
+    // "I could not find metadata" is not "there is no metadata".
+    const truncated = jpegWith([[0xe0, Buffer.alloc(200)]], { withSos: false }).subarray(0, 40)
+    assert.equal(scanJpegSegments(truncated), JPEG_SCAN.TRUNCATED)
+    assert.equal(
+      inspectImageMetadata('image/jpeg', truncated).code,
+      EVIDENCE_ERRORS.METADATA_UNVERIFIED,
+    )
+  })
+
+  it('fails closed on a malformed chain', () => {
+    const malformed = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.from([0x12, 0x34, 0x56, 0x78])])
+    assert.equal(scanJpegSegments(malformed), JPEG_SCAN.MALFORMED)
+    assert.equal(
+      inspectImageMetadata('image/jpeg', malformed).code,
+      EVIDENCE_ERRORS.METADATA_UNVERIFIED,
+    )
+  })
+
+  it('a zero-length segment is malformed, not an infinite loop', () => {
+    const zero = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00, 0xff, 0xda])
+    assert.equal(scanJpegSegments(zero), JPEG_SCAN.MALFORMED)
+  })
+
+  it('fill bytes before a marker are tolerated', () => {
+    const padded = Buffer.from([0xff, 0xd8, 0xff, 0xff, 0xff, 0xda, 0x00, 0x02])
+    assert.equal(scanJpegSegments(padded), JPEG_SCAN.CLEAN)
+  })
+
+  it('something that is not a JPEG at all is reported as such', () => {
+    assert.equal(scanJpegSegments(PNG), JPEG_SCAN.NOT_JPEG)
+    assert.equal(scanJpegSegments(Buffer.alloc(2)), JPEG_SCAN.TRUNCATED)
+    assert.equal(scanJpegSegments(null), JPEG_SCAN.TRUNCATED)
+  })
+
+  it('ONLY JPEG IS INSPECTED, and the gap is deliberate and recorded', () => {
+    // PNG and WebP can carry metadata chunks of their own. The browser client
+    // re-encodes everything to JPEG, so one arriving here came from a client
+    // this check cannot vouch for either way - a gap named in the report
+    // rather than a silent one.
+    assert.equal(inspectImageMetadata('image/png', PNG).ok, true)
+    assert.equal(inspectImageMetadata('image/webp', WEBP).ok, true)
+  })
+
+  it('the scan window holds at least one whole JPEG segment', () => {
+    assert.ok(JPEG_SCAN_BYTES >= 65_535, 'a segment can be 65,535 bytes long')
   })
 })
 

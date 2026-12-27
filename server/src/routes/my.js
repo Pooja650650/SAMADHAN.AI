@@ -1,6 +1,12 @@
 import { Router } from 'express'
 import { runIntake } from '../agents/pipeline.js'
 import {
+  receiveEvidence,
+  sendEvidenceFile,
+  toPublicEvidence,
+  withdrawEvidence,
+} from '../evidence/service.js'
+import {
   toCitizenGrievance,
   toCitizenSummary,
 } from '../citizen.js'
@@ -9,7 +15,9 @@ import { HttpError } from '../errors.js'
 import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import {
   addTimelineEvent,
+  getEvidence,
   getGrievance,
+  listEvidence,
   listGrievances,
   listNotifications,
   markAllNotificationsRead,
@@ -148,6 +156,80 @@ myRouter.post('/grievances/:id/reopen', (req, res) => {
   )
 
   res.json({ data: toCitizenGrievance(updated) })
+})
+
+// ---------------------------------------------------------------------------
+// CITIZEN-ATTACHED EVIDENCE.
+//
+// Mounted inside the EXISTING /api/my router, which index.js already guards
+// with requireAuth + requireRole('citizen'). No new mount, no new role and no
+// widened scope: an officer or an admin reaching any path here is refused by
+// that mount before these handlers are entered.
+//
+// OWNERSHIP IS RE-ESTABLISHED ON EVERY REQUEST, from the database, through the
+// same ownedGrievance() the rest of this file uses - which answers 404 rather
+// than 403 so a citizen cannot learn that another citizen's ticket exists.
+// An evidence id is looked up and then checked against its OWN complaint's
+// owner, so knowing an id is never enough: that is the IDOR guard.
+//
+// NOTHING RETURNS A URL TO A FILE. The bytes come back only from the streaming
+// route below, which performs the same ownership check again.
+// ---------------------------------------------------------------------------
+
+/** One evidence row this citizen owns, or 404. Never a 403, never a leak. */
+function ownedEvidence(req) {
+  const row = getEvidence(req.params.evidenceId)
+  // The complaint behind the row is what carries ownership. Reading it through
+  // ownedGrievance keeps that rule in exactly one place.
+  if (!row) throw new HttpError(404, 'That photo is not available.')
+  const grievance = getGrievance(row.grievance_id)
+  if (!grievance || grievance.userId !== req.user.id) {
+    throw new HttpError(404, 'That photo is not available.')
+  }
+  return row
+}
+
+// POST /api/my/grievances/:id/evidence - attach one photo.
+//
+// THE BODY IS THE IMAGE ITSELF, as a raw stream, with Content-Type naming the
+// format. There is no multipart parser and no base64 envelope: the first would
+// be a new dependency, and the second would inflate every upload by a third
+// and push it through the 1 MB JSON limit. express.json ignores an image
+// Content-Type, so the stream arrives here untouched.
+//
+// Metadata travels in the query string and is validated BEFORE any byte is
+// read. All of it is optional; a complaint with no photo and no location is
+// still a complete complaint.
+myRouter.post('/grievances/:id/evidence', async (req, res) => {
+  const grievance = ownedGrievance(req)
+  const evidence = await receiveEvidence({
+    req,
+    grievance,
+    uploaderId: req.user.id,
+  })
+  res.status(201).json({ data: evidence })
+})
+
+// GET /api/my/grievances/:id/evidence - what this citizen attached.
+myRouter.get('/grievances/:id/evidence', (req, res) => {
+  const grievance = ownedGrievance(req)
+  const data = listEvidence(grievance.id).map(toPublicEvidence)
+  res.json({ data, meta: { count: data.length } })
+})
+
+// GET /api/my/evidence/:evidenceId/file - the bytes, streamed.
+myRouter.get('/evidence/:evidenceId/file', async (req, res) => {
+  await sendEvidenceFile(res, ownedEvidence(req))
+})
+
+// DELETE /api/my/evidence/:evidenceId - withdraw.
+//
+// A STATUS CHANGE, NOT A DELETION. The row survives so the fact that something
+// was attached stays legible, the complaint is untouched, and the file is left
+// on disk: erasing bytes is a retention decision nobody has taken yet, and an
+// irreversible one taken by accident here could not be undone.
+myRouter.delete('/evidence/:evidenceId', (req, res) => {
+  res.json({ data: withdrawEvidence(ownedEvidence(req)) })
 })
 
 // GET /api/my/notifications

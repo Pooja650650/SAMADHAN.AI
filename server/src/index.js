@@ -122,6 +122,12 @@ app.use('/api/auth/password', credentialLimiter)
 // expensive bucket. The POST is named explicitly so that READING one's own
 // complaints stays on the ordinary budget.
 app.post('/api/my/grievances', expensiveLimiter)
+// Attaching a photo writes megabytes to disk and hashes them. That costs far
+// more than a read, and it is the one citizen route whose cost is bounded by
+// bandwidth rather than by a query, so it shares the expensive bucket. The
+// per-complaint ceiling in config.evidence limits what any one case can
+// accumulate; this limits how fast an account may try.
+app.post('/api/my/grievances/:id/evidence', expensiveLimiter)
 app.use('/api/chat', expensiveLimiter)
 // The copilot calls the same model, so it shares the same ceiling.
 app.use('/api/officer-chat', expensiveLimiter)
