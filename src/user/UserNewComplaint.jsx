@@ -15,7 +15,16 @@ import {
 import PageHeader from '../components/PageHeader'
 import { api } from '../api/client'
 import { useAuth } from '../context/useAuth'
-import { CATEGORY_OPTIONS, SLA_BY_PRIORITY } from '../utils/constants'
+import {
+  CATEGORY_OPTIONS,
+  MAX_EVIDENCE_BYTES,
+  MAX_EVIDENCE_FILES,
+  SLA_BY_PRIORITY,
+} from '../utils/constants'
+import EvidencePicker from './EvidencePicker'
+import { STAGED_STATUS } from './evidenceStatus'
+import { uploadStagedEvidence } from './evidenceUpload'
+import { LOCATION_STATES, useEvidenceLocation } from './useEvidenceLocation'
 
 const PRIORITY_CHOICES = [
   { value: 'critical', label: 'Critical · 12h SLA' },
@@ -54,6 +63,16 @@ export default function UserNewComplaint() {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [created, setCreated] = useState(null)
+
+  // EVIDENCE IS ENTIRELY OPTIONAL AND IS NEVER PART OF REGISTERING THE
+  // COMPLAINT. Photos are staged in the browser and uploaded AFTERWARDS,
+  // against the complaint that now exists, so a slow connection or a failed
+  // photo can never cost a citizen the complaint they came to make.
+  const [evidence, setEvidence] = useState([])
+  const [uploadState, setUploadState] = useState({ phase: 'idle', attached: 0, failed: 0 })
+  // Named `geo` rather than `location`: this component already binds that name
+  // to the router's location, and the form field is called location too.
+  const geo = useEvidenceLocation()
 
   const slaHours = SLA_BY_PRIORITY[form.priority] ?? 48
   const draftFromAi = Boolean(draft)
@@ -113,9 +132,29 @@ export default function UserNewComplaint() {
       window.dispatchEvent(new Event('samadhan:notifications-changed'))
       setCreated(result)
 
-      window.setTimeout(() => {
-        navigate(`/user/complaints/${result.id}`, { replace: true })
-      }, 1600)
+      // THE COMPLAINT IS REGISTERED. Everything below is optional extra, and
+      // every outcome of it still ends on the complaint's own page.
+      const ready = evidence.filter((item) => item.status === STAGED_STATUS.READY)
+      if (ready.length > 0) {
+        setUploadState({ phase: 'uploading', attached: 0, failed: 0 })
+        const outcome = await uploadStagedEvidence({
+          grievanceId: result.id,
+          items: evidence,
+          location: geo.location,
+          onItemUpdate: (key, patch) =>
+            setEvidence((current) =>
+              current.map((item) => (item.key === key ? { ...item, ...patch } : item)),
+            ),
+        })
+        setUploadState({ phase: 'done', ...outcome })
+      }
+
+      window.setTimeout(
+        () => {
+          navigate(`/user/complaints/${result.id}`, { replace: true })
+        },
+        ready.length > 0 ? 2600 : 1600,
+      )
     } catch (requestError) {
       setError(requestError.message ?? 'Could not submit the complaint. Please try again.')
       setSubmitting(false)
@@ -140,6 +179,20 @@ export default function UserNewComplaint() {
             <span>SLA target: {SLA_BY_PRIORITY[created.priority] ?? 48} hours</span>
             <span>{created.category}</span>
           </div>
+          {uploadState.phase === 'uploading' && (
+            <p className="muted-text" role="status" aria-live="polite">
+              Attaching your photographs… your complaint is already registered.
+            </p>
+          )}
+          {uploadState.phase === 'done' && (
+            <p className="muted-text" role="status" aria-live="polite">
+              {uploadState.attached > 0 &&
+                `${uploadState.attached} photograph${uploadState.attached === 1 ? '' : 's'} attached. `}
+              {uploadState.failed > 0 &&
+                `${uploadState.failed} could not be sent — you can try again from the complaint page. `}
+              Your complaint was registered either way.
+            </p>
+          )}
           <p className="muted-text">Opening your complaint details…</p>
           <Link to={`/user/complaints/${created.id}`} className="btn btn-primary">
             View complaint <ArrowRight size={14} />
@@ -315,6 +368,79 @@ export default function UserNewComplaint() {
                 </div>
               </div>
             </div>
+
+            {/*
+              OPTIONAL LOCATION. The address field above stays exactly as it
+              was and is still the only required way of saying where the
+              problem is. Nothing below is read until a button is pressed, and
+              a refusal is a complete answer that the form carries on from.
+            */}
+            <section className="evidence-location-block" aria-label="Location (optional)">
+              <p className="form-section-title form-section-gap">Pin your location (optional)</p>
+              <p className="evidence-hint">
+                If you are standing where the problem is, you can attach the device&rsquo;s
+                coordinates to help the field team find it. Nothing is read until you press the
+                button, and the address you typed above is used either way.
+              </p>
+
+              <div className="evidence-location-actions">
+                {geo.state !== LOCATION_STATES.GRANTED && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={geo.request}
+                    disabled={
+                      submitting ||
+                      geo.state === LOCATION_STATES.REQUESTING ||
+                      geo.state === LOCATION_STATES.UNAVAILABLE
+                    }
+                  >
+                    <MapPin size={14} aria-hidden="true" />{' '}
+                    {geo.state === LOCATION_STATES.REQUESTING
+                      ? 'Asking your device…'
+                      : geo.canRetry
+                        ? 'Try again'
+                        : 'Use my current location'}
+                  </button>
+                )}
+
+                {geo.state === LOCATION_STATES.GRANTED && geo.location && (
+                  <>
+                    <span className="evidence-location-value">
+                      <MapPin size={13} aria-hidden="true" />{' '}
+                      {geo.location.latitude.toFixed(5)}, {geo.location.longitude.toFixed(5)}
+                      {geo.location.accuracyM !== null &&
+                        ` · accurate to about ${Math.round(geo.location.accuracyM)} m`}
+                    </span>
+                    <button type="button" className="btn btn-secondary" onClick={geo.clear}>
+                      Remove location
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {geo.message && (
+                <p className="evidence-hint evidence-hint-muted" role="status" aria-live="polite">
+                  {geo.message}
+                </p>
+              )}
+
+              {geo.state === LOCATION_STATES.GRANTED && (
+                <p className="evidence-hint evidence-hint-muted">
+                  This is attached to the photographs you send below. If you submit without a
+                  photograph, nothing is sent.
+                </p>
+              )}
+            </section>
+
+            <EvidencePicker
+              items={evidence}
+              onItemsChange={setEvidence}
+              maxBytes={MAX_EVIDENCE_BYTES}
+              maxFiles={MAX_EVIDENCE_FILES}
+              disabled={submitting}
+              busy={uploadState.phase === 'uploading'}
+            />
 
             {error && (
               <div className="form-error" role="alert">

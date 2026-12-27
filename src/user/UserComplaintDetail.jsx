@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   Clock3,
   FileText,
+  ImagePlus,
+  MapPin,
   MessageSquare,
   RefreshCw,
   RotateCcw,
@@ -19,7 +21,16 @@ import PriorityBadge from '../components/PriorityBadge'
 import StatusBadge from '../components/StatusBadge'
 import { api } from '../api/client'
 import { formatDate, formatDateTime, slaInfo, slaRemainingPercent } from '../utils/format'
-import { STATUS_LABELS } from '../utils/constants'
+import {
+  MAX_EVIDENCE_BYTES,
+  MAX_EVIDENCE_FILES,
+  STATUS_LABELS,
+} from '../utils/constants'
+import EvidenceGallery from './EvidenceGallery'
+import EvidencePicker from './EvidencePicker'
+import { STAGED_STATUS } from './evidenceStatus'
+import { uploadStagedEvidence } from './evidenceUpload'
+import { LOCATION_STATES, useEvidenceLocation } from './useEvidenceLocation'
 
 const PROGRESS_STEPS = [
   { key: 'submitted', label: 'Submitted', hint: 'Complaint received' },
@@ -60,6 +71,42 @@ export default function UserComplaintDetail() {
   const [reason, setReason] = useState('')
   const [reopening, setReopening] = useState(false)
   const [reopenError, setReopenError] = useState('')
+
+  // Attaching more photographs later. Entirely optional, and separate from
+  // every other control on this page: nothing here can change the complaint.
+  const [evidence, setEvidence] = useState([])
+  const [uploading, setUploading] = useState(false)
+  const [evidenceNotice, setEvidenceNotice] = useState('')
+  const [galleryToken, setGalleryToken] = useState(0)
+  const location = useEvidenceLocation()
+
+  async function attachEvidence() {
+    const ready = evidence.filter((item) => item.status === STAGED_STATUS.READY)
+    if (ready.length === 0) return
+
+    setUploading(true)
+    setEvidenceNotice('')
+    const outcome = await uploadStagedEvidence({
+      grievanceId: id,
+      items: evidence,
+      location: location.location,
+      onItemUpdate: (key, patch) =>
+        setEvidence((current) =>
+          current.map((item) => (item.key === key ? { ...item, ...patch } : item)),
+        ),
+    })
+    setUploading(false)
+
+    // Only the ones that arrived leave the staging list; a failure stays on
+    // screen with its reason so it can be removed or retried deliberately.
+    setEvidence((current) => current.filter((item) => item.status !== STAGED_STATUS.DONE))
+    setGalleryToken((current) => current + 1)
+    setEvidenceNotice(
+      outcome.failed === 0
+        ? `${outcome.attached} photograph${outcome.attached === 1 ? '' : 's'} attached.`
+        : `${outcome.attached} attached, ${outcome.failed} could not be sent.`,
+    )
+  }
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -290,6 +337,94 @@ export default function UserComplaintDetail() {
                   <dd>{formatDateTime(complaint.updatedAt)}</dd>
                 </div>
               </dl>
+            </div>
+          </section>
+
+          {/*
+            PHOTOGRAPHS. Optional throughout: a complaint with none is a
+            complete complaint, and nothing in this card can change the
+            complaint itself.
+          */}
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Photographs</h2>
+                <p className="card-subtitle">
+                  What you attached to this complaint. Only officers in the responsible department
+                  can open them.
+                </p>
+              </div>
+            </div>
+            <div className="card-body">
+              <EvidenceGallery grievanceId={id} refreshToken={galleryToken} />
+
+              <div className="evidence-add">
+                <EvidencePicker
+                  items={evidence}
+                  onItemsChange={setEvidence}
+                  maxBytes={MAX_EVIDENCE_BYTES}
+                  maxFiles={MAX_EVIDENCE_FILES}
+                  disabled={uploading}
+                  busy={uploading}
+                />
+
+                <div className="evidence-location-actions">
+                  {location.state !== LOCATION_STATES.GRANTED ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={location.request}
+                      disabled={
+                        uploading ||
+                        location.state === LOCATION_STATES.REQUESTING ||
+                        location.state === LOCATION_STATES.UNAVAILABLE
+                      }
+                    >
+                      <MapPin size={14} aria-hidden="true" />{' '}
+                      {location.state === LOCATION_STATES.REQUESTING
+                        ? 'Asking your device…'
+                        : location.canRetry
+                          ? 'Try again'
+                          : 'Attach my current location'}
+                    </button>
+                  ) : (
+                    <>
+                      <span className="evidence-location-value">
+                        <MapPin size={13} aria-hidden="true" />{' '}
+                        {location.location.latitude.toFixed(5)},{' '}
+                        {location.location.longitude.toFixed(5)}
+                      </span>
+                      <button type="button" className="btn btn-secondary" onClick={location.clear}>
+                        Remove location
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={attachEvidence}
+                    disabled={
+                      uploading ||
+                      evidence.filter((item) => item.status === STAGED_STATUS.READY).length === 0
+                    }
+                  >
+                    <ImagePlus size={14} aria-hidden="true" />{' '}
+                    {uploading ? 'Sending…' : 'Attach selected photos'}
+                  </button>
+                </div>
+
+                {location.message && (
+                  <p className="evidence-hint evidence-hint-muted" role="status" aria-live="polite">
+                    {location.message}
+                  </p>
+                )}
+                {evidenceNotice && (
+                  <p className="evidence-hint" role="status" aria-live="polite">
+                    {evidenceNotice}
+                  </p>
+                )}
+              </div>
             </div>
           </section>
 

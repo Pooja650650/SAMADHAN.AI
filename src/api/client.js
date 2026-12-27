@@ -148,6 +148,122 @@ async function requestEnvelope(path) {
   return request(path, { envelope: true })
 }
 
+// ---------------------------------------------------------------------------
+// BINARY TRANSFERS - uploads and image reads.
+//
+// WHY THESE DO NOT GO THROUGH request(). That helper sends JSON and parses
+// JSON, which is right for every other endpoint and wrong for both of these: a
+// photograph is raw bytes with an image media type, and the response to a file
+// read is the image itself, not an envelope.
+//
+// AN UPLOAD USES XMLHttpRequest, NOT fetch, FOR ONE REASON: fetch cannot
+// report how much of a request body has been sent, so a five-megabyte upload
+// on a phone would be a frozen button with nothing to show for it. XHR exposes
+// upload progress, which is the difference between "it is working" and "it is
+// broken".
+//
+// THE TOKEN IS READ FRESH FOR EVERY CALL, exactly as request() does, so one
+// tab never sends another tab's session.
+//
+// NO URL TO AN IMAGE IS EVER PUBLIC. Reading a photo is an authenticated
+// request whose body becomes an object URL inside this tab; there is no
+// address anyone could paste elsewhere.
+// ---------------------------------------------------------------------------
+
+/** Shared 401 handling, identical to request(): clear this tab and announce it. */
+function handleUnauthorized(status, token) {
+  if (status === 401 && token) {
+    clearStoredToken()
+    window.dispatchEvent(new Event('samadhan:auth-expired'))
+  }
+}
+
+/**
+ * Send raw bytes with progress.
+ *
+ * @param {string} path      API path, already including any query string
+ * @param {Blob} blob        the bytes
+ * @param {string} mimeType  the media type the server will verify against them
+ * @param {(fraction: number) => void} [onProgress] 0..1, upload direction only
+ * @returns {Promise<any>} the unwrapped `data` of the JSON reply
+ */
+function sendBytes(path, blob, mimeType, onProgress) {
+  const token = getStoredToken()
+
+  return new Promise((resolve, reject) => {
+    const request_ = new XMLHttpRequest()
+    request_.open('POST', `${API_BASE}${path}`)
+    request_.setRequestHeader('Content-Type', mimeType)
+    if (token) request_.setRequestHeader('Authorization', `Bearer ${token}`)
+
+    if (typeof onProgress === 'function' && request_.upload) {
+      request_.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total)
+      }
+    }
+
+    request_.onload = () => {
+      let payload = null
+      try {
+        payload = JSON.parse(request_.responseText)
+      } catch {
+        payload = null
+      }
+
+      if (request_.status >= 200 && request_.status < 300) {
+        resolve(payload?.data ?? payload)
+        return
+      }
+
+      handleUnauthorized(request_.status, token)
+      reject(
+        new ApiError(
+          payload?.error ?? `Upload failed with status ${request_.status}`,
+          request_.status,
+          payload?.code,
+        ),
+      )
+    }
+
+    request_.onerror = () =>
+      reject(new ApiError('Cannot reach the Samadhan API. Check your connection and try again.', 0))
+    request_.onabort = () => reject(new ApiError('The upload was cancelled.', 0))
+
+    request_.send(blob)
+  })
+}
+
+/**
+ * Read one stored image as a Blob, through the authenticated route.
+ *
+ * The caller turns it into an object URL for an <img> and revokes that URL
+ * when the element goes away. An <img src> cannot carry an Authorization
+ * header, which is exactly why the bytes are fetched here instead.
+ */
+async function requestBlob(path) {
+  const token = getStoredToken()
+  let response
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    })
+  } catch {
+    throw new ApiError('Cannot reach the Samadhan API. Check your connection and try again.', 0)
+  }
+
+  if (!response.ok) {
+    handleUnauthorized(response.status, token)
+    const payload = await response.json().catch(() => null)
+    throw new ApiError(
+      payload?.error ?? `That photo could not be loaded (status ${response.status})`,
+      response.status,
+      payload?.code,
+    )
+  }
+
+  return response.blob()
+}
+
 function toQuery(filters = {}) {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(filters)) {
@@ -176,6 +292,33 @@ export const api = {
       method: 'POST',
       body: { reason },
     }),
+  // Citizen evidence. Every one of these is scoped by the server to the
+  // signed-in citizen's OWN complaint; nothing here nominates an owner.
+  //
+  // `location` and `capturedAt` are OPTIONAL and are only ever present when
+  // the citizen asked for them to be: this function sends what it is given and
+  // never reads a position itself.
+  uploadMyEvidence: ({ grievanceId, blob, mimeType, fileName, location, capturedAt, onProgress }) =>
+    sendBytes(
+      `/my/grievances/${encodeURIComponent(grievanceId)}/evidence${toQuery({
+        filename: fileName,
+        capturedAt,
+        lat: location?.latitude,
+        lng: location?.longitude,
+        accuracy: location?.accuracyM,
+        source: location?.source,
+      })}`,
+      blob,
+      mimeType,
+      onProgress,
+    ),
+  listMyEvidence: (grievanceId) =>
+    request(`/my/grievances/${encodeURIComponent(grievanceId)}/evidence`),
+  getMyEvidenceBlob: (evidenceId) =>
+    requestBlob(`/my/evidence/${encodeURIComponent(evidenceId)}/file`),
+  withdrawMyEvidence: (evidenceId) =>
+    request(`/my/evidence/${encodeURIComponent(evidenceId)}`, { method: 'DELETE' }),
+
   listMyNotifications: () => request('/my/notifications'),
   markNotificationRead: (id) =>
     request(`/my/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }),
