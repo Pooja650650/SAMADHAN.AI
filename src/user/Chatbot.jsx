@@ -28,6 +28,8 @@ import { NextSteps, TicketCard } from './ChatCards'
 import RichText from './RichText'
 import { labelFor } from './portalLogic.js'
 import { useMediaQuery } from './useMediaQuery'
+import VoiceComplaintModal from './VoiceComplaintModal'
+import { appendTranscript } from './voiceLogic.js'
 
 // ---------------------------------------------------------------------------
 // The citizen assistant - the main thing on the home screen.
@@ -151,6 +153,7 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
   // than no result at all.
   const [listening, setListening] = useState(false)
   const [voiceError, setVoiceError] = useState('')
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false)
   const recognitionRef = useRef(null)
   const voiceSupported =
     typeof window !== 'undefined' &&
@@ -839,11 +842,34 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
 
         <div className="chat-foot">
           <p id="chat-compose-hint">{t('chat.composeHint')}</p>
-          <Link to="/user/new" className="chat-form-link">
-            {t('chat.formLink')}
-          </Link>
+          <div className="chat-foot-links">
+            <button
+              type="button"
+              className="chat-voice-studio-link"
+              onClick={() => {
+                if (listening) stopListening()
+                setVoiceModalOpen(true)
+              }}
+              disabled={sending}
+            >
+              <Mic size={14} aria-hidden="true" /> {t('voice.openShort')}
+            </button>
+            <Link to="/user/new" className="chat-form-link">
+              {t('chat.formLink')}
+            </Link>
+          </div>
         </div>
       </div>
+
+      <VoiceComplaintModal
+        open={voiceModalOpen}
+        onClose={() => setVoiceModalOpen(false)}
+        actionLabelKey="voice.useInChat"
+        onUseTranscript={(transcript) => {
+          setInput((current) => appendTranscript(current, transcript))
+          window.setTimeout(() => inputRef.current?.focus(), 0)
+        }}
+      />
     </section>
   )
 }
