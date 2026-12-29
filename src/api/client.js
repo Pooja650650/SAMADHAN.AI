@@ -287,6 +287,10 @@ export const api = {
   listMyGrievances: (filters) => request(`/my/grievances${toQuery(filters)}`),
   getMyGrievance: (id) => request(`/my/grievances/${encodeURIComponent(id)}`),
   createMyGrievance: (payload) => request('/my/grievances', { method: 'POST', body: payload }),
+  updateMyGrievance: (id, payload) =>
+    request(`/my/grievances/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
+  deleteMyGrievance: (id) =>
+    request(`/my/grievances/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   reopenMyGrievance: (id, reason) =>
     request(`/my/grievances/${encodeURIComponent(id)}/reopen`, {
       method: 'POST',

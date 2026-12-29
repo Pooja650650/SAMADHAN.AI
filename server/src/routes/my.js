@@ -15,6 +15,7 @@ import { HttpError } from '../errors.js'
 import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import {
   addTimelineEvent,
+  deleteGrievance,
   getEvidence,
   getGrievance,
   listEvidence,
@@ -116,6 +117,62 @@ myRouter.post('/grievances', async (req, res) => {
   )
 
   res.status(201).json({ data: toCitizenGrievance(grievance) })
+})
+
+// PATCH /api/my/grievances/:id — edit the citizen's own still-open complaint.
+myRouter.patch('/grievances/:id', (req, res) => {
+  const grievance = ownedGrievance(req)
+  if (grievance.status !== 'open') {
+    throw new HttpError(400, 'Only open complaints can be edited.')
+  }
+
+  const body = req.body ?? {}
+  const description = clean(body.description, 4000)
+  const location = clean(body.location, 200)
+  const titleInput = clean(body.title, 160)
+
+  if (!description || !location) {
+    throw new HttpError(400, 'Description and location are required.')
+  }
+  if (description.length < 10) {
+    throw new HttpError(400, 'Please describe the problem in at least 10 characters.')
+  }
+
+  const title =
+    titleInput || (description.length > 100 ? `${description.slice(0, 97).trimEnd()}...` : description)
+  const now = new Date().toISOString()
+
+  updateGrievance(grievance.id, {
+    title,
+    description,
+    location,
+    updatedAt: now,
+  })
+
+  const updated = addTimelineEvent(grievance.id, {
+    at: now,
+    actor: 'Citizen',
+    action: 'Complaint updated by citizen',
+    note: 'The citizen edited the complaint details.',
+    type: 'citizen',
+  })
+
+  res.json({ data: toCitizenGrievance(updated) })
+})
+
+// DELETE /api/my/grievances/:id — delete a citizen's own still-open complaint.
+myRouter.delete('/grievances/:id', (req, res) => {
+  const grievance = ownedGrievance(req)
+  if (grievance.status !== 'open') {
+    throw new HttpError(400, 'Only open complaints can be deleted.')
+  }
+
+  const deleted = deleteGrievance(grievance.id)
+  if (!deleted) {
+    throw new HttpError(404, 'Complaint not found.')
+  }
+
+  res.json({ data: { id: grievance.id, deleted: true } })
 })
 
 // POST /api/my/grievances/:id/reopen — appeal a resolved complaint.

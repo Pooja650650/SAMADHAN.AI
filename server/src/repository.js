@@ -397,6 +397,57 @@ export function updateGrievance(id, fields) {
   return getGrievance(id)
 }
 
+function tableExists(name) {
+  const row = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(name)
+  return Boolean(row)
+}
+
+/**
+ * Permanently delete a grievance and its dependent rows inside a transaction.
+ * Used when a citizen deletes their own still-open complaint submitted by mistake.
+ * Returns true if the grievance existed and was removed, false otherwise.
+ */
+export function deleteGrievance(id) {
+  if (!id) return false
+  const existing = db.prepare('SELECT id FROM grievances WHERE id = ?').get(id)
+  if (!existing) return false
+
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    if (tableExists('duplicate_decisions') && tableExists('duplicate_suggestions')) {
+      db.prepare(
+        `DELETE FROM duplicate_decisions
+         WHERE suggestion_id IN (
+           SELECT id FROM duplicate_suggestions WHERE grievance_id = ? OR candidate_id = ?
+         )`,
+      ).run(id, id)
+    }
+    if (tableExists('duplicate_suggestions')) {
+      db.prepare('DELETE FROM duplicate_suggestions WHERE grievance_id = ? OR candidate_id = ?').run(
+        id,
+        id,
+      )
+    }
+    if (tableExists('grievance_evidence')) {
+      db.prepare('DELETE FROM grievance_evidence WHERE grievance_id = ?').run(id)
+    }
+    if (tableExists('notifications')) {
+      db.prepare('DELETE FROM notifications WHERE grievance_id = ?').run(id)
+    }
+    if (tableExists('timeline')) {
+      db.prepare('DELETE FROM timeline WHERE grievance_id = ?').run(id)
+    }
+    const result = db.prepare('DELETE FROM grievances WHERE id = ?').run(id)
+    db.exec('COMMIT')
+    return result.changes > 0
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
 export function addTimelineEvent(grievanceId, event) {
   insertTimeline.run(
     grievanceId,
