@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   Bot,
   CheckCircle2,
   Copy,
+  ExternalLink,
   Loader2,
   MapPin,
   Mic,
@@ -95,9 +96,31 @@ export default function UserNewComplaint() {
   // Named `geo` rather than `location`: the form field is called location too.
   const geo = useEvidenceLocation()
   const [voiceOpen, setVoiceOpen] = useState(false)
+  const [coordsCopied, setCoordsCopied] = useState(false)
+  const syncedCoordsRef = useRef('')
 
   const draftFromAi = Boolean(draft)
   const readyPhotos = evidence.filter((item) => item.status === STAGED_STATUS.READY).length
+  const coordsText = geo.location
+    ? `${geo.location.latitude.toFixed(5)}, ${geo.location.longitude.toFixed(5)}`
+    : ''
+  const mapUrl = geo.location
+    ? `https://www.google.com/maps?q=${geo.location.latitude.toFixed(6)},${geo.location.longitude.toFixed(6)}`
+    : ''
+
+  // Once the citizen chooses to share their location and grants permission,
+  // include those coordinates in the complaint address so the field team gets
+  // them even when no photograph is attached.
+  useEffect(() => {
+    if (!coordsText || syncedCoordsRef.current === coordsText) return
+    syncedCoordsRef.current = coordsText
+    setForm((current) => {
+      const existing = current.location.trim()
+      if (existing.includes(coordsText)) return current
+      const next = existing ? `${existing} (${coordsText})` : coordsText
+      return { ...current, location: next.slice(0, 200) }
+    })
+  }, [coordsText])
 
   useEffect(() => {
     if (!copied) return undefined
@@ -161,6 +184,44 @@ export default function UserNewComplaint() {
     setNeedsChoice(false)
   }
 
+  function handleRemoveLocation() {
+    const added = syncedCoordsRef.current
+    syncedCoordsRef.current = ''
+    setCoordsCopied(false)
+    if (added) {
+      setForm((current) => ({
+        ...current,
+        location: current.location
+          .replace(` (${added})`, '')
+          .replace(added, '')
+          .trim(),
+      }))
+    }
+    geo.clear()
+  }
+
+  function addCoordsToAddress() {
+    if (!coordsText) return
+    setForm((current) => {
+      const existing = current.location.trim()
+      if (existing.includes(coordsText)) return current
+      return {
+        ...current,
+        location: (existing ? `${existing} (${coordsText})` : coordsText).slice(0, 200),
+      }
+    })
+  }
+
+  async function copyCoords() {
+    if (!coordsText) return
+    try {
+      await navigator.clipboard.writeText(coordsText)
+      setCoordsCopied(true)
+    } catch {
+      setCoordsCopied(false)
+    }
+  }
+
   async function handleSubmit() {
     // THE KIND IS NEVER SUPPLIED BY DEFAULT. Without one there is nothing to
     // send, and the button that calls this is not shown.
@@ -221,6 +282,8 @@ export default function UserNewComplaint() {
     setCopied(false)
     setEvidence([])
     setUploadState({ phase: 'idle', attached: 0, failed: 0 })
+    syncedCoordsRef.current = ''
+    setCoordsCopied(false)
     geo.clear()
   }
 
@@ -327,7 +390,24 @@ export default function UserNewComplaint() {
             </div>
             <div>
               <dt>{t('form.review.place')}</dt>
-              <dd>{form.location.trim()}</dd>
+              <dd>
+                {form.location.trim()}
+                {geo.state === LOCATION_STATES.GRANTED && coordsText && (
+                  <div className="evidence-location-actions" style={{ marginTop: '6px' }}>
+                    <span className="evidence-location-value">
+                      <MapPin size={14} aria-hidden="true" /> {coordsText}
+                    </span>
+                    <a
+                      href={mapUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-secondary"
+                    >
+                      <ExternalLink size={14} aria-hidden="true" /> {t('form.pin.openMap')}
+                    </a>
+                  </div>
+                )}
+              </dd>
             </div>
             <div>
               <dt>{t('form.review.photos')}</dt>
@@ -451,9 +531,28 @@ export default function UserNewComplaint() {
           </div>
 
           <div className="form-field">
-            <label htmlFor="complaint-location">
-              {t('form.location.label')} <span className="required" aria-hidden="true">*</span>
-            </label>
+            <div className="form-label-row">
+              <label htmlFor="complaint-location">
+                {t('form.location.label')} <span className="required" aria-hidden="true">*</span>
+              </label>
+              {geo.state !== LOCATION_STATES.GRANTED && (
+                <button
+                  type="button"
+                  className="btn btn-secondary voice-trigger-btn"
+                  onClick={geo.request}
+                  disabled={
+                    phase === 'checking' ||
+                    geo.state === LOCATION_STATES.REQUESTING ||
+                    geo.state === LOCATION_STATES.UNAVAILABLE
+                  }
+                >
+                  <MapPin size={15} aria-hidden="true" />{' '}
+                  {geo.state === LOCATION_STATES.REQUESTING
+                    ? t('form.pin.asking')
+                    : t('form.pin.shareShort')}
+                </button>
+              )}
+            </div>
             <input
               id="complaint-location"
               name="location"
@@ -499,12 +598,32 @@ export default function UserNewComplaint() {
               {geo.state === LOCATION_STATES.GRANTED && geo.location && (
                 <>
                   <span className="evidence-location-value">
-                    <MapPin size={14} aria-hidden="true" /> {geo.location.latitude.toFixed(5)},{' '}
-                    {geo.location.longitude.toFixed(5)}
+                    <MapPin size={14} aria-hidden="true" /> {coordsText}
                     {geo.location.accuracyM !== null &&
                       ` · ${t('form.pin.accurate', { m: Math.round(geo.location.accuracyM) })}`}
                   </span>
-                  <button type="button" className="btn btn-secondary" onClick={geo.clear}>
+                  <a
+                    href={mapUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-secondary"
+                  >
+                    <ExternalLink size={15} aria-hidden="true" /> {t('form.pin.openMap')}
+                  </a>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={addCoordsToAddress}
+                  >
+                    <MapPin size={15} aria-hidden="true" /> {t('form.pin.addToAddress')}
+                  </button>
+                  {typeof navigator !== 'undefined' && navigator.clipboard && (
+                    <button type="button" className="btn btn-secondary" onClick={copyCoords}>
+                      <Copy size={15} aria-hidden="true" />{' '}
+                      {coordsCopied ? t('common.copied') : t('form.pin.copy')}
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-secondary" onClick={handleRemoveLocation}>
                     {t('form.pin.remove')}
                   </button>
                 </>
