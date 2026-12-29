@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { runIntake } from '../agents/pipeline.js'
+import { runIntake, runReTriage } from '../agents/pipeline.js'
 import {
   receiveEvidence,
   sendEvidenceFile,
@@ -120,7 +120,7 @@ myRouter.post('/grievances', async (req, res) => {
 })
 
 // PATCH /api/my/grievances/:id — edit the citizen's own still-open complaint.
-myRouter.patch('/grievances/:id', (req, res) => {
+myRouter.patch('/grievances/:id', async (req, res) => {
   const grievance = ownedGrievance(req)
   if (grievance.status !== 'open') {
     throw new HttpError(400, 'Only open complaints can be edited.')
@@ -149,13 +149,17 @@ myRouter.patch('/grievances/:id', (req, res) => {
     updatedAt: now,
   })
 
-  const updated = addTimelineEvent(grievance.id, {
+  addTimelineEvent(grievance.id, {
     at: now,
     actor: 'Citizen',
     action: 'Complaint updated by citizen',
     note: 'The citizen edited the complaint details.',
     type: 'citizen',
   })
+
+  // Re-run policy assessment on the edited complaint so category/department
+  // and evidence release checks reflect the updated wording.
+  const updated = (await runReTriage(grievance.id)) ?? getGrievance(grievance.id)
 
   res.json({ data: toCitizenGrievance(updated) })
 })

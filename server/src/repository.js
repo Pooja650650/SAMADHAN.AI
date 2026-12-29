@@ -357,10 +357,21 @@ export function countOfficerApprovedResolutions() {
 }
 
 export function nextSequence() {
-  const row = db
+  const grievanceRow = db
     .prepare('SELECT MAX(CAST(substr(id, 10) AS INTEGER)) AS max FROM grievances')
     .get()
-  return Number(row.max ?? 1048) + 1
+  let maxSeq = Number(grievanceRow?.max ?? 1048)
+
+  // Also check the append-only audit_log so deleting the highest-numbered
+  // complaint never causes a new complaint to reuse an old ticket ID.
+  if (tableExists('audit_log')) {
+    const auditRow = db
+      .prepare('SELECT MAX(CAST(substr(grievance_id, 10) AS INTEGER)) AS max FROM audit_log')
+      .get()
+    maxSeq = Math.max(maxSeq, Number(auditRow?.max ?? 0))
+  }
+
+  return maxSeq + 1
 }
 
 export function createGrievance(data) {
@@ -436,8 +447,8 @@ export function deleteGrievance(id) {
     if (tableExists('notifications')) {
       db.prepare('DELETE FROM notifications WHERE grievance_id = ?').run(id)
     }
-    if (tableExists('timeline')) {
-      db.prepare('DELETE FROM timeline WHERE grievance_id = ?').run(id)
+    if (tableExists('timeline_events')) {
+      db.prepare('DELETE FROM timeline_events WHERE grievance_id = ?').run(id)
     }
     const result = db.prepare('DELETE FROM grievances WHERE id = ?').run(id)
     db.exec('COMMIT')
