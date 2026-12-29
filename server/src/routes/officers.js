@@ -5,6 +5,10 @@ import { getLookups } from '../data/lookupStore.js'
 import { HttpError } from '../errors.js'
 import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import {
+  dispatchEmailInBackground,
+  emailOfficerDepartmentAssigned,
+} from '../email/triggers.js'
+import {
   createUser,
   findUserByEmail,
   listOfficers,
@@ -114,6 +118,16 @@ officersRouter.post('/', (req, res) => {
     },
     { actor: 'HUMAN_OFFICER', provenance: NOTIFY_PROVENANCE.DIRECTORY },
   )
+  dispatchEmailInBackground(
+    emailOfficerDepartmentAssigned({
+      userId: user.id,
+      email: user.email,
+      departmentId,
+      departmentName: dept?.department_name ?? departmentId,
+      updated: false,
+      at: now,
+    }),
+  )
 
   // publicUser, so no password hash leaves the server. No session is created:
   // an admin provisions the account, the officer signs in themselves.
@@ -196,6 +210,7 @@ officersRouter.patch('/:id', (req, res) => {
 
   if (fields.departmentId) {
     const dept = getLookups()?.getDepartment?.(fields.departmentId)
+    const now = new Date().toISOString()
     notifyWithPolicy(
       {
         userId: outcome.updated.id,
@@ -203,9 +218,19 @@ officersRouter.patch('/:id', (req, res) => {
         title: 'Department updated',
         message: `Your account is now assigned to ${dept?.department_name ?? fields.departmentId}.`,
         type: 'assigned',
-        createdAt: new Date().toISOString(),
+        createdAt: now,
       },
       { actor: 'HUMAN_OFFICER', provenance: NOTIFY_PROVENANCE.DIRECTORY },
+    )
+    dispatchEmailInBackground(
+      emailOfficerDepartmentAssigned({
+        userId: outcome.updated.id,
+        email: outcome.updated.email,
+        departmentId: fields.departmentId,
+        departmentName: dept?.department_name ?? fields.departmentId,
+        updated: true,
+        at: now,
+      }),
     )
   }
 

@@ -1572,6 +1572,22 @@ export function listOfficerIdsByDepartment(departmentId) {
     .map((row) => row.id)
 }
 
+/** Officer contact records for a specific official department (no password hash). */
+export function listOfficersByDepartment(departmentId) {
+  if (!departmentId) return []
+  return db
+    .prepare(
+      "SELECT id, name, email, department_id FROM users WHERE role = 'officer' AND department_id = ? ORDER BY name ASC, id ASC",
+    )
+    .all(departmentId)
+    .map((row) => ({
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      departmentId: row.department_id,
+    }))
+}
+
 /**
  * Update an OFFICER's profile: name, email and department, and nothing else.
  *

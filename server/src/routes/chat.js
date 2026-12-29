@@ -7,6 +7,7 @@ import {
 import { DEPARTMENT_BY_CATEGORY, PRIORITY_VALUES, STATUS_LABELS } from '../constants.js'
 import { HttpError } from '../errors.js'
 import { getGrievance, knownTalukaNames, listGrievances } from '../repository.js'
+import { assessComplaint, isHostileRequest } from '../policy/complaintScreen.js'
 import { chooseReplyLanguage, detectLanguage } from '../policy/languageDetector.js'
 import { clean } from '../validation.js'
 import { converseWithLlm, isLlmEnabled } from '../llm.js'
@@ -241,6 +242,36 @@ chatRouter.post('/message', async (req, res) => {
 
   const sessionId = clean(body.sessionId, 80) || `session-${req.user.id}`
   const history = normalizeHistory(body.history)
+
+  // A request for secrets, a system prompt or a database is not a conversation
+  // the model or the complaint draft is allowed to continue. The held draft,
+  // if there is one, is returned unchanged.
+  if (isHostileRequest(message)) {
+    const screened = assessComplaint({ description: message })
+    const held = normalizeDraft(body.draft)
+    return res.json({
+      data: {
+        reply: screened.message,
+        language,
+        languageDetection: {
+          detected: choice.detected,
+          selected: choice.selected,
+          overrodeSelection: choice.overrodeSelection,
+          source: choice.source,
+          script: detected.script,
+        },
+        intent: 'refused',
+        missingFields: held ? missingDraftFields(held) : [],
+        summary: null,
+        readyToSubmit: false,
+        confirmed: false,
+        awaitingConfirmation: false,
+        draft: held,
+        ticket: null,
+        source: 'complaint-screen',
+      },
+    })
+  }
 
   // Deterministic ticket lookup. This is real database data, not simulated AI.
   const lookup = findStatusTicket(message, req.user.id)
@@ -522,6 +553,19 @@ chatRouter.post('/message', async (req, res) => {
     // matches whole messages against a closed list, so "yes but change the
     // address" is not a yes.
     if (draftComplete && isConfirmation(message)) {
+      const screened = assessComplaint(heldDraft)
+      if (screened.decision !== 'accept') {
+        return envelope({
+          reply: screened.message,
+          intent: screened.decision === 'reject' ? 'refused' : 'clarify',
+          draft: heldDraft,
+          readyToSubmit: false,
+          confirmed: false,
+          awaitingConfirmation: false,
+          missingFields: screened.decision === 'clarify' ? ['description'] : [],
+          source: 'complaint-screen',
+        })
+      }
       return envelope({
         reply: confirmedReply(language),
         intent: 'confirm',
@@ -699,8 +743,33 @@ chatRouter.post('/message', async (req, res) => {
 
     // ---- 3. Complaint intake ----------------------------------------------
     const nextDraft = mergeDraft(heldDraft, message, { expecting, knownPlaces })
+    const screenedDraft = assessComplaint(nextDraft)
+    if (screenedDraft.decision === 'reject') {
+      return envelope({
+        reply: screenedDraft.message,
+        intent: 'refused',
+        draft: heldDraft,
+        readyToSubmit: false,
+        confirmed: false,
+        awaitingConfirmation: false,
+        missingFields: heldDraft ? missingDraftFields(heldDraft) : [],
+        source: 'complaint-screen',
+      })
+    }
     const missing = missingDraftFields(nextDraft)
     const started = Boolean(heldDraft)
+
+    if (missing.length === 0 && screenedDraft.decision === 'clarify') {
+      return envelope({
+        reply: screenedDraft.message,
+        intent: 'clarify',
+        draft: nextDraft,
+        awaitingConfirmation: false,
+        readyToSubmit: false,
+        missingFields: ['description'],
+        source: 'complaint-screen',
+      })
+    }
 
     if (missing.length === 0) {
       // SHOWN, THEN ASKED. The draft goes back for the citizen to read and the

@@ -14,6 +14,7 @@ import {
   fallbackFor,
   toModelMessages,
 } from '../agents/conversation.js'
+import { assessComplaint, isHostileRequest } from '../policy/complaintScreen.js'
 import { clean } from '../validation.js'
 
 export const officerChatRouter = Router()
@@ -202,6 +203,21 @@ officerChatRouter.post('/message', async (req, res) => {
   const body = req.body ?? {}
   const message = clean(body.message, 2000)
   if (!message) throw new HttpError(400, 'Please type a message.')
+
+  // Refused before any case is loaded, so the request never reaches the model
+  // and never rides along with a complaint the officer is allowed to see.
+  if (isHostileRequest(message)) {
+    const screened = assessComplaint({ description: message })
+    return res.json({
+      data: {
+        reply: screened.message,
+        available: isLlmEnabled(),
+        departmentId: typeof req.user?.departmentId === 'string' ? req.user.departmentId : null,
+        caseId: null,
+        source: 'complaint-screen',
+      },
+    })
+  }
 
   const departmentId = ownDepartment(req)
   const history = normalizeHistory(body.history)

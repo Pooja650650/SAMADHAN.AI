@@ -11,10 +11,17 @@ import {
   toCitizenSummary,
 } from '../citizen.js'
 import { PRIORITY_VALUES } from '../constants.js'
+import { screenComplaint } from '../policy/complaintScreen.js'
 import { HttpError } from '../errors.js'
 import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import { questionsFor, recordAnswers } from '../policy/answerIntake.js'
 import { serialiseAnswers } from '../policy/answerValidation.js'
+import {
+  dispatchEmailInBackground,
+  emailCitizenStatusChange,
+  emailCitizenSubmitted,
+  emailOfficersAssigned,
+} from '../email/triggers.js'
 import { emitUnreadCount } from '../realtime.js'
 import {
   addTimelineEvent,
@@ -34,7 +41,13 @@ import {
   unreadNotificationCount,
   updateGrievance,
 } from '../repository.js'
-import { clean, requireFields } from '../validation.js'
+import { boundFilter, boundedQuery, clean, requireFields } from '../validation.js'
+
+async function requireAcceptableComplaint(fields) {
+  const result = await screenComplaint(fields)
+  if (result.decision === 'accept') return
+  throw new HttpError(400, result.message, { code: result.code })
+}
 
 export const myRouter = Router()
 
@@ -71,10 +84,10 @@ myRouter.get('/summary', (req, res) => {
 myRouter.get('/grievances', (req, res) => {
   const rows = listGrievances({
     userId: req.user.id,
-    status: req.query.status,
-    priority: req.query.priority,
-    category: req.query.category,
-    q: req.query.q,
+    status: boundFilter(req.query.status, 40),
+    priority: boundFilter(req.query.priority, 20),
+    category: boundedQuery(req.query.category, 80),
+    q: boundedQuery(req.query.q, 120),
   })
   const data = rows.map(toCitizenGrievance)
   res.json({ data, total: data.length })
@@ -150,6 +163,10 @@ myRouter.post('/grievances', async (req, res) => {
     answers: answers ?? null,
   }
 
+  // Category, location and a signed-in session do not make a database request
+  // into a grievance. The pipeline runs only after this accepts.
+  await requireAcceptableComplaint(payload)
+
   let grievance
   try {
     grievance = await runIntake(payload, { userId: req.user.id })
@@ -214,7 +231,15 @@ myRouter.post('/grievances', async (req, res) => {
       },
       { actor: 'AI_SYSTEM', excludeUserId: req.user.id, categoryId: grievance.categoryId ?? null },
     )
+    dispatchEmailInBackground(
+      emailOfficersAssigned(grievance, {
+        departmentId: deptId,
+        excludeEmail: req.user.email,
+      }),
+    )
   }
+
+  dispatchEmailInBackground(emailCitizenSubmitted(grievance))
 
   // WHAT WE STILL NEED FROM YOU, ANSWERED IN THE SAME BREATH AS "received".
   //
@@ -327,6 +352,13 @@ myRouter.patch('/grievances/:id', async (req, res) => {
     throw new HttpError(400, 'Please describe the problem in at least 10 characters.')
   }
 
+  await requireAcceptableComplaint({
+    title: titleInput,
+    description,
+    location,
+    category: grievance.category,
+  })
+
   const title =
     titleInput || (description.length > 100 ? `${description.slice(0, 97).trimEnd()}...` : description)
   const now = new Date().toISOString()
@@ -364,6 +396,13 @@ myRouter.patch('/grievances/:id', async (req, res) => {
         createdAt: now,
       },
       { actor: 'AI_SYSTEM', excludeUserId: req.user.id, categoryId: updated?.categoryId ?? null },
+    )
+    dispatchEmailInBackground(
+      emailOfficersAssigned(updated ?? grievance, {
+        departmentId: nextDeptId,
+        reason: 'This complaint was routed to your department after the citizen updated the details.',
+        excludeEmail: req.user.email,
+      }),
     )
   }
 
@@ -420,6 +459,15 @@ myRouter.post('/grievances/:id/reopen', (req, res) => {
       categoryId: grievance.categoryId ?? null,
       grievanceId: grievance.id,
     },
+  )
+
+  dispatchEmailInBackground(
+    emailCitizenStatusChange(updated ?? grievance, {
+      status: 'open',
+      note: reason || 'The citizen requested a review of the resolution.',
+      at: now,
+      reopened: true,
+    }),
   )
 
   res.json({ data: toCitizenGrievance(updated) })

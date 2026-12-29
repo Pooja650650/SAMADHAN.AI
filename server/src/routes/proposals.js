@@ -4,6 +4,11 @@ import { STATUS_LABELS } from '../constants.js'
 import { HttpError } from '../errors.js'
 import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import {
+  dispatchEmailInBackground,
+  emailCitizenRejected,
+  emailCitizenResolved,
+} from '../email/triggers.js'
+import {
   PROPOSAL_DECISIONS,
   PROPOSAL_DECISION_VALUES,
   DECISION_ACTIONS,
@@ -321,6 +326,22 @@ proposalsRouter.post(
           createdAt: at,
         },
         { actor: 'HUMAN_OFFICER', excludeUserId: req.user?.id ?? null, categoryId: updated.categoryId ?? null },
+      )
+      dispatchEmailInBackground(
+        emailCitizenResolved(updated, {
+          resolutionNote: state.proposedText ?? 'The drafted resolution was approved.',
+          resolvedAt: at,
+        }),
+      )
+    } else {
+      const rejectionReason =
+        clean(body.reason, 500) ||
+        'The proposed resolution was not approved during departmental review. Your complaint remains open for further action.'
+      dispatchEmailInBackground(
+        emailCitizenRejected(updated, {
+          reason: rejectionReason,
+          decidedAt: at,
+        }),
       )
     }
 

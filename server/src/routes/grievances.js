@@ -2,9 +2,17 @@ import { Router } from 'express'
 import { runIntake, runReTriage } from '../agents/pipeline.js'
 import { draftResolution } from '../agents/resolution.js'
 import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
+import { screenComplaint } from '../policy/complaintScreen.js'
+import { boundFilter, boundedQuery } from '../validation.js'
 import { getLookups } from '../data/lookupStore.js'
 import { HttpError } from '../errors.js'
 import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
+import {
+  dispatchEmailInBackground,
+  emailCitizenStatusChange,
+  emailCitizenSubmitted,
+  emailOfficersAssigned,
+} from '../email/triggers.js'
 import { traceUrl } from '../observability/langfuse.js'
 import { grievanceCompletable, summariseTasks } from '../policy/taskGraph.js'
 import {
@@ -41,10 +49,10 @@ function requireFields(body, fields) {
 // GET /api/grievances — list with optional filters.
 grievancesRouter.get('/', (req, res) => {
   const data = listGrievances({
-    status: req.query.status,
-    priority: req.query.priority,
-    category: req.query.category,
-    q: req.query.q,
+    status: boundFilter(req.query.status, 40),
+    priority: boundFilter(req.query.priority, 20),
+    category: boundedQuery(req.query.category, 80),
+    q: boundedQuery(req.query.q, 120),
   })
   res.json({ data, total: data.length })
 })
@@ -114,6 +122,12 @@ grievancesRouter.post('/', async (req, res) => {
     channel: clean(body.channel, 40) || 'Web',
   }
 
+  // Staff may file a short note. A request for secrets is still refused.
+  const screened = await screenComplaint(payload, { staffEntry: true })
+  if (screened.decision === 'reject') {
+    throw new HttpError(400, screened.message, { code: screened.code })
+  }
+
   const grievance = await runIntake(payload)
 
   notifyUsers(
@@ -141,7 +155,10 @@ grievancesRouter.post('/', async (req, res) => {
       },
       { actor: 'AI_SYSTEM', categoryId: grievance.categoryId ?? null },
     )
+    dispatchEmailInBackground(emailOfficersAssigned(grievance, { departmentId: deptId }))
   }
+
+  dispatchEmailInBackground(emailCitizenSubmitted(grievance))
 
   res.status(201).json({ data: grievance })
 })
@@ -242,6 +259,14 @@ grievancesRouter.patch('/:id/status', (req, res) => {
       { actor: 'HUMAN_OFFICER', excludeUserId: req.user?.id ?? null, categoryId: grievance.categoryId ?? null },
     )
   }
+
+  dispatchEmailInBackground(
+    emailCitizenStatusChange(updated ?? grievance, {
+      status,
+      note: updateNote,
+      at,
+    }),
+  )
 
   res.json({ data: updated })
 })
@@ -465,6 +490,12 @@ grievancesRouter.patch('/:id/category', (req, res) => {
         createdAt: now,
       },
       { actor: 'HUMAN_OFFICER', excludeUserId: req.user?.id ?? null, categoryId: category.category_id },
+    )
+    dispatchEmailInBackground(
+      emailOfficersAssigned(updated ?? grievance, {
+        departmentId,
+        reason: `An administrator classified this complaint as ${category.category_id} (${category.subcategory}) and assigned it to your department.`,
+      }),
     )
   }
 

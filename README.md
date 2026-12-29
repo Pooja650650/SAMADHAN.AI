@@ -760,6 +760,55 @@ Restart the API. The health endpoint reports `"llmEnabled": true`. If a model
 call fails or returns invalid JSON, the pipeline falls back to the rule engine,
 so the app keeps working.
 
+## Optional: SMTP email notifications (Nodemailer)
+
+SAMADHAN.AI sends automatic email notifications for citizen and officer workflow
+events using Nodemailer. Emails are **disabled safely** until `SMTP_HOST` is
+configured in `server/.env` (never committed to git).
+
+### Setup
+
+1. Copy `server/.env.example` to `server/.env` (if not already present).
+2. Add your SMTP credentials:
+
+```env
+SMTP_ENABLED=true
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=your-email@gmail.com
+SMTP_PASS=your-16-char-app-password
+SMTP_FROM="SAMADHAN.AI <your-email@gmail.com>"
+SMTP_TIMEOUT_MS=10000
+SMTP_REMINDER_HOURS=24
+SMTP_ACCEPTANCE_PENDING_MINUTES=30
+```
+
+For Gmail, enable 2-Step Verification and generate an **App Password** instead
+of using your account password. Mailtrap, Brevo, AWS SES, or a local Mailpit
+server also work.
+
+### Events that trigger emails
+
+- **Citizen:** complaint submitted (with ticket ID), accepted (`in-progress`),
+  pending/reopened (with status and real `dueAt` deadline), resolved, and
+  proposed resolution rejected (with reason).
+- **Officer:** new/updated complaint assigned, department assignment updates,
+  acceptance pending reminder (still `open` after
+  `SMTP_ACCEPTANCE_PENDING_MINUTES`), deadline reminders showing exact
+  remaining time computed from `dueAt`, and SLA overdue alerts.
+
+All email events are deduplicated in SQLite (`email_notifications` table,
+created lazily without changing `SCHEMA_VERSION`), and SMTP failures never block
+or break complaint API operations. Officer emails intentionally omit citizen
+contact details and full complaint descriptions; incident location is included
+only for assessed, non-sensitive, non-identity-hiding categories.
+
+Note: the existing `grievances` status list is `open`, `in-progress`,
+`resolved`, and `escalated` (there is no rejected grievance status). Citizen
+rejection emails fire when an officer rejects a drafted resolution proposal via
+`POST /api/proposals/:grievanceId/decision`.
+
 ## Citizen AI assistant
 
 The portal never invents AI answers, and the conversation is split so that the

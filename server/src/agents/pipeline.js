@@ -4,6 +4,7 @@ import { getLookups } from '../data/lookupStore.js'
 import { isLlmEnabled, triageWithLlm } from '../llm.js'
 import { observeDuplicates } from '../duplicatePolicy.js'
 import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
+import { dispatchEmailInBackground, emailOfficersDeadlineAlerts } from '../email/triggers.js'
 import { assessCaseBreachRisk, assessDepartmentDelay } from '../policy/riskModel.js'
 import {
   addTimelineEvent,
@@ -1368,7 +1369,12 @@ function sweep({ nowIso, now, lookups, escalated, trace, rootSpanId }) {
     console.warn(`[risk] department history unavailable: ${classifyError(error)}`)
   }
 
+  const sweepNowMs = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now()
   for (const grievance of listGrievances()) {
+    if (grievance.status !== 'resolved') {
+      dispatchEmailInBackground(emailOfficersDeadlineAlerts(grievance, { nowMs: sweepNowMs }))
+    }
+
     const assessment = assessGrievance(
       {
         title: grievance.title,

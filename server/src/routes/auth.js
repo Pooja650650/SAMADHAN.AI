@@ -21,6 +21,10 @@ import { clean, isValidEmail, normalizeEmail, requireFields } from '../validatio
 
 export const authRouter = Router()
 
+// Compared when no account matches, so a missing email costs the same scrypt
+// work as a wrong password. This string is not a password for any account.
+const LOGIN_EQUALIZER = hashPassword('samadhan-login-timing-equalizer')
+
 // POST /api/auth/register — public citizen registration.
 authRouter.post('/register', (req, res) => {
   const body = req.body ?? {}
@@ -62,8 +66,13 @@ authRouter.post('/login', (req, res) => {
   requireFields(body, ['email', 'password'])
 
   const email = normalizeEmail(body.email)
+  const password = String(body.password ?? '')
+  // Same ceiling as registration. A megabyte of text must not reach scrypt.
+  if (password.length > 200) throw new HttpError(400, 'Password is too long.')
+
   const user = findUserByEmail(email)
-  if (!user || !verifyPassword(body.password, user.passwordHash)) {
+  const matches = verifyPassword(password, user ? user.passwordHash : LOGIN_EQUALIZER)
+  if (!user || !matches) {
     throw new HttpError(401, 'Invalid email or password.')
   }
 
@@ -125,6 +134,7 @@ authRouter.patch('/password', requireAuth, (req, res) => {
   if (nextPassword.length < 8) {
     throw new HttpError(400, 'New password must be at least 8 characters long.')
   }
+  if (nextPassword.length > 200) throw new HttpError(400, 'Password is too long.')
 
   // Every previously issued token for this account dies with the old password,
   // including the one that made this request. Changing a password is how

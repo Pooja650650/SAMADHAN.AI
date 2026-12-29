@@ -32,6 +32,7 @@ const TEST_FAKE_SECRET_PREFIX = 'sk-lf-fake'
 
 /** Settings that must never be live during an automated test. */
 const TEST_ISOLATED_LANGFUSE = ['LANGFUSE_SECRET_KEY', 'LANGFUSE_PROJECT_ID', 'LANGFUSE_BASE_URL']
+const TEST_ISOLATED_SMTP = ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM']
 
 // .env is optional. If it does not exist, the defaults below are used.
 if (!isAutomatedTest) {
@@ -81,6 +82,10 @@ if (!isAutomatedTest) {
   if (typeof secret !== 'string' || !secret.startsWith(TEST_FAKE_SECRET_PREFIX)) {
     for (const key of TEST_ISOLATED_LANGFUSE) delete process.env[key]
   }
+
+  // Real SMTP credentials must never leak from a developer's shell or server/.env
+  // into automated tests, so no test can accidentally deliver real emails.
+  for (const key of TEST_ISOLATED_SMTP) delete process.env[key]
 }
 
 const rawDatabasePath = process.env.DATABASE_PATH ?? 'data/samadhan.db'
@@ -539,6 +544,31 @@ export const config = {
       'EVIDENCE_MAX_PER_COMPLAINT',
       process.env.EVIDENCE_MAX_PER_COMPLAINT,
       5,
+    ),
+  },
+  // Optional SMTP email notifications (Nodemailer).
+  //
+  // Disabled automatically when SMTP_HOST is empty or SMTP_ENABLED=false.
+  // Credentials live in server/.env (gitignored) and are stripped in tests.
+  smtp: {
+    enabled: String(process.env.SMTP_ENABLED ?? 'true').trim().toLowerCase() !== 'false',
+    host: (process.env.SMTP_HOST ?? '').trim(),
+    port: readPositiveInt('SMTP_PORT', process.env.SMTP_PORT, 587),
+    secure:
+      String(process.env.SMTP_SECURE ?? '').trim().toLowerCase() === 'true'
+        ? true
+        : String(process.env.SMTP_SECURE ?? '').trim().toLowerCase() === 'false'
+          ? false
+          : readPositiveInt('SMTP_PORT', process.env.SMTP_PORT, 587) === 465,
+    user: (process.env.SMTP_USER ?? '').trim(),
+    pass: process.env.SMTP_PASS ?? '',
+    from: (process.env.SMTP_FROM ?? '').trim(),
+    timeoutMs: readPositiveMs('SMTP_TIMEOUT_MS', process.env.SMTP_TIMEOUT_MS, 10_000),
+    reminderHours: readPositiveInt('SMTP_REMINDER_HOURS', process.env.SMTP_REMINDER_HOURS, 24),
+    acceptancePendingMinutes: readPositiveInt(
+      'SMTP_ACCEPTANCE_PENDING_MINUTES',
+      process.env.SMTP_ACCEPTANCE_PENDING_MINUTES,
+      30,
     ),
   },
   // Policy gate. The threshold is an ENGINEERING choice, not official policy,
