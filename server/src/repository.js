@@ -1019,6 +1019,87 @@ export function listOfficers(limit = 200) {
     .map(mapUser)
 }
 
+/**
+ * Update an OFFICER's profile: name, email and department, and nothing else.
+ *
+ * WHY THIS IS NOT A WIDENING OF updateUser(). That function is what the
+ * citizen-facing PATCH /api/auth/profile calls, and it deliberately has no
+ * branch for `role`, `email` or `department_id` - routes/officers.js:35 says
+ * so in as many words, because that absence is what stops a signed-in user
+ * moving themselves into a department or taking another account's address.
+ * Adding those branches there would put the capability one careless spread
+ * away from every authenticated caller. A separate function keeps it where
+ * only an admin route can reach it.
+ *
+ * ROLE IS IN THE WHERE CLAUSE: a citizen or admin id matches no row, so this
+ * cannot edit one however it is called.
+ *
+ * ONE TRANSACTION, with the email-uniqueness check INSIDE it. Checking first
+ * and writing afterwards would let two concurrent edits both pass the check
+ * and leave two accounts sharing an address.
+ *
+ * @param {string} userId
+ * @param {{name?: string, email?: string, departmentId?: string}} fields
+ * @returns {{updated: null|object, reason: null|'NOT_FOUND'|'EMAIL_TAKEN'}}
+ */
+export function updateOfficerProfile(userId, fields) {
+  const columns = []
+  const values = []
+
+  if (fields.name !== undefined) {
+    columns.push('name = ?')
+    values.push(fields.name)
+  }
+  if (fields.email !== undefined) {
+    columns.push('email = ?')
+    values.push(fields.email)
+  }
+  if (fields.departmentId !== undefined) {
+    columns.push('department_id = ?')
+    values.push(fields.departmentId)
+  }
+
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const row = db.prepare("SELECT id FROM users WHERE id = ? AND role = 'officer'").get(userId)
+    if (!row) {
+      db.exec('ROLLBACK')
+      return { updated: null, reason: 'NOT_FOUND' }
+    }
+
+    if (fields.email !== undefined) {
+      // Any OTHER account, whatever its role: email is unique across the whole
+      // table, so a clash with a citizen is still a clash.
+      const clash = db
+        .prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE AND id <> ?')
+        .get(fields.email, userId)
+      if (clash) {
+        db.exec('ROLLBACK')
+        return { updated: null, reason: 'EMAIL_TAKEN' }
+      }
+    }
+
+    if (columns.length > 0) {
+      columns.push('updated_at = ?')
+      values.push(new Date().toISOString())
+      db.prepare(`UPDATE users SET ${columns.join(', ')} WHERE id = ? AND role = 'officer'`).run(
+        ...values,
+        userId,
+      )
+    }
+
+    db.exec('COMMIT')
+    return { updated: findUserById(userId), reason: null }
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* the transaction is already resolved */
+    }
+    throw error
+  }
+}
+
 export function findUserByEmail(email) {
   return mapUser(
     db.prepare('SELECT * FROM users WHERE email = ? COLLATE NOCASE').get(String(email)),

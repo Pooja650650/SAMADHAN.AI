@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  BadgeCheck,
   CheckCircle2,
   KeyRound,
   Loader2,
@@ -15,10 +14,15 @@ import {
 } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
 import { useAuth } from '../context/useAuth'
-import { formatDate, getInitials } from '../utils/format'
+import { dateText } from '../i18n/relative.js'
+import { useLang } from '../i18n/useLang'
+import { getInitials } from '../utils/format'
 
+// Messages are held as dictionary KEYS and worded when rendered, so changing
+// language while one is on screen rewrites it rather than leaving it behind.
 export default function UserProfile() {
   const { user, updateProfile, changePassword, logout } = useAuth()
+  const { language, t } = useLang()
   const navigate = useNavigate()
 
   const [profile, setProfile] = useState({
@@ -45,16 +49,16 @@ export default function UserProfile() {
     setProfileNotice('')
 
     if (!profile.name.trim()) {
-      setProfileError('Your name cannot be empty.')
+      setProfileError('profile.nameEmpty')
       return
     }
 
     setSavingProfile(true)
     try {
       await updateProfile({ name: profile.name.trim(), phone: profile.phone.trim() })
-      setProfileNotice('Your profile has been updated.')
-    } catch (requestError) {
-      setProfileError(requestError.message ?? 'Could not update your profile.')
+      setProfileNotice('profile.updated')
+    } catch {
+      setProfileError('profile.updateError')
     } finally {
       setSavingProfile(false)
     }
@@ -66,11 +70,11 @@ export default function UserProfile() {
     setPasswordNotice('')
 
     if (passwords.newPassword.length < 8) {
-      setPasswordError('The new password must be at least 8 characters long.')
+      setPasswordError('profile.tooShort')
       return
     }
     if (passwords.newPassword !== passwords.confirmPassword) {
-      setPasswordError('The two new passwords do not match.')
+      setPasswordError('profile.mismatch')
       return
     }
 
@@ -81,9 +85,9 @@ export default function UserProfile() {
         newPassword: passwords.newPassword,
       })
       setPasswords({ currentPassword: '', newPassword: '', confirmPassword: '' })
-      setPasswordNotice('Your password has been changed.')
-    } catch (requestError) {
-      setPasswordError(requestError.message ?? 'Could not change your password.')
+      setPasswordNotice('profile.changed')
+    } catch {
+      setPasswordError('profile.changeError')
     } finally {
       setSavingPassword(false)
     }
@@ -97,17 +101,15 @@ export default function UserProfile() {
 
   return (
     <div className="page-stack">
-      <PageHeader
-        title="My profile"
-        subtitle="Manage your citizen account details and sign-in security."
-      >
+      <PageHeader title={t('profile.title')} subtitle={t('profile.subtitle')}>
         <button
           type="button"
           className="btn btn-secondary"
           onClick={handleLogout}
           disabled={loggingOut}
         >
-          <LogOut size={14} /> {loggingOut ? 'Signing out…' : 'Sign out'}
+          <LogOut size={16} aria-hidden="true" />{' '}
+          {loggingOut ? t('profile.signingOut') : t('nav.signOut')}
         </button>
       </PageHeader>
 
@@ -118,21 +120,10 @@ export default function UserProfile() {
         <div className="profile-hero-text">
           <h2>{user?.name}</h2>
           <p>{user?.email}</p>
-          <div className="profile-tags">
-            <span className="profile-tag">
-              <ShieldCheck size={12} /> Citizen account
-            </span>
-            <span className="profile-tag">
-              <BadgeCheck size={12} /> Verified session
-            </span>
-            <span className="profile-tag">
-              <UserRound size={12} /> {user?.role}
-            </span>
-          </div>
         </div>
         <div className="profile-hero-meta">
-          <span className="meta-label">Member since</span>
-          <strong>{formatDate(user?.createdAt)}</strong>
+          <span className="meta-label">{t('profile.memberSince')}</span>
+          <strong>{dateText(user?.createdAt, language)}</strong>
         </div>
       </section>
 
@@ -140,15 +131,15 @@ export default function UserProfile() {
         <section className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Account details</h2>
-              <p className="card-subtitle">Used on complaints you register</p>
+              <h2 className="card-title">{t('profile.details')}</h2>
+              <p className="card-subtitle">{t('profile.detailsHint')}</p>
             </div>
           </div>
           <form className="card-body" onSubmit={handleProfile}>
             <div className="form-field">
-              <label htmlFor="profile-name">Full name</label>
+              <label htmlFor="profile-name">{t('profile.name')}</label>
               <div className="profile-input">
-                <UserRound size={15} aria-hidden="true" />
+                <UserRound size={16} aria-hidden="true" />
                 <input
                   id="profile-name"
                   value={profile.name}
@@ -163,21 +154,26 @@ export default function UserProfile() {
             </div>
 
             <div className="form-field">
-              <label>Email address</label>
+              <label htmlFor="profile-email">{t('profile.email')}</label>
               <div className="profile-input readonly">
-                <Mail size={15} aria-hidden="true" />
-                <input value={user?.email ?? ''} readOnly />
-                <span className="profile-lock">Locked</span>
+                <Mail size={16} aria-hidden="true" />
+                <input
+                  id="profile-email"
+                  value={user?.email ?? ''}
+                  readOnly
+                  aria-describedby="profile-email-hint"
+                />
+                <span className="profile-lock">{t('profile.locked')}</span>
               </div>
-              <span className="form-hint">
-                Your email identifies your account and cannot be changed here.
+              <span className="form-hint" id="profile-email-hint">
+                {t('profile.emailHint')}
               </span>
             </div>
 
             <div className="form-field">
-              <label htmlFor="profile-phone">Phone number</label>
+              <label htmlFor="profile-phone">{t('profile.phone')}</label>
               <div className="profile-input">
-                <Phone size={15} aria-hidden="true" />
+                <Phone size={16} aria-hidden="true" />
                 <input
                   id="profile-phone"
                   value={profile.phone}
@@ -186,6 +182,7 @@ export default function UserProfile() {
                   }
                   maxLength={40}
                   autoComplete="tel"
+                  inputMode="tel"
                   placeholder="+91 98765 43210"
                 />
               </div>
@@ -193,19 +190,23 @@ export default function UserProfile() {
 
             {profileError && (
               <div className="form-error" role="alert">
-                <TriangleAlert size={14} /> {profileError}
+                <TriangleAlert size={16} aria-hidden="true" /> {t(profileError)}
               </div>
             )}
             {profileNotice && (
               <div className="inline-success" role="status">
-                <CheckCircle2 size={14} /> {profileNotice}
+                <CheckCircle2 size={16} aria-hidden="true" /> {t(profileNotice)}
               </div>
             )}
 
             <div className="form-actions">
               <button type="submit" className="btn btn-primary" disabled={savingProfile}>
-                {savingProfile ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
-                {savingProfile ? 'Saving…' : 'Save changes'}
+                {savingProfile ? (
+                  <Loader2 size={16} className="spin" aria-hidden="true" />
+                ) : (
+                  <Save size={16} aria-hidden="true" />
+                )}{' '}
+                {savingProfile ? t('common.saving') : t('common.save')}
               </button>
             </div>
           </form>
@@ -214,16 +215,13 @@ export default function UserProfile() {
         <section className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Change password</h2>
-              <p className="card-subtitle">Keep your ticket history private</p>
+              <h2 className="card-title">{t('profile.password')}</h2>
+              <p className="card-subtitle">{t('profile.passwordHint')}</p>
             </div>
-            <span className="profile-secure">
-              <KeyRound size={13} /> Scrypt protected
-            </span>
           </div>
           <form className="card-body" onSubmit={handlePassword}>
             <div className="form-field">
-              <label htmlFor="current-password">Current password</label>
+              <label htmlFor="current-password">{t('profile.current')}</label>
               <input
                 id="current-password"
                 type="password"
@@ -237,7 +235,7 @@ export default function UserProfile() {
             </div>
 
             <div className="form-field">
-              <label htmlFor="new-password">New password</label>
+              <label htmlFor="new-password">{t('profile.new')}</label>
               <input
                 id="new-password"
                 type="password"
@@ -248,12 +246,15 @@ export default function UserProfile() {
                 }
                 minLength={8}
                 required
+                aria-describedby="new-password-hint"
               />
-              <span className="form-hint">At least 8 characters.</span>
+              <span className="form-hint" id="new-password-hint">
+                {t('profile.min')}
+              </span>
             </div>
 
             <div className="form-field">
-              <label htmlFor="confirm-password">Confirm new password</label>
+              <label htmlFor="confirm-password">{t('profile.confirm')}</label>
               <input
                 id="confirm-password"
                 type="password"
@@ -268,19 +269,23 @@ export default function UserProfile() {
 
             {passwordError && (
               <div className="form-error" role="alert">
-                <TriangleAlert size={14} /> {passwordError}
+                <TriangleAlert size={16} aria-hidden="true" /> {t(passwordError)}
               </div>
             )}
             {passwordNotice && (
               <div className="inline-success" role="status">
-                <CheckCircle2 size={14} /> {passwordNotice}
+                <CheckCircle2 size={16} aria-hidden="true" /> {t(passwordNotice)}
               </div>
             )}
 
             <div className="form-actions">
               <button type="submit" className="btn btn-primary" disabled={savingPassword}>
-                {savingPassword ? <Loader2 size={14} className="spin" /> : <KeyRound size={14} />}
-                {savingPassword ? 'Updating…' : 'Update password'}
+                {savingPassword ? (
+                  <Loader2 size={16} className="spin" aria-hidden="true" />
+                ) : (
+                  <KeyRound size={16} aria-hidden="true" />
+                )}{' '}
+                {savingPassword ? t('profile.updatingPassword') : t('profile.update')}
               </button>
             </div>
           </form>
@@ -288,11 +293,9 @@ export default function UserProfile() {
       </div>
 
       <div className="info-callout">
-        <ShieldCheck size={17} aria-hidden="true" />
+        <ShieldCheck size={18} aria-hidden="true" />
         <p>
-          <strong>Your data stays private.</strong> Complaints are linked to your account, and
-          admin-only case data such as internal AI notes and officer assignments is never shown in
-          the citizen portal.
+          <strong>{t('profile.privateTitle')}</strong> {t('profile.private')}
         </p>
       </div>
     </div>

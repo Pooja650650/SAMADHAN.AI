@@ -232,28 +232,72 @@ function departmentGrievanceId(req, grievanceId) {
 // before. The restriction protects them, so it must never lock them out.
 // ---------------------------------------------------------------------------
 
-/** True when evidence for this complaint may be shown to an officer. */
-function evidenceIsReleasable(grievanceId) {
+/**
+ * WHY EVIDENCE WAS WITHHELD. Three different facts, told apart.
+ *
+ * All three withhold exactly as much as before - this changes no decision,
+ * only the explanation. The single message they used to share said "this
+ * category is restricted", which is TRUE for the first and FALSE for the other
+ * two: a case that was never assessed is not in a protected category, and a
+ * server whose official data has not loaded is not making a policy judgement
+ * at all. An operator chasing a missing photograph was being sent to look at
+ * the wrong thing.
+ *
+ * The codes are stable; the sentences are for people.
+ */
+export const EVIDENCE_WITHHELD = Object.freeze({
+  /** The official master marks this category sensitive or identity-hiding. */
+  RESTRICTED_CATEGORY: Object.freeze({
+    code: 'RESTRICTED_CATEGORY',
+    reason:
+      'This case is in a protected category, so its evidence is not released to officers.',
+  }),
+  /** The complaint carries no category id, so nothing is known about it. */
+  UNASSESSED: Object.freeze({
+    code: 'UNASSESSED',
+    reason:
+      'This case has not been assessed against the official category master, so its evidence is withheld until it has been.',
+  }),
+  /** The official master is not loaded in this process, so nothing can be checked. */
+  DATA_UNAVAILABLE: Object.freeze({
+    code: 'DATA_UNAVAILABLE',
+    reason:
+      'The official category data is not loaded on this server, so no evidence can be released until it is.',
+  }),
+})
+
+/**
+ * Why this complaint's evidence may not be shown, or null when it may.
+ *
+ * NULL MEANS RELEASABLE. Every other answer withholds, and each one withholds
+ * for a reason the caller can report accurately.
+ */
+function evidenceRelease(grievanceId) {
   const categoryId = getGrievanceCategoryId(grievanceId)
   // Never assessed against the official master: unknown, therefore withheld.
-  if (typeof categoryId !== 'string' || categoryId === '') return false
+  if (typeof categoryId !== 'string' || categoryId === '') return EVIDENCE_WITHHELD.UNASSESSED
 
   const lookups = getLookups()
   if (!lookups || lookups.ready !== true || typeof lookups.getPolicyFlags !== 'function') {
-    return false
+    return EVIDENCE_WITHHELD.DATA_UNAVAILABLE
   }
 
   let flags
   try {
     flags = lookups.getPolicyFlags(categoryId)
   } catch {
-    return false
+    // The lookups are loaded but this id could not be read from them. That is
+    // a fact about the DATA, not about the category's markings.
+    return EVIDENCE_WITHHELD.DATA_UNAVAILABLE
   }
-  if (!flags || typeof flags !== 'object') return false
+  // A category id the loaded master does not carry: the case names a category
+  // nothing can vouch for, which is the unassessed situation in substance.
+  if (!flags || typeof flags !== 'object') return EVIDENCE_WITHHELD.UNASSESSED
 
   // The two markings this withholds for. Anything other than an explicit
   // `false` is treated as set, so a missing or malformed flag withholds too.
-  return flags.sensitive !== true && flags.identityHiding !== true
+  if (flags.sensitive !== true && flags.identityHiding !== true) return null
+  return EVIDENCE_WITHHELD.RESTRICTED_CATEGORY
 }
 
 // GET /api/my-department/grievances/:id/evidence
@@ -267,14 +311,18 @@ function evidenceIsReleasable(grievanceId) {
 myDepartmentRouter.get('/grievances/:id/evidence', (req, res) => {
   const grievanceId = departmentGrievanceId(req, req.params.id)
 
-  if (!evidenceIsReleasable(grievanceId)) {
+  const withheld = evidenceRelease(grievanceId)
+  if (withheld !== null) {
     res.json({
       data: [],
       meta: {
         count: 0,
         grievanceId,
         restricted: true,
-        reason: 'This case is in a category whose evidence is not released to officers.',
+        // `restrictedCode` is additive and stable; `reason` is the sentence a
+        // person reads, and the two always describe the same branch.
+        restrictedCode: withheld.code,
+        reason: withheld.reason,
       },
     })
     return
@@ -297,9 +345,15 @@ myDepartmentRouter.get('/evidence/:evidenceId/file', async (req, res) => {
   //
   // UNKNOWN, FOREIGN AND RESTRICTED ALL ANSWER THE SAME WAY - see
   // refuseEvidence above.
+  //
+  // THE FILE ROUTE DELIBERATELY DOES NOT EXPLAIN ITSELF. The list route tells
+  // an officer why a case they already hold is withheld; this one answers a
+  // bare identifier, and three different refusals would let identifiers be
+  // sorted into "unknown", "someone else's" and "restricted" just by asking.
+  // One sentence, one status, whatever the reason.
   if (!row) throw refuseEvidence()
   if (getGrievanceDepartmentId(row.grievance_id) !== ownDepartment(req)) throw refuseEvidence()
-  if (!evidenceIsReleasable(row.grievance_id)) throw refuseEvidence()
+  if (evidenceRelease(row.grievance_id) !== null) throw refuseEvidence()
 
   await sendEvidenceFile(res, row)
 })

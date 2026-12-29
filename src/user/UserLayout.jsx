@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { api } from '../api/client'
 import { useAuth } from '../context/useAuth'
+import { useLang } from '../i18n/useLang'
+import { useDocumentLanguage } from '../i18n/useDocumentLanguage'
+import MobileTabBar from './MobileTabBar'
 import UserSidebar from './UserSidebar'
 import UserTopbar from './UserTopbar'
 
@@ -10,6 +13,11 @@ export default function UserLayout() {
   const [unread, setUnread] = useState(0)
   const location = useLocation()
   const { user } = useAuth()
+  const { language, t } = useLang()
+
+  // <html lang> follows the citizen's language here, and is put back to
+  // English when they leave - the admin and officer areas are English only.
+  useDocumentLanguage(language)
 
   const refreshUnread = useCallback(async () => {
     if (!user) return
@@ -38,6 +46,12 @@ export default function UserLayout() {
 
   return (
     <div className="app-shell user-shell">
+      {/* First focusable thing on the page: a keyboard or screen-reader user can
+          jump past the navigation straight to the content. */}
+      <a className="skip-link" href="#main-content">
+        {t('common.skip')}
+      </a>
+
       <UserSidebar
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
@@ -53,10 +67,12 @@ export default function UserLayout() {
 
       <div className="app-main">
         <UserTopbar onMenuClick={() => setSidebarOpen(true)} unread={unread} />
-        <main className="page-content">
+        <main className="page-content" id="main-content" tabIndex={-1}>
           <Outlet />
         </main>
       </div>
+
+      <MobileTabBar unread={unread} />
     </div>
   )
 }

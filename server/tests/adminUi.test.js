@@ -234,7 +234,13 @@ describe('role clarity: the login page and the shell tell the truth', () => {
       !code(login).includes('official admin credentials'),
       'officers have their own accounts',
     )
-    assert.match(login, /account their administrator created/)
+    // Sign-in is now two steps. Officers have their own entry, whose hint says
+    // the account is created by their administrator - the point this test has
+    // always made: officers do not use admin credentials.
+    const english = read('i18n', 'messages', 'en.js')
+    assert.match(login, /t\(`auth\.role\.\$\{entryId\}\.hint`\)/)
+    assert.match(english, /'auth\.role\.officer\.hint': 'Sign in with the account your administrator created for you\./)
+    assert.ok(!/admin credentials/i.test(english), 'officers do not use admin credentials')
   })
 
   it('NO ROLE IS CHOSEN OR SENT AT LOGIN', () => {

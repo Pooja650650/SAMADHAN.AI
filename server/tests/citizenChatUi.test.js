@@ -26,6 +26,11 @@ const read = (relative) => fs.readFileSync(path.join(frontend, relative), 'utf8'
 
 const chatbot = read(path.join('user', 'Chatbot.jsx'))
 const css = read('index.css')
+// Citizen-facing wording lives in the dictionaries; behaviour stays in the
+// component. Wording is asserted against these.
+const english = read(path.join('i18n', 'messages', 'en.js'))
+const hindi = read(path.join('i18n', 'messages', 'hi.js'))
+const marathi = read(path.join('i18n', 'messages', 'mr.js'))
 
 describe('M3-T3 UI: the language note is shown only when it means something', () => {
   it('it renders ONLY when the selection was actually overridden', () => {
@@ -40,20 +45,22 @@ describe('M3-T3 UI: the language note is shown only when it means something', ()
   })
 
   it('the note is written in the language that was DETECTED', () => {
-    assert.match(chatbot, /const LANGUAGE_NOTE = \{/)
-    const block = chatbot.slice(chatbot.indexOf('const LANGUAGE_NOTE'), chatbot.indexOf('let messageCounter'))
-    for (const key of ['en:', 'hi:', 'mr:']) {
-      assert.ok(block.includes(key), `${key} must have a note`)
+    for (const [name, source] of [['en', english], ['hi', hindi], ['mr', marathi]]) {
+      assert.match(source, new RegExp(`'chat\\.langNote\\.${name}':`), `${name} must have a note`)
     }
     // The Hindi and Marathi notes must really be in Devanagari, not English
     // text with a language key - that would be the bug this test exists for.
-    const devanagari = (block.match(/[ऀ-ॿ]/g) ?? []).length
-    assert.ok(devanagari > 40, `expected Devanagari text, found ${devanagari} characters`)
+    for (const [name, source] of [['hi', hindi], ['mr', marathi]]) {
+      const line = source.split('\n').find((row) => row.includes(`'chat.langNote.${name}'`)) ?? ''
+      const devanagari = (line.match(/[ऀ-ॿ]/g) ?? []).length
+      assert.ok(devanagari > 30, `${name}: expected Devanagari text, found ${devanagari} characters`)
+    }
   })
 
   it('it is keyed on the detected language, with a fallback', () => {
-    assert.match(chatbot, /LANGUAGE_NOTE\[message\.languageDetection\.detected\]/)
-    assert.match(chatbot, /\?\?\s*'Replying in the language you wrote in\.'/)
+    assert.match(chatbot, /isKnownKey\(`chat\.langNote\.\$\{detected\}`\)/)
+    assert.match(chatbot, /t\('chat\.langNote\.fallback'\)/)
+    assert.match(chatbot, /noteFor\(message\.languageDetection\.detected\)/)
   })
 
   it('THE SELECTOR IS MOVED TO MATCH, so the control cannot disagree with the reply', () => {
@@ -107,7 +114,8 @@ describe('M3-T3 UI: voice input', () => {
 
   it('a blocked microphone is explained, not swallowed', () => {
     assert.match(chatbot, /'not-allowed'/)
-    assert.match(chatbot, /You can still type your complaint/)
+    assert.match(chatbot, /t\('chat\.voice\.blocked'\)/)
+    assert.match(english, /You can still type your complaint/)
   })
 })
 
@@ -145,16 +153,27 @@ describe('INFO-B2: the citizen is not told the conversation goes to n8n', () => 
   it('and the replacement does not overclaim', () => {
     // The opposite failure would be just as bad: promising a model that may
     // not be connected, or a trained one that does not exist anywhere here.
-    assert.ok(!/trained model/i.test(assistant))
-    assert.ok(!/machine learning/i.test(assistant))
-    assert.ok(!/\bGPT\b/i.test(assistant))
-    assert.match(assistant, /never invents an answer/i)
+    for (const text of [assistant, chatbot, english]) {
+      assert.ok(!/trained model/i.test(text))
+      assert.ok(!/machine learning/i.test(text))
+      assert.ok(!/\bGPT\b/i.test(text))
+    }
+    assert.match(english, /never invents an answer/i)
+    assert.match(chatbot, /t\('chat\.honesty'\)/)
   })
 
-  it('the honest capability line is still there', () => {
-    // modelAvailable is reported separately from configured, and the header
-    // says which one the citizen has. That was already right.
-    assert.match(chatbot, /no AI model connected/i)
+  it('the honesty is kept; the developer wording is not', () => {
+    // "no AI model connected" was true and was jargon, and the panel under it
+    // told a citizen to edit server/.env. Honesty now sits where it matters:
+    // each reply says "AI assistant" only when a model actually wrote it, and
+    // a line under the message box says what the assistant does not do.
+    // Comments explain what was removed and may name it; only code and
+    // dictionary text reach a citizen.
+    const shown = (chatbot + english)
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+    assert.ok(!/no AI model connected/i.test(shown))
+    assert.ok(!/CHATBOT_WEBHOOK_URL|server\/\.env|restart the API|n8n/i.test(shown))
   })
 
   it('and the optional webhook is still documented for operators', () => {

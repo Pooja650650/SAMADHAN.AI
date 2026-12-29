@@ -191,9 +191,13 @@ describe('assessment: an ambiguous category still reaches the right department',
       deps,
       { now: at(1) },
     )
-    assert.equal(out.categoryMatchedOn, MATCHED_ON.AMBIGUOUS)
     assert.equal(out.categoryId, null)
     assert.equal(out.departmentId, null, 'D017 and D018 disagree, so nothing is routed')
+    // Refused rather than tied: C018 now wins this text outright on
+    // 'protection' and 'safety', words no other row carries, and is then
+    // refused because it is sensitive. No category, no department, same
+    // G4c human review - see the matching case in categoryResolver.test.js.
+    assert.equal(out.categoryMatchedOn, MATCHED_ON.NONE)
   })
 
   it('A RESOLVED CATEGORY STILL TAKES ITS DEPARTMENT FROM THE LOOKUPS', () => {

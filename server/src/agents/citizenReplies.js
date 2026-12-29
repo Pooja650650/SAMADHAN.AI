@@ -182,6 +182,12 @@ const GUIDANCE = [
       'how do i complain', 'how to complain', 'how to raise', 'file a complaint',
       'shikayat kaise', 'complaint kaise', 'takrar kashi', 'kaise karu',
       'शिकायत कैसे', 'कैसे दर्ज', 'तक्रार कशी', 'कशी नोंदवू',
+      // THE WORD 'PROCESS', IN ALL THREE LANGUAGES. A citizen asking
+      // "मेरी शिकायत की प्रक्रिया क्या है" is asking this question, and
+      // 'कैसे' does not appear in it - so it fell through to intake and was
+      // filed as a complaint. Measured, in both Hindi and Marathi.
+      'process', 'prakriya', 'procedure', 'kya process', 'process kya',
+      'प्रक्रिया', 'प्रकिया', 'कार्यप्रणाली', 'पद्धत', 'पद्धती',
     ],
     text: {
       en: 'Just describe the problem here in your own words. I will ask for anything still needed — where it is and what kind of problem — then show you the complaint to check before anything is filed.',
@@ -374,4 +380,274 @@ const DRAFT_LABELS = {
 
 export function draftLabels(language = 'en') {
   return pick(DRAFT_LABELS, language)
+}
+
+// ===========================================================================
+// THE CITIZEN'S OWN COMPLAINT HISTORY.
+//
+// Written sentences around numbers the route counted from the citizen's own
+// rows. NOTHING HERE INVENTS ANYTHING: every figure comes from the summaries
+// it is handed, and the two failure shapes - no complaints at all, and records
+// that could not be read - have their own honest sentences rather than an
+// empty list dressed up as an answer.
+// ===========================================================================
+
+/**
+ * Status names a citizen sees.
+ *
+ * MOVED HERE FROM routes/chat.js, where the same table was a local const used
+ * by the ticket reply. Two copies of a translation table is how the ticket
+ * reply and the history reply would eventually come to disagree about what
+ * 'in-progress' is called in Marathi.
+ */
+export const STATUS_LABELS_I18N = Object.freeze({
+  en: {
+    open: 'Open',
+    'in-progress': 'In progress',
+    resolved: 'Resolved',
+    escalated: 'Escalated',
+  },
+  hi: {
+    open: 'खुली',
+    'in-progress': 'प्रगति पर',
+    resolved: 'निस्तारित',
+    escalated: 'उच्च स्तर पर',
+  },
+  mr: {
+    open: 'खुली',
+    'in-progress': 'प्रगतीत',
+    resolved: 'निकाली',
+    escalated: 'वरिष्ठ स्तरावर',
+  },
+})
+
+/** The status name for one language, falling back to the raw value. */
+export function statusLabel(status, language = 'en') {
+  const table = STATUS_LABELS_I18N[language] ?? STATUS_LABELS_I18N.en
+  return Object.hasOwn(table, status) ? table[status] : String(status ?? '')
+}
+
+/** How many of the latest complaints are listed in the reply. */
+export const HISTORY_PREVIEW_SIZE = 5
+
+const HISTORY_EMPTY = {
+  en: 'You have not filed any complaints yet. Describe a civic problem here and I will prepare one for you to check.',
+  hi: 'आपने अभी तक कोई शिकायत दर्ज नहीं की है। यहाँ अपनी नागरिक समस्या बताइए, मैं आपके देखने के लिए शिकायत तैयार कर दूँगा।',
+  mr: 'तुम्ही अजून कोणतीही तक्रार नोंदवलेली नाही. इथे तुमची नागरी समस्या सांगा, मी तुम्हाला तपासण्यासाठी तक्रार तयार करेन.',
+}
+
+/** No complaints at all. Said plainly, never as an empty list. */
+export function emptyHistoryReply(language = 'en') {
+  return pick(HISTORY_EMPTY, language)
+}
+
+const HISTORY_UNAVAILABLE = {
+  en: 'I could not read your complaint records just now, so I cannot show them. Please try again in a moment, or open My Complaints.',
+  hi: 'मैं अभी आपके शिकायत रिकॉर्ड नहीं पढ़ पाया, इसलिए उन्हें दिखा नहीं सकता। कृपया थोड़ी देर बाद फिर कोशिश कीजिए, या "मेरी शिकायतें" खोलिए।',
+  mr: 'मी आत्ता तुमचे तक्रार रेकॉर्ड वाचू शकलो नाही, त्यामुळे ते दाखवू शकत नाही. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा, किंवा "माझ्या तक्रारी" उघडा.',
+}
+
+/**
+ * The records could not be read.
+ *
+ * A SEPARATE SENTENCE FROM "you have none", and that distinction is the point:
+ * a citizen told they have no complaints when the database merely failed has
+ * been told something false about their own case.
+ */
+export function historyUnavailableReply(language = 'en') {
+  return pick(HISTORY_UNAVAILABLE, language)
+}
+
+const HISTORY_OPENING = {
+  list: {
+    en: (n) => `You have ${n} ${n === 1 ? 'complaint' : 'complaints'} on record.`,
+    hi: (n) => `आपके खाते में ${n} शिकायत${n === 1 ? '' : 'ें'} दर्ज ${n === 1 ? 'है' : 'हैं'}।`,
+    mr: (n) => `तुमच्या खात्यात ${n} तक्रार${n === 1 ? '' : 'ी'} नोंदवलेली ${n === 1 ? 'आहे' : 'आहेत'}.`,
+  },
+  count: {
+    en: (n) => `You have filed ${n} ${n === 1 ? 'complaint' : 'complaints'} in total.`,
+    hi: (n) => `आपने कुल ${n} शिकायत${n === 1 ? '' : 'ें'} दर्ज की ${n === 1 ? 'है' : 'हैं'}।`,
+    mr: (n) => `तुम्ही एकूण ${n} तक्रार${n === 1 ? '' : 'ी'} नोंदवल्या आहेत.`,
+  },
+  status: {
+    en: (n) => `Here is where your ${n} ${n === 1 ? 'complaint' : 'complaints'} stand.`,
+    hi: (n) => `आपकी ${n} शिकायत${n === 1 ? '' : 'ों'} की स्थिति इस प्रकार है।`,
+    mr: (n) => `तुमच्या ${n} तक्रार${n === 1 ? 'ीची' : 'ींची'} स्थिती अशी आहे.`,
+  },
+}
+
+const HISTORY_ESCALATED_NOTE = {
+  en: (n) => `${n} of these ${n === 1 ? 'has' : 'have'} been escalated for priority review.`,
+  hi: (n) => `इनमें से ${n} को प्राथमिकता समीक्षा के लिए उच्च स्तर पर भेजा गया है।`,
+  mr: (n) => `यांपैकी ${n} प्राधान्य आढाव्यासाठी वरिष्ठ स्तरावर पाठवल${n === 1 ? 'ी' : '्या'} आहे${n === 1 ? '' : 'त'}.`,
+}
+
+/**
+ * WHAT "PENDING" MEANS, DEFINED ONCE.
+ *
+ * Everything a citizen would call unfinished. Mutually exclusive with
+ * 'resolved', so these four statuses partition the account and the pending
+ * figure can never overlap the resolved one.
+ */
+const PENDING_STATUSES = Object.freeze(['open', 'in-progress', 'escalated'])
+
+/**
+ * The pending sentence, which also says what the word covers.
+ *
+ * STATED RATHER THAN ASSUMED. "3 pending" invites the question "pending how?",
+ * and a citizen who counts their own open cases and gets a different number
+ * has been given a figure they cannot check. The three statuses are named.
+ */
+const HISTORY_PENDING = {
+  en: (n) =>
+    `${n} ${n === 1 ? 'is' : 'are'} still pending — that counts open, in progress and escalated complaints, and leaves out the resolved ones.`,
+  hi: (n) =>
+    `${n} अभी लंबित ${n === 1 ? 'है' : 'हैं'} — इसमें खुली, प्रगति पर और उच्च स्तर पर भेजी गई शिकायतें गिनी जाती हैं; निस्तारित नहीं।`,
+  mr: (n) =>
+    `${n} अजून प्रलंबित ${n === 1 ? 'आहे' : 'आहेत'} — यात खुल्या, प्रगतीत आणि वरिष्ठ स्तरावर पाठवलेल्या तक्रारी मोजल्या जातात; निकाली काढलेल्या नाहीत.`,
+}
+
+const HISTORY_LATEST = {
+  en: (n) => `Latest ${n}:`,
+  hi: (n) => `नवीनतम ${n}:`,
+  mr: (n) => `अलीकडील ${n}:`,
+}
+
+const HISTORY_MORE = {
+  en: (n) => `…and ${n} more. The full list is under My Complaints.`,
+  hi: (n) => `…और ${n} अन्य। पूरी सूची "मेरी शिकायतें" में है।`,
+  mr: (n) => `…आणि आणखी ${n}. संपूर्ण यादी "माझ्या तक्रारी" मध्ये आहे.`,
+}
+
+const HISTORY_FULL_LIST = {
+  en: 'The full list, with every update, is under My Complaints.',
+  hi: 'हर अपडेट के साथ पूरी सूची "मेरी शिकायतें" में है।',
+  mr: 'प्रत्येक अपडेटसह संपूर्ण यादी "माझ्या तक्रारी" मध्ये आहे.',
+}
+
+/**
+ * Count complaints by status, WITHOUT counting any of them twice.
+ *
+ * THE TRAP THIS AVOIDS. `escalated` is a DERIVED indicator, not a status:
+ * repository.js:214 sets it when the status is 'escalated' OR when an
+ * Escalation Agent event exists, and automatic escalation deliberately leaves
+ * the real status alone (decision D3). So a case can read 'open' and be
+ * escalated at the same time.
+ *
+ * Adding an 'escalated' bucket from the FLAG would therefore count such a case
+ * in two buckets and make the parts sum to more than the whole - a citizen
+ * reading "you have 3 complaints: 3 open, 1 escalated" is being told something
+ * that cannot be true.
+ *
+ * So the buckets come from the STATUS COLUMN ALONE and are mutually exclusive.
+ * The flag is reported separately, as an additional note, which is exactly how
+ * the admin table shows it (GrievanceTable.jsx:60 renders the escalated badge
+ * only as an addition to the status badge).
+ *
+ * @param {ReadonlyArray<{status: string, escalated?: boolean}>} summaries
+ */
+export function countByStatus(summaries) {
+  const rows = Array.isArray(summaries) ? summaries : []
+  const byStatus = new Map()
+  let escalatedFlag = 0
+
+  for (const row of rows) {
+    const status = typeof row?.status === 'string' && row.status !== '' ? row.status : 'open'
+    byStatus.set(status, (byStatus.get(status) ?? 0) + 1)
+    if (row?.escalated === true) escalatedFlag += 1
+  }
+
+  return {
+    total: rows.length,
+    byStatus,
+    /** Includes the rows whose status is already 'escalated'. */
+    escalatedFlag,
+    /** Escalated but NOT already counted in the 'escalated' status bucket. */
+    escalatedBeyondStatus: Math.max(0, escalatedFlag - (byStatus.get('escalated') ?? 0)),
+    /**
+     * EVERYTHING NOT YET RESOLVED, COUNTED ONCE.
+     *
+     * The one number a citizen asking "kitne pending hai" wants. It is the sum
+     * of the three unfinished STATUS buckets - never the escalated FLAG, which
+     * overlaps them: a case can read 'open' and be escalated at the same time,
+     * and adding the flag here would count it twice and make pending plus
+     * resolved exceed the total.
+     */
+    pending: PENDING_STATUSES.reduce((sum, status) => sum + (byStatus.get(status) ?? 0), 0),
+  }
+}
+
+/** "GRV-2026-1064 · Pipeline leakage · Water Supply · Water Board · Open" */
+function historyLine(summary, language) {
+  const parts = [
+    summary.id,
+    summary.title,
+    summary.category,
+    summary.department,
+    statusLabel(summary.status, language),
+  ]
+  return parts
+    .map((part) => (typeof part === 'string' ? part.trim() : ''))
+    .filter((part) => part !== '')
+    .join(' · ')
+}
+
+/**
+ * The whole answer to "show me my complaints", as one pre-wrap-safe string.
+ *
+ * @param {ReadonlyArray<object>} summaries toCitizenSummary() rows, this
+ *        citizen's own and nobody else's - the caller owns that guarantee.
+ * @param {'en'|'hi'|'mr'} language
+ * @param {'list'|'count'|'status'} kind which question was asked
+ */
+export function complaintHistoryReply(summaries, language = 'en', kind = 'list') {
+  const rows = Array.isArray(summaries) ? summaries : []
+  if (rows.length === 0) return emptyHistoryReply(language)
+
+  const counts = countByStatus(rows)
+  const opening = HISTORY_OPENING[kind] ?? HISTORY_OPENING.list
+  const lines = [pick(opening, language)(counts.total)]
+
+  // Mutually exclusive, in a fixed order so two identical accounts read alike.
+  const breakdown = ['resolved', 'in-progress', 'open', 'escalated']
+    .filter((status) => (counts.byStatus.get(status) ?? 0) > 0)
+    .map((status) => `${counts.byStatus.get(status)} ${statusLabel(status, language)}`)
+
+  // Any status the master does not know about, rather than dropping the row
+  // from a total it was already counted in.
+  for (const [status, count] of counts.byStatus) {
+    if (!['resolved', 'in-progress', 'open', 'escalated'].includes(status)) {
+      breakdown.push(`${count} ${statusLabel(status, language)}`)
+    }
+  }
+
+  if (breakdown.length > 0) lines.push(breakdown.join(' · '))
+
+  // The single figure the question usually asks for, after the breakdown it is
+  // derived from, so the citizen can check the arithmetic for themselves.
+  // Omitted when nothing is pending rather than printed as a zero.
+  if (counts.pending > 0) lines.push(pick(HISTORY_PENDING, language)(counts.pending))
+
+  if (counts.escalatedBeyondStatus > 0) {
+    lines.push(pick(HISTORY_ESCALATED_NOTE, language)(counts.escalatedBeyondStatus))
+  }
+
+  // Newest first. listGrievances already answers ORDER BY created_at DESC;
+  // sorting a copy here means this function tells the truth on its own.
+  const newestFirst = [...rows].sort((a, b) =>
+    String(b?.createdAt ?? '').localeCompare(String(a?.createdAt ?? '')),
+  )
+  const shown = newestFirst.slice(0, HISTORY_PREVIEW_SIZE)
+
+  lines.push('')
+  lines.push(pick(HISTORY_LATEST, language)(shown.length))
+  for (const summary of shown) lines.push(historyLine(summary, language))
+
+  const remaining = counts.total - shown.length
+  lines.push('')
+  lines.push(
+    remaining > 0 ? pick(HISTORY_MORE, language)(remaining) : pick(HISTORY_FULL_LIST, language),
+  )
+
+  return lines.join('\n')
 }

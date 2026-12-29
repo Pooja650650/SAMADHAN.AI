@@ -382,6 +382,20 @@ export const api = {
   // (routes/myDepartment.js), so passing one here would be ignored at best and
   // misleading at worst - it would read as though the page chose the scope.
   // The envelope is kept because `meta` carries total/hasMore for paging.
+  // Evidence on a case in the officer's OWN department.
+  //
+  // THE ENVELOPE IS KEPT, and that is the whole point of this wrapper. `meta`
+  // carries `restricted`, which the server sets for a sensitive or
+  // identity-hidden category: the data array is then empty for a reason, and
+  // an unwrapped array could not tell that apart from "nothing was attached".
+  //
+  // Reading a file is an authenticated request whose body becomes an object
+  // URL inside this tab. There is no address anyone could paste elsewhere.
+  listDepartmentEvidence: (grievanceId) =>
+    requestEnvelope(`/my-department/grievances/${encodeURIComponent(grievanceId)}/evidence`),
+  getDepartmentEvidenceBlob: (evidenceId) =>
+    requestBlob(`/my-department/evidence/${encodeURIComponent(evidenceId)}/file`),
+
   listMyDepartmentGrievances: (filters = {}) =>
     request(`/my-department/grievances${toQuery(filters)}`, { envelope: true }),
 
@@ -440,6 +454,11 @@ export const api = {
   // so the new officer signs in through the ordinary login.
   createOfficer: (payload) => request('/officers', { method: 'POST', body: payload }),
   listOfficers: () => request('/officers'),
+  // Name, email and department only. role, id and password are not fields the
+  // server reads from this body at all, so no spelling of them reaches the
+  // database. Admin-only by mount.
+  updateOfficer: (id, payload) =>
+    request(`/officers/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
 
   // Reference data, readable by any authenticated role. UNWRAPPED to the array.
   listDepartments: () => request('/departments'),

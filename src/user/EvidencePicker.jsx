@@ -1,6 +1,7 @@
 import { useId, useRef } from 'react'
 import { Camera, ImagePlus, Loader2, ShieldCheck, TriangleAlert, X } from 'lucide-react'
-import { ACCEPTED_INPUT_TYPES, ImagePreparationError, prepareImage } from '../utils/image'
+import { useLang } from '../i18n/useLang'
+import { ACCEPTED_INPUT_TYPES, imageErrorKey, prepareImage } from '../utils/image'
 import { STAGED_STATUS } from './evidenceStatus'
 
 // ---------------------------------------------------------------------------
@@ -33,6 +34,7 @@ export default function EvidencePicker({
   disabled = false,
   busy = false,
 }) {
+  const { t } = useLang()
   const galleryRef = useRef(null)
   const cameraRef = useRef(null)
   const describedBy = useId()
@@ -53,7 +55,7 @@ export default function EvidencePicker({
       name: file.name,
       status: STAGED_STATUS.PREPARING,
       progress: 0,
-      error: '',
+      errorKey: '',
       previewUrl: null,
       blob: null,
       mimeType: null,
@@ -81,13 +83,10 @@ export default function EvidencePicker({
           ),
         )
       } catch (caught) {
-        const message =
-          caught instanceof ImagePreparationError
-            ? caught.message
-            : 'That photo could not be prepared on this device.'
+        const errorKey = imageErrorKey(caught)
         onItemsChange((current) =>
           current.map((item) =>
-            item.key === key ? { ...item, status: STAGED_STATUS.FAILED, error: message } : item,
+            item.key === key ? { ...item, status: STAGED_STATUS.FAILED, errorKey } : item,
           ),
         )
       }
@@ -103,14 +102,12 @@ export default function EvidencePicker({
   }
 
   return (
-    <section className="evidence-picker" aria-label="Photographs (optional)">
+    <section className="evidence-picker" aria-label={t('evidence.section')}>
       <div className="evidence-picker-head">
         <div>
-          <p className="form-section-title">Photographs (optional)</p>
+          <p className="form-section-title">{t('evidence.section')}</p>
           <p className="evidence-hint" id={describedBy}>
-            Up to {maxFiles} photos. They are re-saved on your device before being sent, which
-            removes hidden data the camera stores in the file &mdash; including the place it was
-            taken. Your complaint can be submitted without any photo.
+            {t('evidence.hint', { max: maxFiles })}
           </p>
         </div>
       </div>
@@ -145,7 +142,7 @@ export default function EvidencePicker({
           onClick={() => galleryRef.current?.click()}
           disabled={disabled || atLimit}
         >
-          <ImagePlus size={14} aria-hidden="true" /> Choose photos
+          <ImagePlus size={16} aria-hidden="true" /> {t('evidence.choose')}
         </button>
         <button
           type="button"
@@ -153,21 +150,19 @@ export default function EvidencePicker({
           onClick={() => cameraRef.current?.click()}
           disabled={disabled || atLimit}
         >
-          <Camera size={14} aria-hidden="true" /> Take a photo
+          <Camera size={16} aria-hidden="true" /> {t('evidence.take')}
         </button>
-        <span className="evidence-count">
-          {items.length} of {maxFiles} selected
-        </span>
+        <span className="evidence-count">{t('evidence.count', { n: items.length, max: maxFiles })}</span>
       </div>
 
       {atLimit && (
         <p className="evidence-hint" role="status">
-          That is the maximum number of photos for one complaint. Remove one to choose another.
+          {t('evidence.atLimit')}
         </p>
       )}
 
       {items.length > 0 && (
-        <ul className="evidence-staged" aria-label="Selected photographs">
+        <ul className="evidence-staged" aria-label={t('evidence.selectedAria')}>
           {items.map((item) => (
             <li key={item.key} className={`evidence-staged-item is-${item.status}`}>
               <span className="evidence-thumb" aria-hidden="true">
@@ -180,17 +175,18 @@ export default function EvidencePicker({
 
               <span className="evidence-staged-text">
                 <strong>{item.name}</strong>
-                {item.status === STAGED_STATUS.PREPARING && <span>Preparing&hellip;</span>}
+                {item.status === STAGED_STATUS.PREPARING && <span>{t('evidence.preparing')}</span>}
                 {item.status === STAGED_STATUS.READY && (
-                  <span>{Math.round((item.bytes ?? 0) / 1024)} KB &middot; ready to send</span>
+                  <span>{t('evidence.ready', { kb: Math.round((item.bytes ?? 0) / 1024) })}</span>
                 )}
                 {item.status === STAGED_STATUS.UPLOADING && (
-                  <span>Sending&hellip; {Math.round((item.progress ?? 0) * 100)}%</span>
+                  <span>{t('evidence.sending', { pct: Math.round((item.progress ?? 0) * 100) })}</span>
                 )}
-                {item.status === STAGED_STATUS.DONE && <span>Attached</span>}
+                {item.status === STAGED_STATUS.DONE && <span>{t('evidence.attached')}</span>}
                 {item.status === STAGED_STATUS.FAILED && (
-                  <span className="evidence-staged-error">
-                    <TriangleAlert size={12} aria-hidden="true" /> {item.error}
+                  <span className="evidence-staged-error" role="alert">
+                    <TriangleAlert size={14} aria-hidden="true" />{' '}
+                    {t(item.errorKey || 'evidence.prepFailed')}
                   </span>
                 )}
               </span>
@@ -206,9 +202,9 @@ export default function EvidencePicker({
                   type="button"
                   className="icon-btn"
                   onClick={() => remove(item.key)}
-                  aria-label={`Remove ${item.name}`}
+                  aria-label={t('evidence.remove', { name: item.name })}
                 >
-                  <X size={14} aria-hidden="true" />
+                  <X size={16} aria-hidden="true" />
                 </button>
               )}
             </li>
@@ -217,9 +213,7 @@ export default function EvidencePicker({
       )}
 
       <p className="evidence-privacy">
-        <ShieldCheck size={13} aria-hidden="true" /> A photo is a record of what you saw. It is not
-        treated as proof that your complaint is true, and officers in the responsible department are
-        the only people who can open it.
+        <ShieldCheck size={14} aria-hidden="true" /> {t('evidence.privacy')}
       </p>
     </section>
   )

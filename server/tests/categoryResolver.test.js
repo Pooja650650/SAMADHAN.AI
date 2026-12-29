@@ -396,12 +396,19 @@ describe('categoryResolver: an ambiguous tie still names a shared department', (
 
   it('CANDIDATES THAT SPAN TWO DEPARTMENTS YIELD NO DEPARTMENT', () => {
     // C017 is D017 and C018 is D018. Routing either way would be a guess, so
-    // the answer is no department at all - the behaviour before this change.
+    // the answer is no department at all.
+    //
+    // HOW THIS TEXT IS REFUSED CHANGED; WHAT IT YIELDS DID NOT. It used to tie
+    // between the two rows. Now that a word only one row carries counts
+    // double, C018 wins outright on its own 'protection' and 'safety' - and is
+    // then refused by safety rule 2, because it is sensitive. Either way no
+    // category is chosen and no department is reported, which is the property
+    // this test exists to hold.
     const out = resolveText('A woman safety and child protection welfare concern.')
-    assert.equal(out.matchedOn, MATCHED_ON.AMBIGUOUS)
     assert.equal(out.categoryId, null)
-    assert.deepEqual([...out.candidates], ['C017', 'C018'])
     assert.equal(out.departmentId, null, 'disagreeing candidates must not be routed')
+    assert.equal(out.matchedOn, MATCHED_ON.NONE)
+    assert.deepEqual([...out.candidates], ['C018'], 'the refused candidate is still reported')
   })
 
   it('A RESOLVED CATEGORY IS COMPLETELY UNCHANGED', () => {
@@ -410,7 +417,12 @@ describe('categoryResolver: an ambiguous tie still names a shared department', (
     const out = resolveText('Water supply is irregular and the pressure is very low.')
     assert.equal(out.matchedOn, MATCHED_ON.KEYWORD)
     assert.equal(out.categoryId, 'C004')
-    assert.equal(out.confidence, 61)
+    // 65, not the 61 of the original scoring: 'irregular' is a word only C004
+    // carries, so the row now stands further clear of its two siblings. The
+    // number is provenance - assessment.js records it as
+    // categoryMatchConfidence and the policy gate does not read it - so the
+    // change is visible in audit output and nowhere else.
+    assert.equal(out.confidence, 65)
     assert.equal(out.departmentId, null)
   })
 
@@ -434,11 +446,30 @@ describe('categoryResolver: an ambiguous tie still names a shared department', (
   })
 
   it('the same holds for Public Health Services, where C030 is sensitive', () => {
+    // THIS TEXT IS NO LONGER AMBIGUOUS, AND SHOULD NOT BE. It says 'centre',
+    // which appears in C011's subcategory - 'Public health centre facility
+    // issue' - and in no other row. That is a real distinction and the
+    // resolver now makes it, so the complaint arrives WITH a category instead
+    // of being left for a human to assign. C030, the sensitive row, shares
+    // only the category name both rows carry.
     const out = resolveText('A public health services concern at the centre in our ward.')
-    assert.equal(out.matchedOn, MATCHED_ON.AMBIGUOUS)
-    assert.equal(out.categoryId, null)
-    assert.deepEqual([...out.candidates], ['C011', 'C030'])
-    assert.equal(out.departmentId, 'D004')
+    assert.equal(out.matchedOn, MATCHED_ON.KEYWORD)
+    assert.equal(out.categoryId, 'C011')
+    assert.equal(rowOf(out.categoryId).sensitive, false, 'and it is not the sensitive sibling')
+
+    // With nothing to tell the two rows apart, the shared department is still
+    // reported and no category is chosen - the branch this section is about.
+    // All THREE Public Health Services rows now tie, where this used to be
+    // C011 and C030 alone: 'service' and 'concern' no longer score, so C030
+    // stops being flattered by the filler in its own subcategory and C012
+    // stands exactly level with its two siblings. Every one of them is D004,
+    // so the department is still reported and C030, the sensitive row, still
+    // contributes it without ever being selected.
+    const vague = resolveText('A public health services matter in our ward.')
+    assert.equal(vague.categoryId, null)
+    assert.equal(vague.matchedOn, MATCHED_ON.AMBIGUOUS)
+    assert.deepEqual([...vague.candidates], ['C011', 'C012', 'C030'])
+    assert.equal(vague.departmentId, 'D004')
   })
 
   it('SAFETY RULE 2 IS UNTOUCHED: a sensitive row that wins outright is refused', () => {

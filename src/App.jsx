@@ -3,6 +3,7 @@ import RequireAuth from './auth/RequireAuth'
 import Layout from './components/Layout'
 import { AuthProvider } from './context/AuthContext'
 import { GrievanceProvider } from './context/GrievanceContext'
+import { LanguageProvider } from './i18n/LanguageContext'
 import Dashboard from './pages/Dashboard'
 import Grievances from './pages/Grievances'
 import GrievanceDetail from './pages/GrievanceDetail'
@@ -12,6 +13,7 @@ import Analytics from './pages/Analytics'
 import ReviewQueue from './pages/ReviewQueue'
 import OfficerManagement from './pages/OfficerManagement'
 import Login from './pages/auth/Login'
+import RoleSelect from './pages/auth/RoleSelect'
 import Register from './pages/auth/Register'
 import UserLayout from './user/UserLayout'
 import UserDashboard from './user/UserDashboard'
@@ -32,11 +34,16 @@ import OfficerProposals from './officer/OfficerProposals'
 
 export default function App() {
   return (
+    <LanguageProvider>
     <AuthProvider>
       <GrievanceProvider>
         <BrowserRouter>
           <Routes>
-            <Route path="login" element={<Login />} />
+            {/* Sign-in is two steps: choose how to enter (/login), then that
+                entry's form (/login/citizen | officer | admin). The choice is a
+                UI entry point only - the server decides the role. */}
+            <Route path="login" element={<RoleSelect />} />
+            <Route path="login/:role" element={<Login />} />
             <Route path="register" element={<Register />} />
 
             {/* Citizen portal — citizens can only reach their own complaints. */}
@@ -121,5 +128,6 @@ export default function App() {
         </BrowserRouter>
       </GrievanceProvider>
     </AuthProvider>
+    </LanguageProvider>
   )
 }

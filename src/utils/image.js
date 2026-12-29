@@ -43,11 +43,24 @@ const MAX_SCALE_STEPS = 3
 /** Types a citizen may choose. Mirrors the server's allowlist. */
 export const ACCEPTED_INPUT_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 
+/**
+ * `code` is what a screen translates; `message` stays English for logs and for
+ * anything that has no dictionary. Codes: read, fileRead, type, browser, size.
+ */
 export class ImagePreparationError extends Error {
-  constructor(message) {
+  constructor(message, code = 'read') {
     super(message)
     this.name = 'ImagePreparationError'
+    this.code = code
   }
+}
+
+/** Dictionary key for a preparation failure (src/i18n/messages). */
+export function imageErrorKey(error) {
+  const code = error instanceof ImagePreparationError ? error.code : ''
+  return ['read', 'fileRead', 'type', 'browser', 'size'].includes(code)
+    ? `image.error.${code}`
+    : 'evidence.prepFailed'
 }
 
 /** canvas.toBlob, as a promise. Resolves null when the encoder refuses. */
@@ -80,7 +93,7 @@ async function decode(file) {
     return await new Promise((resolve, reject) => {
       const image = new Image()
       image.onload = () => resolve(image)
-      image.onerror = () => reject(new ImagePreparationError('That image could not be read.'))
+      image.onerror = () => reject(new ImagePreparationError('That image could not be read.', 'read'))
       image.src = url
     })
   } finally {
@@ -106,24 +119,26 @@ function dimensionsOf(source) {
  */
 export async function prepareImage(file, { maxBytes, maxDimension = MAX_DIMENSION } = {}) {
   if (!file || typeof file.type !== 'string') {
-    throw new ImagePreparationError('That file could not be read.')
+    throw new ImagePreparationError('That file could not be read.', 'fileRead')
   }
   if (!ACCEPTED_INPUT_TYPES.includes(file.type)) {
-    throw new ImagePreparationError('Please choose a JPEG, PNG or WebP photo.')
+    throw new ImagePreparationError('Please choose a JPEG, PNG or WebP photo.', 'type')
   }
   if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
-    throw new ImagePreparationError('This browser cannot prepare photos for upload.')
+    throw new ImagePreparationError('This browser cannot prepare photos for upload.', 'browser')
   }
 
   const source = await decode(file)
   const original = dimensionsOf(source)
   if (!original.width || !original.height) {
-    throw new ImagePreparationError('That image could not be read.')
+    throw new ImagePreparationError('That image could not be read.', 'read')
   }
 
   const canvas = document.createElement('canvas')
   const context = canvas.getContext('2d')
-  if (!context) throw new ImagePreparationError('This browser cannot prepare photos for upload.')
+  if (!context) {
+    throw new ImagePreparationError('This browser cannot prepare photos for upload.', 'browser')
+  }
 
   let scale = Math.min(1, maxDimension / Math.max(original.width, original.height))
 
@@ -151,5 +166,6 @@ export async function prepareImage(file, { maxBytes, maxDimension = MAX_DIMENSIO
   if (typeof source.close === 'function') source.close()
   throw new ImagePreparationError(
     'That photo is too large to send even after being resized. Please choose another.',
+    'size',
   )
 }

@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Activity,
+  AlarmClock,
   ArrowRight,
   Building2,
+  CheckCircle2,
   ChevronRight,
   ClipboardList,
   Copy,
@@ -12,6 +14,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Sunrise,
   TriangleAlert,
   UserRound,
 } from 'lucide-react'
@@ -23,6 +26,7 @@ import StatCard from '../components/StatCard'
 import StatusBadge from '../components/StatusBadge'
 import { useAuth } from '../context/useAuth'
 import { getInitials } from '../utils/format'
+import { countNew, countOverdue, NEW_WINDOW_HOURS } from './departmentMetrics'
 import { useDepartmentName } from './useDepartmentName'
 
 // ---------------------------------------------------------------------------
@@ -221,6 +225,17 @@ export default function OfficerHome() {
       api.listMyDepartmentGrievances({ status: 'escalated', limit: 1 }).then((e) => e?.meta?.total),
     [],
   )
+  const resolved = useCallback(
+    () =>
+      api.listMyDepartmentGrievances({ status: 'resolved', limit: 1 }).then((e) => e?.meta?.total),
+    [],
+  )
+  // NEITHER OF THESE IS A STATUS, so neither can be asked of the server.
+  // Both are computed from a bounded page of real rows and report a floor -
+  // "12+" - rather than a confident total when that bound is reached. See
+  // departmentMetrics.js for why overdue has to scan three statuses.
+  const freshlyRaised = useCallback(() => countNew(), [])
+  const overdue = useCallback(() => countOverdue(), [])
   const duplicates = useCallback(
     () => api.getPendingDuplicates().then((response) => (Array.isArray(response) ? response.length : 0)),
     [],
@@ -237,6 +252,9 @@ export default function OfficerHome() {
   const openMetric = useMetric(open)
   const inProgressMetric = useMetric(inProgress)
   const escalatedMetric = useMetric(escalated)
+  const resolvedMetric = useMetric(resolved)
+  const newMetric = useMetric(freshlyRaised)
+  const overdueMetric = useMetric(overdue)
   const duplicatesMetric = useMetric(duplicates)
   const proposalsMetric = useMetric(proposals)
   const atRiskMetric = useMetric(atRisk)
@@ -281,6 +299,9 @@ export default function OfficerHome() {
     openMetric.retry()
     inProgressMetric.retry()
     escalatedMetric.retry()
+    resolvedMetric.retry()
+    newMetric.retry()
+    overdueMetric.retry()
     duplicatesMetric.retry()
     proposalsMetric.retry()
     atRiskMetric.retry()
@@ -425,6 +446,42 @@ export default function OfficerHome() {
               description="Escalated count could not be loaded."
               tone="red"
               metric={escalatedMetric}
+            />
+            {/*
+              NEW AND OVERDUE ARE DERIVED, NOT ASKED FOR. Neither is a status
+              the server can filter on, so both are counted from rows and may
+              report a floor such as "12+" when the scan hits its bound.
+            */}
+            <MetricCard
+              to="/officer/complaints"
+              icon={Sunrise}
+              label={`New (${NEW_WINDOW_HOURS}h)`}
+              hint="Raised in the last day"
+              description="Recent case count could not be loaded."
+              tone="violet"
+              metric={newMetric}
+            />
+            <MetricCard
+              to="/officer/complaints?status=resolved"
+              icon={CheckCircle2}
+              label="Resolved"
+              // NOT "closed": duplicateDecisionsUi.test.js forbids that word in
+              // officer copy, because a duplicate decision must never read as
+              // though a case had been shut. "Answered" is also the truer word
+              // - an approved resolution sends the citizen a reply.
+              hint="An answer has been sent to the citizen"
+              description="Resolved count could not be loaded."
+              tone="green"
+              metric={resolvedMetric}
+            />
+            <MetricCard
+              to="/officer/complaints"
+              icon={AlarmClock}
+              label="Overdue"
+              hint="Past the due date and still unresolved"
+              description="Overdue count could not be loaded."
+              tone="red"
+              metric={overdueMetric}
             />
           </div>
         </div>

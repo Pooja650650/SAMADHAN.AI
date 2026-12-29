@@ -36,13 +36,12 @@ export const LOCATION_STATES = Object.freeze({
 /** How long to wait for a fix before saying so. A phone indoors can be slow. */
 const TIMEOUT_MS = 15_000
 
-const MESSAGES = Object.freeze({
-  [LOCATION_STATES.DENIED]:
-    'Location permission was declined, so no location will be attached. You can still describe where the problem is in the address field.',
-  [LOCATION_STATES.TIMEOUT]:
-    'Your device did not return a location in time. You can try again, or just use the address field.',
-  [LOCATION_STATES.UNAVAILABLE]:
-    'This device or browser cannot provide a location. Please describe the place in the address field instead.',
+// Dictionary KEYS, not sentences: the hook knows nothing about language, and the
+// screen words each one in whichever language the citizen has chosen.
+const MESSAGE_KEYS = Object.freeze({
+  [LOCATION_STATES.DENIED]: 'evidence.location.denied',
+  [LOCATION_STATES.TIMEOUT]: 'evidence.location.timeout',
+  [LOCATION_STATES.UNAVAILABLE]: 'evidence.location.unavailable',
 })
 
 export function useEvidenceLocation() {
@@ -91,7 +90,7 @@ export function useEvidenceLocation() {
   return {
     state,
     location,
-    message: MESSAGES[state] ?? '',
+    messageKey: MESSAGE_KEYS[state] ?? '',
     canRetry: state === LOCATION_STATES.TIMEOUT || state === LOCATION_STATES.DENIED,
     request,
     clear,

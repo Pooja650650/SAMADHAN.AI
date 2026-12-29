@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import {
   ChevronLeft,
   ChevronRight,
+  Eye,
   Inbox,
   RefreshCw,
   Search,
@@ -14,6 +15,8 @@ import PriorityBadge from '../components/PriorityBadge'
 import SkeletonRows from '../components/SkeletonRows'
 import StatusBadge from '../components/StatusBadge'
 import { useAuth } from '../context/useAuth'
+import { isOverdue } from './departmentMetrics'
+import OfficerCaseDrawer from './OfficerCaseDrawer'
 import OfficerPageHeader from './OfficerPageHeader'
 import { useDepartmentName } from './useDepartmentName'
 
@@ -63,12 +66,10 @@ function showDate(value) {
     : parsed.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
-/** True only when a due date has genuinely passed and the case is still open. */
-function isOverdue(row) {
-  if (!row.dueAt || row.status === 'resolved') return false
-  const due = new Date(row.dueAt).getTime()
-  return Number.isFinite(due) && due < Date.now()
-}
+// `isOverdue` now lives in departmentMetrics.js, because the overview tile and
+// this table must agree on what "overdue" means. Two copies would eventually
+// disagree, and the first symptom would be a count that contradicts the list
+// it links to.
 
 export default function OfficerComplaints() {
   const { user } = useAuth()
@@ -98,6 +99,11 @@ export default function OfficerComplaints() {
   const [query, setQuery] = useState('')
   const [priority, setPriority] = useState('all')
   const [offset, setOffset] = useState(0)
+
+  // The case the officer asked to look at. Held as the ROW ITSELF, not as an
+  // id to fetch again: an officer has no endpoint that returns a single case,
+  // and the row already carries everything the server is willing to send.
+  const [openCase, setOpenCase] = useState(null)
 
   // THE LOADING STATE IS SET BY WHOEVER ASKED, NOT BY THE EFFECT.
   //
@@ -295,6 +301,9 @@ export default function OfficerComplaints() {
                       <th scope="col">Status</th>
                       <th scope="col">Raised</th>
                       <th scope="col">Due</th>
+                      <th scope="col">
+                        <span className="sr-only">Actions</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -317,6 +326,19 @@ export default function OfficerComplaints() {
                           <span className={isOverdue(row) ? 'officer-due-late' : undefined}>
                             {showDate(row.dueAt)}
                           </span>
+                        </td>
+                        <td data-label="Actions" className="officer-case-action">
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => setOpenCase(row)}
+                            // The reference is named for a screen reader, so a
+                            // list of identical "View case" buttons is still
+                            // navigable.
+                            aria-label={`View case ${row.id}`}
+                          >
+                            <Eye size={14} aria-hidden="true" /> View case
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -351,6 +373,17 @@ export default function OfficerComplaints() {
           )}
         </div>
       </section>
+
+      {/*
+        A decision taken in the drawer can change the case's status, so the
+        list behind it is re-read. The drawer stays open on the row it was
+        opened with; the refreshed status appears in the table underneath.
+      */}
+      <OfficerCaseDrawer
+        caseRow={openCase}
+        onClose={() => setOpenCase(null)}
+        onCaseChanged={load}
+      />
     </div>
   )
 }

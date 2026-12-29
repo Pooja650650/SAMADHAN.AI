@@ -355,9 +355,44 @@ const MARKER_AFTER = new Set(['in', 'at', 'near', 'around', 'outside', 'behind',
  * sentence, which is the exact failure this module exists to prevent. A
  * citizen has to name a place; a generic noun is not one.
  */
+// ---------------------------------------------------------------------------
+// A QUESTION IS NEVER AN ADDRESS.
+//
+// WHAT THIS CLOSES. 'mein' and 'in' are place markers, so the words beside
+// them were taken as the citizen's address - and in a QUESTION those words are
+// the question itself:
+//
+//   "Streetlight complaint kis department mein jayegi?" -> "kis department"
+//   "What does In Progress mean?"                       -> "Progress mean?"
+//
+// The first was the worse of the two: with a category, a description and an
+// "address", the draft was COMPLETE, so a citizen asking which department
+// handles streetlights was shown their own question and asked to confirm it
+// as a complaint.
+//
+// An interrogative word disqualifies the whole candidate rather than being
+// trimmed from it, because a phrase built around one is a question whatever
+// else it contains. Nothing here guesses a place - it only refuses one.
+// ---------------------------------------------------------------------------
+const INTERROGATIVE_PLACE_WORDS = new Set([
+  'kis', 'kisme', 'kismein', 'kaun', 'kaunsa', 'kaunse', 'kaunsi', 'konta', 'kontya',
+  'kuthe', 'kahan', 'kaha', 'kya', 'kaise', 'kitna', 'kitne', 'kitni', 'kiti',
+  'what', 'which', 'where', 'who', 'whom', 'whose', 'how', 'why', 'when',
+  'किस', 'कौन', 'कौनसा', 'कोणत्या', 'कुठे', 'कहाँ', 'कहां', 'क्या', 'कैसे', 'किती',
+])
+
 const GENERIC_PLACE_WORDS = new Set([
   'house', 'home', 'street', 'road', 'area', 'place', 'side', 'colony', 'building',
   'ghar', 'jagah', 'ilaka', 'parisar',
+  // ADMINISTRATIVE NOUNS AND STATUS WORDS. A citizen naming the department or
+  // the status of a case is not naming where they live.
+  'department', 'vibhag', 'vibhaag', 'office', 'karyalay', 'mahkama',
+  'progress', 'status', 'portal', 'system', 'app', 'website',
+  // ASKING WHAT A WORD MEANS IS NOT GIVING AN ADDRESS. "What does In Progress
+  // mean?" parsed as marker 'in' + "Progress mean?" and became a location.
+  'mean', 'means', 'meaning', 'matlab', 'arth', 'mhanje',
+  'विभाग', 'कार्यालय', 'खाते', 'प्रगति', 'प्रगती', 'स्थिति', 'स्थिती',
+  'मतलब', 'अर्थ', 'म्हणजे',
   'घर', 'जगह', 'इलाका', 'परिसर', 'भाग',
 ])
 
@@ -403,12 +438,15 @@ export function extractLocation(message, { knownPlaces = [] } = {}) {
   }
 
   // 2. A place marker. Devanagari and Roman, both orders.
+  const bare = (word) => word.toLowerCase().replace(/[.,!?;:]+$/g, '')
+
   const usable = (candidate) =>
     candidate.length > 0 &&
     // A generic noun is not an address, however it is marked.
-    !candidate.every((word) =>
-      GENERIC_PLACE_WORDS.has(word.toLowerCase().replace(/[.,!?;:]+$/g, '')),
-    )
+    !candidate.every((word) => GENERIC_PLACE_WORDS.has(bare(word))) &&
+    // AND A QUESTION IS NEVER ONE. See INTERROGATIVE_PLACE_WORDS: one such
+    // word anywhere in the candidate disqualifies all of it.
+    !candidate.some((word) => INTERROGATIVE_PLACE_WORDS.has(bare(word)))
 
   for (const [index, word] of lower.entries()) {
     if (MARKER_BEFORE.has(word) && index > 0) {

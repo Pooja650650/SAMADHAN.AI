@@ -858,6 +858,144 @@ describe('evidence API: evidence is withheld for restricted categories', () => {
     }
   })
 
+  // =========================================================================
+  // WHY it was withheld, told apart. Three facts, three answers.
+  // =========================================================================
+
+  it('A PROTECTED CATEGORY SAYS SO, and names itself as the reason', async () => {
+    const scene = await caseWithPhoto(SENSITIVE)
+    await withServer(async (base) => {
+      const body = await (
+        await send(base, `/api/my-department/grievances/${scene.grievanceId}/evidence`, {
+          token: scene.officer.token,
+        })
+      ).json()
+      assert.equal(body.meta.restricted, true)
+      assert.equal(body.meta.restrictedCode, 'RESTRICTED_CATEGORY')
+      assert.match(body.meta.reason, /protected category/i)
+      assert.deepEqual(body.data, [], 'nothing may be released')
+    })
+  })
+
+  it('AN UNASSESSED CASE SAYS SO, and does NOT claim to be a protected category', async () => {
+    // The single shared message used to say "this category is restricted",
+    // which is simply untrue here: the case is in no category at all, and an
+    // operator chasing a missing photograph was sent to look at the wrong
+    // thing entirely.
+    const scene = await caseWithPhoto(null)
+    await withServer(async (base) => {
+      const body = await (
+        await send(base, `/api/my-department/grievances/${scene.grievanceId}/evidence`, {
+          token: scene.officer.token,
+        })
+      ).json()
+      assert.equal(body.meta.restricted, true)
+      assert.equal(body.meta.restrictedCode, 'UNASSESSED')
+      assert.match(body.meta.reason, /not been assessed against the official category master/i)
+      assert.ok(
+        !/protected category/i.test(body.meta.reason),
+        'an unassessed case must not be described as a protected one',
+      )
+      assert.deepEqual(body.data, [])
+    })
+  })
+
+  it('A CATEGORY THE MASTER DOES NOT CARRY reads as unassessed, not as protected', async () => {
+    const scene = await caseWithPhoto('C-UNKNOWN')
+    await withServer(async (base) => {
+      const body = await (
+        await send(base, `/api/my-department/grievances/${scene.grievanceId}/evidence`, {
+          token: scene.officer.token,
+        })
+      ).json()
+      assert.equal(body.meta.restrictedCode, 'UNASSESSED')
+      assert.deepEqual(body.data, [])
+    })
+  })
+
+  it('UNLOADED OFFICIAL DATA SAYS SO, and blames the server rather than the case', async () => {
+    const scene = await caseWithPhoto(ORDINARY)
+    setLookups(null)
+    try {
+      await withServer(async (base) => {
+        const body = await (
+          await send(base, `/api/my-department/grievances/${scene.grievanceId}/evidence`, {
+            token: scene.officer.token,
+          })
+        ).json()
+        assert.equal(body.meta.restricted, true)
+        assert.equal(body.meta.restrictedCode, 'DATA_UNAVAILABLE')
+        assert.match(body.meta.reason, /official category data is not loaded/i)
+        assert.ok(
+          !/protected category/i.test(body.meta.reason),
+          'a loading problem must not be described as a policy decision',
+        )
+        assert.deepEqual(body.data, [])
+      })
+    } finally {
+      setLookups(LOOKUPS)
+    }
+  })
+
+  it('A RELEASABLE CASE CARRIES NO REASON AT ALL', async () => {
+    const scene = await caseWithPhoto(ORDINARY)
+    await withServer(async (base) => {
+      const body = await (
+        await send(base, `/api/my-department/grievances/${scene.grievanceId}/evidence`, {
+          token: scene.officer.token,
+        })
+      ).json()
+      assert.equal(body.meta.restricted, false)
+      assert.equal(body.meta.restrictedCode, undefined)
+      assert.equal(body.meta.reason, undefined)
+    })
+  })
+
+  it('THE FILE ROUTE STILL EXPLAINS NOTHING, whatever the branch', async () => {
+    // The list route answers about a case the officer already holds. This one
+    // answers a bare identifier, so three different refusals would let an
+    // officer sort identifiers by asking. One sentence, one status.
+    const restrictedScene = await caseWithPhoto(SENSITIVE)
+    const unassessedScene = await caseWithPhoto(null)
+
+    await withServer(async (base) => {
+      const answers = []
+      for (const id of [restrictedScene.evidenceId, unassessedScene.evidenceId]) {
+        const r = await send(base, `/api/my-department/evidence/${id}/file`, {
+          token: restrictedScene.officer.token,
+        })
+        answers.push({ status: r.status, body: await r.text() })
+      }
+      assert.equal(answers[0].status, 403)
+      assert.deepEqual(answers[1], answers[0], 'the two refusals must be identical')
+      for (const answer of answers) {
+        for (const leak of ['RESTRICTED_CATEGORY', 'UNASSESSED', 'DATA_UNAVAILABLE', 'EVD-']) {
+          assert.ok(!answer.body.includes(leak), `the refusal must not leak ${leak}`)
+        }
+      }
+    })
+  })
+
+  it('NOTHING WITHHELD BEFORE IS RELEASED NOW', async () => {
+    // The whole point of this change is that only the EXPLANATION moved.
+    for (const categoryId of [SENSITIVE, IDENTITY_HIDDEN, null, 'C-UNKNOWN']) {
+      const scene = await caseWithPhoto(categoryId)
+      await withServer(async (base) => {
+        const list = await send(
+          base,
+          `/api/my-department/grievances/${scene.grievanceId}/evidence`,
+          { token: scene.officer.token },
+        )
+        assert.deepEqual((await list.json()).data, [], `released for ${categoryId}`)
+
+        const file = await send(base, `/api/my-department/evidence/${scene.evidenceId}/file`, {
+          token: scene.officer.token,
+        })
+        assert.equal(file.status, 403, `file served for ${categoryId}`)
+      })
+    }
+  })
+
   it('an ordinary category is released as before', async () => {
     const scene = await caseWithPhoto(ORDINARY)
     await withServer(async (base) => {

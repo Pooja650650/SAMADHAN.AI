@@ -6,12 +6,14 @@ import {
   EyeOff,
   Mail,
   RefreshCw,
+  Pencil,
   ShieldCheck,
   TriangleAlert,
   UserPlus,
   Users,
 } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
+import ConfirmDialog from '../components/ConfirmDialog'
 import EmptyState from '../components/EmptyState'
 import { api } from '../api/client'
 import { formatDateTime } from '../utils/format'
@@ -66,6 +68,23 @@ export default function OfficerManagement() {
   const [submitting, setSubmitting] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
 
+  // ---------------------------------------------------------------------
+  // EDITING, NOT DELETING.
+  //
+  // An admin needs to fix a mistyped address and to move an officer between
+  // departments. Deleting an account is a different and far heavier thing -
+  // it is not offered here, deliberately.
+  //
+  // `editing` holds the officer being edited, so the form can show who it is
+  // about; `editForm` holds the values being typed.
+  // ---------------------------------------------------------------------
+  const [editing, setEditing] = useState(null)
+  const [editForm, setEditForm] = useState({ name: '', email: '', departmentId: '' })
+  const [editError, setEditError] = useState('')
+  const [editSaving, setEditSaving] = useState(false)
+  const [editNotice, setEditNotice] = useState(null)
+  const [pendingTransfer, setPendingTransfer] = useState(null)
+
   const loadOfficers = useCallback((announce = false) => {
     if (announce) {
       setRosterState('loading')
@@ -83,6 +102,91 @@ export default function OfficerManagement() {
         setRosterState('failed')
       })
   }, [])
+
+  /** Open the editor on one officer, prefilled with what they have now. */
+  const startEditing = useCallback((officer) => {
+    setEditing(officer)
+    setEditForm({
+      name: officer.name ?? '',
+      email: officer.email ?? '',
+      departmentId: officer.departmentId ?? '',
+    })
+    setEditError('')
+    setEditNotice(null)
+  }, [])
+
+  const cancelEditing = useCallback(() => {
+    setEditing(null)
+    setEditError('')
+  }, [])
+
+  /**
+   * Save the edit.
+   *
+   * ONLY WHAT CHANGED IS SENT. An unchanged email is left out of the request
+   * entirely, so re-saving a form cannot collide with the officer's own
+   * address and the server is never asked to re-validate a value nobody
+   * touched.
+   *
+   * THE SERVER DECIDES. A duplicate address and an unknown department are both
+   * refused there, against the official directory, and the sentence that comes
+   * back is shown as-is - a second copy of those rules in the browser would be
+   * the weaker of the two and would eventually disagree.
+   */
+  const saveEdit = useCallback(async () => {
+    if (!editing) return
+    const payload = {}
+    if (editForm.name.trim() !== (editing.name ?? '')) payload.name = editForm.name.trim()
+    if (editForm.email.trim().toLowerCase() !== (editing.email ?? '').toLowerCase()) {
+      payload.email = editForm.email.trim()
+    }
+    if (editForm.departmentId !== (editing.departmentId ?? '')) {
+      payload.departmentId = editForm.departmentId
+    }
+
+    if (Object.keys(payload).length === 0) {
+      setEditError('Nothing has changed yet.')
+      return
+    }
+
+    setEditSaving(true)
+    setEditError('')
+    try {
+      const updated = await api.updateOfficer(editing.id, payload)
+      setEditNotice({
+        tone: 'success',
+        text: `${updated?.name ?? editing.name}'s details were updated.`,
+      })
+      setEditing(null)
+      await loadOfficers()
+    } catch (caught) {
+      setEditError(caught?.message ?? 'The officer could not be updated.')
+    } finally {
+      setEditSaving(false)
+      setPendingTransfer(null)
+    }
+  }, [editing, editForm, loadOfficers])
+
+  /**
+   * Submitting the editor.
+   *
+   * A DEPARTMENT CHANGE IS CONFIRMED FIRST, and a name or email change is not.
+   * Moving an officer changes which cases they can open - immediately, on
+   * their next request - so it deserves to be read back before it happens.
+   * Correcting a spelling does not.
+   */
+  const submitEdit = useCallback(
+    (event) => {
+      event.preventDefault()
+      if (!editing) return
+      if (editForm.departmentId !== (editing.departmentId ?? '')) {
+        setPendingTransfer({ officer: editing, to: editForm.departmentId })
+        return
+      }
+      saveEdit()
+    },
+    [editing, editForm, saveEdit],
+  )
 
   const loadDepartments = useCallback((announce = false) => {
     if (announce) setDepartmentsState('loading')
@@ -427,6 +531,7 @@ export default function OfficerManagement() {
                       <th scope="col">Officer</th>
                       <th scope="col">Department</th>
                       <th scope="col">Created</th>
+                      <th scope="col" aria-label="Actions" />
                     </tr>
                   </thead>
                   <tbody>
@@ -448,15 +553,176 @@ export default function OfficerManagement() {
                         <td className="cell-muted">
                           {officer.createdAt ? formatDateTime(officer.createdAt) : 'Unknown'}
                         </td>
+                        <td>
+                          {/*
+                            btn-secondary + btn-sm, which is what index.css
+                            actually defines. Editing is an ordinary action and
+                            is styled as one - there is no destructive action
+                            on this screen.
+                          */}
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => startEditing(officer)}
+                          >
+                            <Pencil size={13} aria-hidden="true" /> Edit
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             )}
+
+            {/*
+              The outcome of the last edit, kept beside the roster it
+              describes rather than announced and lost.
+            */}
+            {editNotice && (
+              <div className="form-success" role="status" aria-live="polite">
+                <ShieldCheck size={14} aria-hidden="true" /> {editNotice.text}
+              </div>
+            )}
+
+            {/*
+              THE EDITOR, INLINE AND UNDER THE ROSTER IT BELONGS TO. A separate
+              modal would hide the table the admin is comparing against, and
+              this screen already keeps its create form in view beside the list.
+            */}
+            {editing && (
+              // auth-form is the class the create form beside this one uses;
+              // an invented class name renders an unstyled form.
+              <form className="auth-form" onSubmit={submitEdit} aria-label="Edit officer">
+                <h3 className="card-title">Editing {editing.name}</h3>
+                <p className="card-subtitle">
+                  The password, the account id and the officer role cannot be changed here.
+                </p>
+
+                <div className="form-field">
+                  <label htmlFor="edit-officer-name">Full name</label>
+                  <input
+                    id="edit-officer-name"
+                    value={editForm.name}
+                    maxLength={120}
+                    onChange={(event) =>
+                      setEditForm((current) => ({ ...current, name: event.target.value }))
+                    }
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="edit-officer-email">Email</label>
+                  <input
+                    id="edit-officer-email"
+                    type="email"
+                    value={editForm.email}
+                    maxLength={160}
+                    onChange={(event) =>
+                      setEditForm((current) => ({ ...current, email: event.target.value }))
+                    }
+                  />
+                  <p className="field-hint">This is the address they sign in with.</p>
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="edit-officer-department">Department</label>
+                  {/*
+                    THE SAME LIST THE CREATE FORM USES, loaded from the official
+                    department directory - never a list typed into this file.
+                    The server validates the id again on arrival.
+                  */}
+                  <select
+                    id="edit-officer-department"
+                    value={editForm.departmentId}
+                    disabled={departmentsState === 'loading' || departmentsUnavailable}
+                    onChange={(event) =>
+                      setEditForm((current) => ({ ...current, departmentId: event.target.value }))
+                    }
+                  >
+                    <option value="">
+                      {departmentsState === 'loading'
+                        ? 'Loading departments…'
+                        : departmentsUnavailable
+                          ? 'Departments unavailable'
+                          : 'Select a department'}
+                    </option>
+                    {departments.map((row) => (
+                      <option key={row.departmentId} value={row.departmentId}>
+                        {row.departmentId} — {row.department}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="field-hint">
+                    Moving an officer changes which cases they can open. No complaint is moved.
+                  </p>
+                </div>
+
+                {editError && (
+                  <p className="field-error" role="alert">
+                    {editError}
+                  </p>
+                )}
+
+                <div className="form-field">
+                  <button
+                    type="submit"
+                    className="btn btn-primary auth-submit"
+                    disabled={editSaving}
+                  >
+                    {editSaving ? 'Saving…' : 'Save changes'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary auth-submit"
+                    onClick={cancelEditing}
+                    disabled={editSaving}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </section>
       </div>
+
+      {/*
+        A DEPARTMENT CHANGE IS READ BACK BEFORE IT HAPPENS.
+        It is not destructive - no complaint moves, and nothing in the record
+        of what this officer has already decided changes - but it does change
+        WHICH CASES THEY CAN OPEN, from their very next request. That is worth
+        a sentence and a second press.
+      */}
+      <ConfirmDialog
+        open={Boolean(pendingTransfer)}
+        busy={editSaving}
+        title={`Move ${pendingTransfer?.officer?.name ?? 'this officer'} to another department?`}
+        consequence={
+          'From their next request they will see the new department’s cases and will no longer ' +
+          'be able to open the old department’s. No complaint is moved or closed, and every ' +
+          'decision they have already recorded keeps the department it was made in.'
+        }
+        detail={
+          pendingTransfer
+            ? [
+                pendingTransfer.officer.name,
+                pendingTransfer.officer.email,
+                `From: ${
+                  departmentName(pendingTransfer.officer.departmentId) ??
+                  pendingTransfer.officer.departmentId ??
+                  'No department'
+                }`,
+                `To: ${departmentName(pendingTransfer.to) ?? pendingTransfer.to ?? 'No department'}`,
+              ].join('\n')
+            : null
+        }
+        confirmLabel="Move officer"
+        cancelLabel="Keep department"
+        tone="primary"
+        onCancel={() => setPendingTransfer(null)}
+        onConfirm={saveEdit}
+      />
     </div>
   )
 }

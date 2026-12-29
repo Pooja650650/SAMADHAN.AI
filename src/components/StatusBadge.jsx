@@ -7,14 +7,17 @@ const TONE_BY_STATUS = {
   escalated: 'badge-escalated',
 }
 
-export default function StatusBadge({ status }) {
-  const label = STATUS_LABELS[status] ?? status
+// `label` is optional and exists for the citizen portal, which shows the status
+// in the citizen's own language and in plain words. The admin and officer
+// screens pass nothing and keep the English labels they always had.
+export default function StatusBadge({ status, label }) {
+  const text = label ?? STATUS_LABELS[status] ?? status
   const tone = TONE_BY_STATUS[status] ?? 'badge-open'
 
   return (
     <span className={`badge ${tone}`}>
       <span className="badge-dot" aria-hidden="true" />
-      {label}
+      {text}
     </span>
   )
 }

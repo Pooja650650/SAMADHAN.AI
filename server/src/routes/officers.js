@@ -3,7 +3,12 @@ import { Router } from 'express'
 import { ROLES, hashPassword, publicUser } from '../auth.js'
 import { getLookups } from '../data/lookupStore.js'
 import { HttpError } from '../errors.js'
-import { createUser, findUserByEmail, listOfficers } from '../repository.js'
+import {
+  createUser,
+  findUserByEmail,
+  listOfficers,
+  updateOfficerProfile,
+} from '../repository.js'
 import { clean, isValidEmail, normalizeEmail, requireFields } from '../validation.js'
 
 // ---------------------------------------------------------------------------
@@ -105,4 +110,75 @@ officersRouter.post('/', (req, res) => {
 officersRouter.get('/', (req, res) => {
   const data = listOfficers().map(publicUser)
   res.json({ data, meta: { count: data.length } })
+})
+
+// ---------------------------------------------------------------------------
+// PATCH /api/officers/:id - correct an officer's name, email or department.
+//
+// WHY AN ADMIN NEEDS THIS. An officer account was write-once: a mistyped email
+// meant the officer could never sign in and the account could only be
+// abandoned, and an officer who moved department had to be recreated.
+//
+// THREE FIELDS, AND THE REST ARE NOT FIELDS AT ALL. role, id, password and
+// created_at are never read from the body - not validated and rejected, simply
+// never looked at - so no spelling of them in a request can reach the database.
+// repository.updateOfficerProfile builds its own column list from the three
+// values below and carries `role = 'officer'` in its WHERE clause.
+//
+// THE DEPARTMENT IS VALIDATED AGAINST THE OFFICIAL DIRECTORY, through the same
+// requireKnownDepartment() that creation uses - never against a list in this
+// file. If the directory is not loaded the edit is refused rather than
+// accepting an id that might name nothing.
+//
+// WHAT A DEPARTMENT CHANGE DOES, AND DOES NOT DO. It updates one column in
+// `users`. It moves no complaint: nothing links an officer ACCOUNT to a
+// grievance - `assigned_to` is free text with no foreign key - and
+// duplicate_decisions.decided_department_id is a snapshot of where a decision
+// was made, which stays true for ever. What it DOES change, immediately, is
+// what the officer can see: requireAuth rebuilds req.user from a JOIN against
+// `users` on every request, so the next call they make is scoped to the new
+// department and can no longer reach the old one.
+// ---------------------------------------------------------------------------
+officersRouter.patch('/:id', (req, res) => {
+  const id = clean(req.params.id, 80)
+  if (!id) throw new HttpError(400, 'An officer id is required.')
+
+  const body = req.body ?? {}
+  const fields = {}
+
+  if (body.name !== undefined) {
+    const name = clean(body.name, 120)
+    if (!name) throw new HttpError(400, 'Name cannot be empty.')
+    fields.name = name
+  }
+
+  if (body.email !== undefined) {
+    const email = normalizeEmail(body.email)
+    if (!isValidEmail(email)) throw new HttpError(400, 'Please enter a valid email address.')
+    fields.email = email
+  }
+
+  if (body.departmentId !== undefined) {
+    const departmentId = clean(body.departmentId, 32)
+    if (!departmentId) throw new HttpError(400, 'A department is required.')
+    requireKnownDepartment(departmentId)
+    fields.departmentId = departmentId
+  }
+
+  if (Object.keys(fields).length === 0) {
+    throw new HttpError(400, 'Nothing to update. Send a name, an email or a department.')
+  }
+
+  const outcome = updateOfficerProfile(id, fields)
+
+  if (outcome.reason === 'NOT_FOUND') {
+    // Same sentence for a citizen id, an admin id and an id that does not
+    // exist, so this endpoint cannot be used to discover which accounts exist.
+    throw new HttpError(404, 'No officer account with that id.')
+  }
+  if (outcome.reason === 'EMAIL_TAKEN') {
+    throw new HttpError(409, 'Another account already uses this email address.')
+  }
+
+  res.json({ data: publicUser(outcome.updated) })
 })

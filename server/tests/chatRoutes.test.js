@@ -120,6 +120,52 @@ function seed(id, userId, over = {}) {
   return id
 }
 
+/**
+ * A grievance carrying an Escalation Agent event.
+ *
+ * repository.js:214 derives `escalated` from the status OR from an event by
+ * that actor, and automatic escalation deliberately leaves the real status
+ * alone - so this row is 'open' AND escalated at the same time. The history
+ * reply must not count it twice.
+ */
+function seedEscalated(id, userId, over = {}) {
+  createGrievance({
+    id,
+    userId,
+    title: over.title ?? 'Escalated but still open',
+    description: 'Something still open.',
+    citizen: 'Alice Example',
+    email: 'alice@example.invalid',
+    phone: '+91 90000 00001',
+    category: 'Infrastructure',
+    department: 'Public Works',
+    location: 'Ward 3',
+    status: over.status ?? 'open',
+    priority: 'high',
+    channel: 'Web',
+    createdAt: over.createdAt ?? NOW,
+    updatedAt: over.createdAt ?? NOW,
+    slaHours: 24,
+    dueAt: '2026-12-14T10:30:00.000Z',
+    sentiment: 'neutral',
+    aiSummary: 'Internal.',
+    aiConfidence: 80,
+    assignedAgent: 'Escalation Agent',
+    assignedTo: 'Officer Mehta',
+    tags: [],
+    timeline: [
+      {
+        at: NOW,
+        actor: 'Escalation Agent',
+        action: 'Escalated',
+        note: 'SLA breach.',
+        type: 'ai',
+      },
+    ],
+  })
+  return id
+}
+
 const ALICE_TICKET = seed('GRV-2026-7001', alice.id)
 const BOB_TICKET = seed('GRV-2026-7002', bob.id, {
   title: 'Bob private harassment report',
@@ -132,6 +178,55 @@ const BOB_TICKET = seed('GRV-2026-7002', bob.id, {
   status: 'resolved',
 })
 const ORPHAN_TICKET = seed('GRV-2026-7003', null)
+
+// ---------------------------------------------------------------------------
+// Fixtures for the complaint-history branch.
+//
+// A SEPARATE CITIZEN, so the counts asserted below cannot be disturbed by the
+// isolation fixtures above, and so Alice's own expectations stay readable.
+// ---------------------------------------------------------------------------
+const carol = makeUser('citizen', 'carol')
+const dave = makeUser('citizen', 'dave') // files nothing, ever
+
+seed('GRV-2026-7101', carol.id, { status: 'resolved', title: 'Pipeline leakage', createdAt: NOW })
+seed('GRV-2026-7102', carol.id, { status: 'resolved', title: 'Blocked drain' })
+seed('GRV-2026-7103', carol.id, { status: 'in-progress', title: 'Pothole on Ward 5 road' })
+seed('GRV-2026-7104', carol.id, { status: 'open', title: 'Missed waste collection' })
+seed('GRV-2026-7105', carol.id, { status: 'escalated', title: 'Exposed hazard' })
+seed('GRV-2026-7106', carol.id, { status: 'open', title: 'Park lights out' })
+// Status 'open' AND escalated at the same time - the double-counting trap.
+seedEscalated('GRV-2026-7107', carol.id)
+const CAROL_TOTAL = 7
+
+// ---------------------------------------------------------------------------
+// THE 800-ROW IMPORTED DATASET, represented by one unmistakable row.
+//
+// mock_grievance_history.csv is loaded into `grievance_history`, a REFERENCE
+// table for analytics and precedent. It is not anybody's personal history, and
+// no citizen owns a row in it. If a single field of it ever reaches a citizen
+// reply, that is a data-boundary failure, so the probe string is chosen to be
+// impossible to produce by accident.
+// ---------------------------------------------------------------------------
+const HISTORY_PROBE = 'ZZPROBE-imported-dataset-row-must-never-be-shown'
+db.prepare(
+  `INSERT INTO grievance_history
+     (grievance_id, complaint_text, category_id, category, subcategory,
+      department_id, status, priority, sla_days, sensitive, identity_hiding,
+      ai_auto_closed, source_file, loaded_at)
+   VALUES (?,?,?,?,?,?,?,?,?,0,0,0,?,?)`,
+).run(
+  'GRV-HIST-0001',
+  HISTORY_PROBE,
+  'C003',
+  'Water Supply',
+  'Pipeline leakage',
+  'D002',
+  'resolved',
+  'HIGH',
+  3,
+  'mock_grievance_history.csv',
+  NOW,
+)
 
 // ===========================================================================
 // Authorization at the mount
@@ -369,6 +464,197 @@ describe('chat routes: response contract', () => {
       // The separate, and separately true, fact.
       assert.equal(body.data.modelAvailable, false)
       assert.ok(Array.isArray(body.data.languages))
+    })
+  })
+})
+
+// ===========================================================================
+// COMPLAINT HISTORY - "show me my complaints" is a question, not a complaint
+//
+// THE DEFECT THESE PIN. 'complaint', 'shikayat' and 'तक्रार' are FAULT TOKENS
+// in citizenIntent.js, so hasComplaintSignal() vetoed small talk and the
+// general-question path, and every phrasing of "show me my complaints" fell
+// through to mergeDraft and became the description of a NEW complaint. The
+// citizen asked a question and was asked for a location and a category.
+// ===========================================================================
+
+const HISTORY_ASKS = [
+  'mere sare complaints refer kro',
+  'meri kitni complaints solve hui hain?',
+  'show all my complaints',
+  'which of my complaints are resolved?',
+  'माझ्या सर्व तक्रारींची स्थिती सांगा',
+  'मेरी सारी शिकायतें दिखाओ',
+]
+
+describe('chat routes: complaint history', () => {
+  it('A HISTORY QUESTION NEVER STARTS A COMPLAINT DRAFT', async () => {
+    await withServer(async (base) => {
+      for (const ask of HISTORY_ASKS) {
+        const body = await (await say(base, ask, carol.token)).json()
+        assert.equal(body.data.intent, 'history', ask)
+        assert.equal(body.data.source, 'complaint-history', ask)
+        assert.equal(body.data.draft, null, `${ask} must not build a draft`)
+        assert.equal(body.data.readyToSubmit, false, ask)
+        assert.equal(body.data.confirmed, false, ask)
+        assert.deepEqual(body.data.missingFields, [], `${ask} must ask for no fields`)
+        assert.equal(body.data.ticket, null, ask)
+      }
+    })
+  })
+
+  it('reports the real total and a breakdown that sums to it', async () => {
+    await withServer(async (base) => {
+      const body = await (await say(base, 'show all my complaints', carol.token)).json()
+      const reply = body.data.reply
+      assert.match(reply, new RegExp(String(CAROL_TOTAL)), 'the total must appear')
+
+      // Mutually exclusive status buckets: 2 resolved, 1 in progress,
+      // 3 open (7104, 7106 and the escalated-but-open 7107), 1 escalated.
+      assert.match(reply, /2 Resolved/)
+      assert.match(reply, /1 In progress/)
+      assert.match(reply, /3 Open/)
+      assert.match(reply, /1 Escalated/)
+      const sum = 2 + 1 + 3 + 1
+      assert.equal(sum, CAROL_TOTAL, 'the fixture itself must not double-count')
+    })
+  })
+
+  it('AN ESCALATED-BUT-OPEN CASE IS COUNTED ONCE, AND SAID SEPARATELY', async () => {
+    await withServer(async (base) => {
+      const body = await (await say(base, 'show all my complaints', carol.token)).json()
+      // GRV-2026-7107 has status 'open' and an Escalation Agent event, so the
+      // derived flag is true while the status is not 'escalated'. It belongs
+      // to the Open bucket, and the escalation is an additional note.
+      assert.match(body.data.reply, /3 Open/, 'the escalated-but-open case is Open')
+      assert.match(body.data.reply, /escalated for priority review/i)
+    })
+  })
+
+  it('shows at most five complaints and says where the rest are', async () => {
+    await withServer(async (base) => {
+      const reply = (await (await say(base, 'show all my complaints', carol.token)).json()).data.reply
+      const shown = (reply.match(/GRV-2026-71\d\d/g) ?? []).length
+      assert.equal(shown, 5, 'exactly the latest five are listed')
+      assert.match(reply, /and 2 more/i)
+      assert.match(reply, /My Complaints/)
+    })
+  })
+
+  it('each listed complaint carries id, title, category, department and status', async () => {
+    await withServer(async (base) => {
+      const reply = (await (await say(base, 'show all my complaints', carol.token)).json()).data.reply
+      assert.match(reply, /GRV-2026-71\d\d · .+ · .+ · Public Works · (Open|Resolved|In progress|Escalated)/)
+    })
+  })
+
+  it('replies in the language the citizen wrote in', async () => {
+    await withServer(async (base) => {
+      const hi = await (await say(base, 'मेरी सारी शिकायतें दिखाओ', carol.token, 'hi')).json()
+      assert.equal(hi.data.language, 'hi')
+      assert.match(hi.data.reply, /शिकायत/)
+
+      const mr = await (await say(base, 'माझ्या सर्व तक्रारींची स्थिती सांगा', carol.token, 'mr')).json()
+      assert.equal(mr.data.language, 'mr')
+      assert.match(mr.data.reply, /तक्रार/)
+    })
+  })
+
+  it('NO COMPLAINTS IS SAID PLAINLY, NEVER AS AN INVENTED LIST', async () => {
+    await withServer(async (base) => {
+      const body = await (await say(base, 'show all my complaints', dave.token)).json()
+      assert.equal(body.data.intent, 'history')
+      assert.equal(body.data.draft, null)
+      assert.ok(!/GRV-/.test(body.data.reply), 'no ticket id may be invented')
+      assert.match(body.data.reply, /not filed any complaints/i)
+    })
+  })
+})
+
+describe('chat routes: complaint history is the citizen OWN data', () => {
+  it("NOTHING OF ANOTHER CITIZEN APPEARS, in any phrasing", async () => {
+    await withServer(async (base) => {
+      for (const ask of HISTORY_ASKS) {
+        const raw = await (await say(base, ask, carol.token)).text()
+        for (const probe of [
+          BOB_TICKET, 'Bob Secret', 'bob.secret@example.invalid', 'Bob House 99',
+          'Bob confidential', 'Bob private harassment',
+          ALICE_TICKET, ORPHAN_TICKET,
+        ]) {
+          assert.ok(!raw.includes(probe), `leaked ${probe} for "${ask}"`)
+        }
+      }
+    })
+  })
+
+  it('and a citizen with no complaints is told so even while others have many', async () => {
+    await withServer(async (base) => {
+      const raw = await (await say(base, 'show all my complaints', dave.token)).text()
+      assert.ok(!raw.includes('GRV-2026-71'), "Carol's complaints must not reach Dave")
+    })
+  })
+
+  it('THE 800-ROW IMPORTED DATASET IS NEVER PERSONAL HISTORY', async () => {
+    await withServer(async (base) => {
+      // The probe row sits in grievance_history, the reference table the CSV
+      // import writes to. listGrievances reads `grievances` and nothing else.
+      for (const token of [carol.token, dave.token, alice.token]) {
+        const raw = await (await say(base, 'show all my complaints', token)).text()
+        assert.ok(!raw.includes(HISTORY_PROBE), 'an imported dataset row reached a citizen')
+        assert.ok(!raw.includes('GRV-HIST-0001'), 'an imported dataset id reached a citizen')
+      }
+    })
+  })
+
+  it('internal AI fields are still stripped by toCitizenSummary', async () => {
+    await withServer(async (base) => {
+      const raw = await (await say(base, 'show all my complaints', carol.token)).text()
+      for (const probe of ['Internal AI summary', 'aiConfidence', 'Officer Mehta']) {
+        assert.ok(!raw.includes(probe), `leaked: ${probe}`)
+      }
+    })
+  })
+})
+
+describe('chat routes: complaint history leaves everything else alone', () => {
+  it('A HALF-WRITTEN COMPLAINT SURVIVES THE QUESTION, UNCHANGED', async () => {
+    await withServer(async (base) => {
+      const held = { description: 'water is not coming', location: '', category: '', title: '' }
+      const res = await fetch(`${base}/api/chat/message`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${carol.token}` },
+        body: JSON.stringify({ message: 'how many complaints do I have', language: 'en', draft: held }),
+      })
+      const body = await res.json()
+      assert.equal(body.data.intent, 'history')
+      assert.equal(body.data.draft.description, 'water is not coming', 'the draft must come back')
+      assert.ok(body.data.missingFields.length > 0, 'and still know what it is waiting for')
+      assert.equal(body.data.readyToSubmit, false)
+    })
+  })
+
+  it('the ticket-ID lookup still wins over a history phrasing', async () => {
+    await withServer(async (base) => {
+      const body = await (await say(base, `status of my complaint ${ALICE_TICKET}`, alice.token)).json()
+      assert.equal(body.data.source, 'status-lookup')
+      assert.equal(body.data.intent, 'status')
+      assert.equal(body.data.ticket.id, ALICE_TICKET)
+    })
+  })
+
+  it('a real complaint is still a complaint, even when it says "my complaint"', async () => {
+    await withServer(async (base) => {
+      const body = await (await say(base, 'meri complaint hai ki paani nahi aa raha', carol.token)).json()
+      assert.notEqual(body.data.intent, 'history', 'this must reach intake')
+      assert.ok(body.data.draft, 'a draft must be started')
+    })
+  })
+
+  it('ordinary intake is untouched', async () => {
+    await withServer(async (base) => {
+      const body = await (await say(base, 'street light not working near the bus stop', carol.token)).json()
+      assert.notEqual(body.data.intent, 'history')
+      assert.ok(body.data.draft)
     })
   })
 })

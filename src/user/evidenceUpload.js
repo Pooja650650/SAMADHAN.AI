@@ -37,7 +37,7 @@ export async function uploadStagedEvidence({ grievanceId, items, location, onIte
   for (const item of items) {
     if (item.status !== STAGED_STATUS.READY || !item.blob) continue
 
-    onItemUpdate(item.key, { status: STAGED_STATUS.UPLOADING, progress: 0, error: '' })
+    onItemUpdate(item.key, { status: STAGED_STATUS.UPLOADING, progress: 0, errorKey: '' })
     try {
       await api.uploadMyEvidence({
         grievanceId,
@@ -51,10 +51,13 @@ export async function uploadStagedEvidence({ grievanceId, items, location, onIte
       })
       onItemUpdate(item.key, { status: STAGED_STATUS.DONE, progress: 1 })
       attached += 1
-    } catch (caught) {
+    } catch {
       onItemUpdate(item.key, {
         status: STAGED_STATUS.FAILED,
-        error: caught?.message ?? 'That photo could not be sent.',
+        // A dictionary KEY, not a sentence: the screen words it in the
+        // citizen's language. The server's own message is English and is
+        // deliberately not shown.
+        errorKey: 'evidence.sendFailed',
       })
       failed += 1
     }

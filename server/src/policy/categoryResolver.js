@@ -264,11 +264,64 @@ function matchExactRows(rows, values, field) {
  * appears in a single row carries a lot. Nothing is hardcoded, so the weights
  * adapt to whatever dataset is loaded.
  */
-function keywordMatch(rows, text) {
-  const tokens = tokenise(text)
-  if (tokens.size === 0) return unresolved(MATCHED_ON.NONE)
+/**
+ * How much more a DISTINCTIVE word counts than a shared one.
+ *
+ * WHY THIS EXISTS. Several official categories carry more than one row -
+ * 'Water Supply' is C003 pipeline leakage, C004 irregular water supply and
+ * C005 water quality concern - and all three share the category's own words.
+ * Scoring every word equally means the three can only ever tie, which leaves
+ * the complaint with no category at all.
+ *
+ * WHAT COUNTS AS DISTINCTIVE is narrow on purpose: a word in the row's
+ * SUBCATEGORY that is NOT also in its category name. 'leakage', 'irregular'
+ * and 'quality' are distinctive; 'water' and 'supply' are not, because they
+ * are the shared category and say nothing about which of the three rows is
+ * meant.
+ *
+ * IT BREAKS TIES WITH EVIDENCE, IT DOES NOT MANUFACTURE THEM. A text that
+ * says only "water supply" still matches all three rows equally, still ties,
+ * and still resolves to no category - exactly as before this weighting
+ * existed. Only a word the master itself uses to tell the rows apart can
+ * decide between them.
+ */
+export const SUBCATEGORY_WEIGHT = 2
 
-  const rowTokens = rows.map((row) => tokenise(`${row.category} ${row.subcategory}`))
+function keywordMatch(rows, text) {
+  // The MASTER is tokenised first, because it is what decides how the
+  // citizen's text may be tokenised: only a negation the master itself carries
+  // is treated as a distinct state rather than as emphasis.
+  //
+  // Kept apart so a token can be weighted by WHERE in the row it was found.
+  // The union is what rarity is still measured over, so the weighting changes
+  // which row wins, never how rare a word is considered to be.
+  const rowTokens = rows.map((row) => tokeniseMasterPhrase(`${row.category} ${row.subcategory}`))
+
+  // A word is DISTINCTIVE when it is in this row's subcategory and NOT in the
+  // category name the row's siblings all share. 'irregular' distinguishes
+  // C004; 'water' and 'supply' cannot, because they are the category itself.
+  //
+  // This is what keeps the weighting from manufacturing an answer: a text that
+  // says only "water supply" still matches all three rows equally and is still
+  // reported as ambiguous.
+  const rowDistinctiveTokens = rows.map((row) => {
+    const shared = tokeniseMasterPhrase(row.category)
+    const distinctive = new Set()
+    for (const token of tokeniseMasterPhrase(row.subcategory)) {
+      if (!shared.has(token)) distinctive.add(token)
+    }
+    return distinctive
+  })
+
+  const negatedVocabulary = new Set()
+  for (const set of rowTokens) {
+    for (const token of set) {
+      if (token.startsWith('not_')) negatedVocabulary.add(token)
+    }
+  }
+
+  const tokens = tokeniseText(text, negatedVocabulary)
+  if (tokens.size === 0) return unresolved(MATCHED_ON.NONE)
 
   // Document frequency across the master, for rarity weighting.
   const documentFrequency = new Map()
@@ -284,23 +337,43 @@ function keywordMatch(rows, text) {
     return Math.log(total / df) + 0.1 // floor keeps a universal token barely positive
   }
 
-  const scored = rows.map((row, index) => {
+  const everyRow = rows.map((row, index) => {
     let score = 0
     let matched = 0
     for (const token of rowTokens[index]) {
       if (!tokens.has(token)) continue
-      score += weightOf(token)
+      // A word that only this row's subcategory carries is better evidence
+      // than one from the category name, which every sibling row shares.
+      const distinctive = rowDistinctiveTokens[index].has(token)
+      score += weightOf(token) * (distinctive ? SUBCATEGORY_WEIGHT : 1)
       matched += 1
     }
     return { row, score, matched }
   })
+
+  // MIN_KEYWORD_TOKENS DECIDES WHO IS ELIGIBLE, NOT JUST WHO WINS.
+  //
+  // It used to be checked on the winner alone, which was equivalent while
+  // every token counted the same. It is not equivalent once a distinctive word
+  // counts double: one such word can now outscore a row that shares TWO words
+  // with the text, and the old check would then throw away the whole match
+  // rather than the one ineligible row. "The roads and infrastructure in our
+  // ward are in bad condition" lost both of its Roads rows that way, to a
+  // single-word match on 'condition'.
+  //
+  // A row that shares one word was never allowed to win, so excluding it
+  // earlier takes nothing away - it only stops it from suppressing a better
+  // candidate, and from standing in as the runner-up the margin is measured
+  // against.
+  const scored = everyRow.filter((entry) => entry.matched >= MIN_KEYWORD_TOKENS)
   scored.sort((a, b) => b.score - a.score)
+
+  if (scored.length === 0) return unresolved(MATCHED_ON.NONE)
 
   const best = scored[0]
   const runnerUp = scored[1]?.score ?? 0
 
   if (best.score < MIN_KEYWORD_SCORE) return unresolved(MATCHED_ON.NONE)
-  if (best.matched < MIN_KEYWORD_TOKENS) return unresolved(MATCHED_ON.NONE)
 
   // A tie, or anything close to one, is not a match.
   //
@@ -322,7 +395,18 @@ function keywordMatch(rows, text) {
   if (isSensitive(best.row)) return unresolved(MATCHED_ON.NONE, [idOf(best.row)])
 
   // Confidence grows with the margin: no runner-up at all scores highest.
-  const separation = runnerUp === 0 ? 1 : 1 - runnerUp / best.score
+  //
+  // It is measured against the closest OTHER ROW OF ANY KIND, not merely the
+  // closest eligible one. Eligibility decides who may be chosen; confidence
+  // reports how alone the chosen row stood, and a near-miss that shared a
+  // single strong word is still a reason to be less than certain. Measuring
+  // it over the eligible rows alone would report maximum confidence for every
+  // clean match, which says less than the old number did.
+  const closestOther = Math.max(
+    0,
+    ...everyRow.filter((entry) => entry.row !== best.row).map((entry) => entry.score),
+  )
+  const separation = closestOther === 0 ? 1 : 1 - closestOther / best.score
   const span = TIER_CONFIDENCE.KEYWORD_MAX - TIER_CONFIDENCE.KEYWORD_MIN
   const confidence = Math.round(TIER_CONFIDENCE.KEYWORD_MIN + span * clamp01(separation))
 
@@ -453,12 +537,206 @@ function normalise(value) {
  * and 'pothole' meet. That is a generic morphological rule, not knowledge of
  * any particular category.
  */
-function tokenise(value) {
+// ---------------------------------------------------------------------------
+// TOKENISATION, AND THE TWO THINGS IT HAS TO GET RIGHT.
+//
+// 1. A GENERIC WORD MUST NOT BEHAVE LIKE A RARE ONE. Rarity is measured
+//    against the master, and the master is a short list of official phrases -
+//    so an ordinary English word that happens to appear in exactly one of them
+//    is scored as if it were decisive. 'not' and 'working' occur only in
+//    'Streetlight not working', which is why a complaint reading "Garbage not
+//    collected" was resolving to STREET LIGHTING with confidence.
+//
+// 2. NEGATION CARRIES MEANING AND MUST NOT SIMPLY BE DELETED. Dropping 'not'
+//    would fix the first problem and introduce a worse one: "street light
+//    working" and "street light not working" would become the same complaint.
+//
+// Both are solved by BINDING a negation to the word it negates - 'not working'
+// becomes the single token `not_working` - rather than scoring either half
+// alone. The master's own phrase tokenises the same way, so:
+//
+//    "street light not working"      -> street, light, not_working   -> C009
+//    "street light working"          -> street, light, working       -> no match
+//    "garbage has not been collected"-> garbage, not_collected, ...  -> no match
+//
+// The negation is preserved, the generic word stops deciding anything, and the
+// distinction between the positive and negative phrasing survives.
+// ---------------------------------------------------------------------------
+
+/**
+ * Words that negate the word after them.
+ *
+ * Short ones matter here even though MIN_TOKEN_LENGTH would discard them:
+ * binding happens before the length filter, because 'no supply' negates
+ * exactly as much as 'not supplied' does.
+ */
+const NEGATIONS = new Set(['not', 'no', 'never', 'without', 'non', 'nor'])
+
+/**
+ * Words a negation looks THROUGH to find what is actually being negated.
+ *
+ * "has not been working" negates 'working', not 'been'. Without this the bound
+ * token would be `not_been`, which appears in no master row and would quietly
+ * undo the whole mechanism.
+ */
+const NEGATION_SKIPS = new Set([
+  'been', 'being', 'are', 'was', 'were', 'has', 'have', 'had',
+  'get', 'got', 'yet', 'still', 'any', 'even', 'the',
+])
+
+/**
+ * Words that say nothing about WHICH problem is being reported.
+ *
+ * Every one of these appears in the master, so each carries an
+ * inverse-document-frequency weight that it has not earned: 'concern' is in
+ * four rows, 'service' in several, and a citizen writing "please look into
+ * this concern" has said nothing about their complaint at all. They are
+ * dropped from BOTH sides of the comparison, so no row is advantaged by
+ * containing one.
+ *
+ * Deliberately short and deliberately not about any subject matter: a word is
+ * listed here only when it would be filler in any complaint whatsoever.
+ */
+const NON_DISCRIMINATING = new Set([
+  'concern', 'issue', 'problem', 'matter', 'request', 'complaint', 'complain',
+  'please', 'kindly', 'regarding', 'related', 'general', 'other', 'another',
+  'area', 'near', 'our', 'their', 'this', 'that', 'there', 'here',
+  'service', 'services', 'facility', 'facilities',
+])
+
+/**
+ * Purely grammatical words, which join other words rather than mean anything.
+ *
+ * 'and' is the single most common token in the official master - it is in
+ * TWELVE of the thirty rows, more than any real word - purely because the
+ * categories are named 'Street Lighting and Electricity', 'Sanitation and
+ * Waste' and so on. A citizen writing "...for a week and the bins are
+ * overflowing" was therefore handing every one of those rows a match, and
+ * supplying the second matching token that MIN_KEYWORD_TOKENS asks for. That
+ * is how a GARBAGE complaint came to tie between the two STREET LIGHTING
+ * rows and be reported under their department.
+ *
+ * Only words with no subject matter at all belong here. Nothing in this list
+ * could ever name a civic problem, so dropping it from both sides of the
+ * comparison cannot lose a real signal.
+ */
+const FUNCTION_WORDS = new Set([
+  'and', 'but', 'nor', 'for', 'with', 'from', 'into', 'onto', 'than', 'then',
+  'the', 'these', 'those', 'they', 'them', 'his', 'her', 'its', 'your',
+  'was', 'were', 'been', 'being', 'are', 'has', 'have', 'had',
+  'will', 'would', 'should', 'could', 'can', 'about', 'since', 'when',
+  'where', 'which', 'who', 'what', 'why', 'how', 'also', 'very', 'too',
+  'now', 'again', 'because', 'every', 'some', 'any', 'all',
+])
+
+/** A single word reduced to its scoring form, or null when it cannot score. */
+function stemOf(word) {
+  if (word.length < MIN_TOKEN_LENGTH) return null
+  if (FUNCTION_WORDS.has(word)) return null
+  if (NON_DISCRIMINATING.has(word)) return null
+  const stem = word.length > MIN_TOKEN_LENGTH && word.endsWith('s') ? word.slice(0, -1) : word
+  // The singular form may itself be filler: 'services' -> 'service'.
+  return NON_DISCRIMINATING.has(stem) ? null : stem
+}
+
+/**
+ * The word a negation actually negates, or null.
+ *
+ * "has not been working" negates 'working'; the auxiliaries in between are
+ * looked through. Returns the index as well, so the caller can skip ahead.
+ */
+function negatedTarget(words, negationIndex) {
+  let ahead = negationIndex + 1
+  while (ahead < words.length && NEGATION_SKIPS.has(words[ahead])) ahead += 1
+
+  const target = words[ahead]
+  if (target === undefined || NEGATIONS.has(target)) return null
+
+  const stem = stemOf(target)
+  return stem === null ? null : { stem, index: ahead }
+}
+
+/**
+ * THE MASTER DECIDES WHICH NEGATIONS CARRY MEANING.
+ *
+ * Binding every negation to the word after it was the obvious thing to do and
+ * it is wrong, because English negates two quite different things:
+ *
+ *   A STATE   "street light not working"  - the negation IS the complaint, and
+ *             the master says so: C009's subcategory is literally
+ *             'Streetlight not working'.
+ *   A NOUN    "no water supply"           - the negation is emphasis. The
+ *             complaint is still ABOUT water supply, and binding would delete
+ *             the only two words that say so, leaving the case matching
+ *             nothing and reaching no department at all.
+ *
+ * Nothing here can tell those apart by grammar without a parser. It does not
+ * need to: the OFFICIAL MASTER already contains the negated phrases that
+ * matter. A negation is bound only when the master itself carries that exact
+ * bound form, and is otherwise dropped so the word it qualifies still scores.
+ *
+ * That keeps "not working" distinct from "working" - the master has
+ * `not_working` and no bare `working` - while "no water supply" still matches
+ * the three Water Supply rows on `water` and `supply`.
+ */
+function tokeniseMasterPhrase(value) {
+  const words = normalise(value).split(' ').filter((word) => word !== '')
   const out = new Set()
-  for (const token of normalise(value).split(' ')) {
-    if (token.length < MIN_TOKEN_LENGTH) continue
-    out.add(token.length > MIN_TOKEN_LENGTH && token.endsWith('s') ? token.slice(0, -1) : token)
+
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index]
+
+    if (NEGATIONS.has(word)) {
+      const target = negatedTarget(words, index)
+      // A bare negation scores nothing on its own, in the master or anywhere.
+      if (target !== null) {
+        out.add(`not_${target.stem}`)
+        index = target.index
+      }
+      continue
+    }
+
+    const stem = stemOf(word)
+    if (stem !== null) out.add(stem)
   }
+
+  return out
+}
+
+/**
+ * Tokenise citizen text against the vocabulary the master actually uses.
+ *
+ * @param {string} value
+ * @param {Set<string>} negatedVocabulary every `not_*` token the master carries
+ */
+function tokeniseText(value, negatedVocabulary) {
+  const words = normalise(value).split(' ').filter((word) => word !== '')
+  const out = new Set()
+
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index]
+
+    if (NEGATIONS.has(word)) {
+      const target = negatedTarget(words, index)
+      if (target === null) continue
+
+      const bound = `not_${target.stem}`
+      if (negatedVocabulary.has(bound)) {
+        // The master negates this very word, so the negation is the meaning.
+        out.add(bound)
+      } else {
+        // Emphasis, not a distinct state. The word itself still says what the
+        // complaint is about, and the bare negation says nothing.
+        out.add(target.stem)
+      }
+      index = target.index
+      continue
+    }
+
+    const stem = stemOf(word)
+    if (stem !== null) out.add(stem)
+  }
+
   return out
 }
 

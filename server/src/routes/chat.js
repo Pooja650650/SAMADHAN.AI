@@ -22,43 +22,35 @@ import {
   nextQuestionFor,
 } from '../agents/complaintDraft.js'
 import { looksLikeGeneralQuestion } from '../agents/citizenIntent.js'
+import { looksLikeHistoryQuery } from '../agents/complaintHistoryIntent.js'
+import { answerCitizenTopic } from '../agents/citizenTopics.js'
+import { getLookups } from '../data/lookupStore.js'
 import {
   acknowledgement,
+  complaintHistoryReply,
   confirmPrompt,
   confirmedReply,
   declinedReply,
+  emptyHistoryReply,
   guidanceFor,
+  historyUnavailableReply,
   modelMayWrite,
   notUnderstood,
   opener,
   questionFor,
   smallTalkFor,
+  STATUS_LABELS_I18N,
 } from '../agents/citizenReplies.js'
 
 export const chatRouter = Router()
 
 const LANGUAGES = ['en', 'hi', 'mr']
 
-const STATUS_I18N = {
-  en: {
-    open: 'Open',
-    'in-progress': 'In progress',
-    resolved: 'Resolved',
-    escalated: 'Escalated',
-  },
-  hi: {
-    open: 'खुली',
-    'in-progress': 'प्रगति पर',
-    resolved: 'निस्तारित',
-    escalated: 'उच्च स्तर पर',
-  },
-  mr: {
-    open: 'खुली',
-    'in-progress': 'प्रगतीत',
-    resolved: 'निकाली',
-    escalated: 'वरिष्ठ स्तरावर',
-  },
-}
+// The status names live with every other citizen-facing sentence, in
+// agents/citizenReplies.js, so the ticket reply and the complaint-history
+// reply cannot drift apart. This was a local const until the history reply
+// needed the same table.
+const STATUS_I18N = STATUS_LABELS_I18N
 
 function normalizeLanguage(value) {
   return LANGUAGES.includes(value) ? value : 'en'
@@ -299,6 +291,154 @@ chatRouter.post('/message', async (req, res) => {
         ticket,
         source: 'status-lookup',
       },
+    })
+  }
+
+  // ---------------------------------------------------------------------
+  // 1.4 THE CITIZEN ASKING A QUESTION ABOUT HOW ANY OF THIS WORKS.
+  //
+  // Which department owns a problem, how long a category is allowed to take,
+  // how to reopen a case, whether photographs may be attached, what a status
+  // word means - and the refusal for a question this portal has no business
+  // answering at all.
+  //
+  // WHY IT SITS HERE. Every one of those questions contains the word
+  // 'complaint', which citizenIntent.js counts as a FAULT TOKEN, so small talk
+  // and the general-question path both refuse them and they fall through to
+  // mergeDraft. Measured over the real chain before this branch existed: six
+  // of twenty ordinary questions were misrouted, three of them into complaint
+  // intake - and "Streetlight complaint kis department mein jayegi?" produced
+  // a COMPLETE draft, because 'mein' is a place marker and "kis department"
+  // was filed as the citizen's address.
+  //
+  // BEFORE the history branch, because "meri complaint ka process kya hai"
+  // has a possessive and a complaint noun and would otherwise be answered
+  // with a list of the citizen's cases instead of an explanation.
+  //
+  // AFTER the ticket lookup, and answerCitizenTopic refuses a message naming
+  // a ticket as well, so the deterministic lookup keeps its precedence.
+  //
+  // NOTHING IS INVENTED HERE. The department and the day counts come from the
+  // official Category Master through the lookups; when the master cannot
+  // settle the question the reply says so rather than guessing, and sensitive
+  // rows are never quoted. No draft is touched and no record is written.
+  const topic = answerCitizenTopic(message, language, { lookups: getLookups() })
+  if (topic) {
+    const heldForTopic = normalizeDraft(body.draft)
+    return res.json({
+      data: {
+        reply: topic.text,
+        language,
+        languageDetection: {
+          detected: choice.detected,
+          selected: choice.selected,
+          overrodeSelection: choice.overrodeSelection,
+          source: choice.source,
+          script: detected.script,
+        },
+        intent: 'guidance',
+        // Reported so a trace can tell these six apart without reading the
+        // citizen's words back.
+        topic: topic.intent,
+        missingFields: heldForTopic ? missingDraftFields(heldForTopic) : [],
+        summary: null,
+        readyToSubmit: false,
+        confirmed: false,
+        awaitingConfirmation: isDraftComplete(heldForTopic),
+        // The draft in progress is echoed back untouched, for the reason given
+        // on the status branch: the client adopts the server's draft on every
+        // reply, so answering with null destroys a half-written complaint.
+        draft: heldForTopic,
+        ticket: null,
+        truncated: false,
+        source: 'assistant-guidance',
+      },
+    })
+  }
+
+  // ---------------------------------------------------------------------
+  // 1.5 THE CITIZEN ASKING ABOUT COMPLAINTS THEY HAVE ALREADY FILED.
+  //
+  // WHY IT SITS EXACTLY HERE.
+  //
+  //   AFTER the ticket lookup, so naming a ticket still answers about that
+  //   ticket. A message carrying GRV-\d{4}-\d+ has already returned above,
+  //   and complaintHistoryIntent refuses one as well.
+  //
+  //   BEFORE everything else, because every other branch gets this wrong.
+  //   'complaint', 'shikayat' and 'तक्रार' are FAULT TOKENS in
+  //   citizenIntent.js, so hasComplaintSignal() vetoes small talk and the
+  //   general-question path, and the message falls through to mergeDraft -
+  //   which appends the question to a new complaint description and starts
+  //   asking the citizen for a location and a category. Measured on eight
+  //   phrasings: seven became complaint drafts, and the eighth was answered
+  //   with the 'track' template telling them to type a ticket number.
+  //
+  //   OUTSIDE the `!config.chatbot.webhookUrl` block below, so this works
+  //   whether or not an external workflow is configured, and so no workflow
+  //   can answer a question about this citizen's records on its own terms.
+  //
+  // THE DATA IS THE CITIZEN'S OWN AND NOBODY ELSE'S. listGrievances filters
+  // on `user_id = ?` in SQL from the session - the same scoping the rest of
+  // /api/my uses - and toCitizenSummary strips the internal AI fields. The
+  // 800-row imported dataset lives in a different table (grievance_history)
+  // that this path never reads.
+  // ---------------------------------------------------------------------
+  const historyQuery = looksLikeHistoryQuery(message)
+  if (historyQuery) {
+    // THE DRAFT IN PROGRESS IS ECHOED BACK UNTOUCHED, for the reason spelled
+    // out on the status branch above: the client adopts the server's draft on
+    // every reply, so answering with `draft: null` silently destroys a
+    // half-written complaint. Asking "how many complaints do I have" must not
+    // cost a citizen the problem they were describing.
+    const heldForHistory = normalizeDraft(body.draft)
+
+    const historyEnvelope = (fields) =>
+      res.json({
+        data: {
+          language,
+          languageDetection: {
+            detected: choice.detected,
+            selected: choice.selected,
+            overrodeSelection: choice.overrodeSelection,
+            source: choice.source,
+            script: detected.script,
+          },
+          intent: 'history',
+          missingFields: heldForHistory ? missingDraftFields(heldForHistory) : [],
+          summary: null,
+          // Nothing is ever filed from this branch.
+          readyToSubmit: false,
+          confirmed: false,
+          awaitingConfirmation: isDraftComplete(heldForHistory),
+          draft: heldForHistory,
+          // Clears any ticket card left over from an earlier lookup; this
+          // answer is about a set of complaints, not one of them.
+          ticket: null,
+          truncated: false,
+          ...fields,
+        },
+      })
+
+    let mine
+    try {
+      mine = listGrievances({ userId: req.user.id }).map(toCitizenSummary)
+    } catch {
+      // NEVER A FABRICATED ANSWER. A read that failed is reported as a read
+      // that failed - saying "you have no complaints" here would tell the
+      // citizen something false about their own case.
+      return historyEnvelope({
+        reply: historyUnavailableReply(language),
+        source: 'history-unavailable',
+      })
+    }
+
+    return historyEnvelope({
+      reply:
+        mine.length === 0
+          ? emptyHistoryReply(language)
+          : complaintHistoryReply(mine, language, historyQuery.kind),
+      source: 'complaint-history',
     })
   }
 

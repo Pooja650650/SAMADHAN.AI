@@ -58,6 +58,15 @@ const newComplaint = read('user', 'UserNewComplaint.jsx')
 const detail = read('user', 'UserComplaintDetail.jsx')
 const client = read('api', 'client.js')
 
+// Citizen-facing wording now lives in the English dictionary and is looked up
+// by key (src/i18n). Wording is asserted against it; structure and behaviour
+// against the components.
+const english = read('i18n', 'messages', 'en.js')
+const englishLines = english.split('\n')
+/** The English sentences whose keys start with a prefix, one string. */
+const sentences = (prefix) =>
+  englishLines.filter((line) => line.trim().startsWith(`'${prefix}`)).join(' ')
+
 // ===========================================================================
 // Location is asked for, never taken
 // ===========================================================================
@@ -101,8 +110,13 @@ describe('citizen evidence: location is never read without being asked', () => {
     }
     assert.match(source, /error\?\.code === 1/, 'a refusal is identified')
     assert.match(source, /error\?\.code === 3/, 'a timeout is identified')
-    assert.match(copy(geolocation), /Location permission was declined/)
-    assert.match(copy(geolocation), /cannot provide a location/)
+    // The hook returns dictionary KEYS, so it is language-neutral; the words
+    // live in the dictionary.
+    assert.match(copy(geolocation), /'evidence\.location\.denied'/)
+    assert.match(copy(geolocation), /'evidence\.location\.timeout'/)
+    assert.match(copy(geolocation), /'evidence\.location\.unavailable'/)
+    assert.match(sentences('evidence.location.denied'), /Location permission was declined/)
+    assert.match(sentences('evidence.location.unavailable'), /cannot provide a location/)
   })
 
   it('a missing geolocation API is handled rather than thrown', () => {
@@ -114,13 +128,14 @@ describe('citizen evidence: location is never read without being asked', () => {
     const body = code(newComplaint)
     assert.match(body, /id="complaint-location"/)
     assert.match(body, /!form\.location\.trim\(\)/, 'the address is still validated')
-    assert.match(copy(newComplaint), /Location <span className="required">\*<\/span>/)
-    assert.match(copy(newComplaint), /the address you typed above is used either way/i)
+    assert.match(copy(newComplaint), /t\('form\.location\.label'\)\} <span className="required"/)
+    assert.match(sentences('form.pin.hint'), /the address you typed above is used either way/i)
   })
 
   it('the section says it is optional, in the copy a person reads', () => {
-    assert.match(copy(newComplaint), /Pin your location \(optional\)/)
-    assert.match(copy(newComplaint), /Nothing is read until you press the button/i)
+    assert.match(copy(newComplaint), /t\('form\.pin\.title'\)/)
+    assert.match(sentences('form.pin.title'), /Pin your location \(optional\)/)
+    assert.match(sentences('form.pin.hint'), /Nothing is read until you press the button/i)
   })
 })
 
@@ -198,7 +213,7 @@ describe('citizen evidence: submission is never blocked by a photograph', () => 
   it('EACH PHOTO FAILS ON ITS OWN, and the rest still go', () => {
     const source = code(upload)
     assert.match(source, /for \(const item of items\)/)
-    assert.match(source, /catch \(caught\)/)
+    assert.match(source, /\} catch \{/)
     assert.match(source, /failed \+= 1/)
     assert.match(source, /attached \+= 1/)
     // The loop has no `break` and no `throw`, so one failure cannot end it.
@@ -208,14 +223,17 @@ describe('citizen evidence: submission is never blocked by a photograph', () => 
   })
 
   it('the citizen is told the complaint stands even when a photo did not', () => {
-    assert.match(copy(newComplaint), /your complaint is already registered/i)
-    assert.match(copy(newComplaint), /Your complaint was registered either way/i)
+    assert.match(copy(newComplaint), /t\('form\.success\.uploading'\)/)
+    assert.match(copy(newComplaint), /t\('form\.success\.either'\)/)
+    assert.match(sentences('form.success.uploading'), /your complaint is already registered/i)
+    assert.match(sentences('form.success.either'), /Your complaint was registered either way/i)
   })
 
   it('progress is reported while bytes are in flight', () => {
     assert.match(code(upload), /onProgress: \(fraction\) => onItemUpdate\(item\.key, \{ progress: fraction \}\)/)
     assert.match(code(client), /request_\.upload\.onprogress/)
-    assert.match(copy(picker), /Sending&hellip; \{Math\.round\(\(item\.progress \?\? 0\) \* 100\)\}%/)
+    assert.match(copy(picker), /t\('evidence\.sending', \{ pct: Math\.round\(\(item\.progress \?\? 0\) \* 100\) \}\)/)
+    assert.match(sentences('evidence.sending'), /Sending… \{pct\}%/)
   })
 })
 
@@ -278,7 +296,8 @@ describe('citizen evidence: no image is reachable without a session', () => {
 
 describe('citizen evidence: a photograph is never presented as proof', () => {
   it('THE COPY SAYS SO IN TERMS', () => {
-    assert.match(copy(picker), /not treated as proof that your complaint is true/i)
+    assert.match(copy(picker), /t\('evidence\.privacy'\)/)
+    assert.match(sentences('evidence.privacy'), /not treated as proof that your complaint is true/i)
   })
 
   it('no evidence component labels a photo verified, authentic or trusted', () => {
@@ -298,14 +317,20 @@ describe('citizen evidence: a photograph is never presented as proof', () => {
         )
       }
     }
+    // The words themselves are in the dictionary now, so it is checked too.
+    const wording = sentences('evidence.')
+    for (const word of ['verified', 'authentic', 'trusted', 'genuine', 'proves']) {
+      assert.ok(
+        !new RegExp(`\\b${word}\\b`, 'i').test(wording),
+        `the evidence wording must not describe a photo as ${word}`,
+      )
+    }
   })
 
   it('and the evidence sections the complaint form adds say nothing of the kind', () => {
-    // The form's own evidence copy, isolated from the rest of the page.
-    const body = copy(newComplaint)
-    const start = body.indexOf('Pin your location (optional)')
-    const section = body.slice(start, body.indexOf('</section>', start))
-    assert.ok(start > -1, 'the optional location section must exist')
+    // The form's own location copy, isolated from the rest of the dictionary.
+    const section = sentences('form.pin.')
+    assert.ok(section.length > 0, 'the optional location section must exist')
     for (const word of ['verified', 'authentic', 'trusted', 'genuine', 'proof']) {
       assert.ok(!new RegExp(`\\b${word}\\b`, 'i').test(section), `must not say ${word}`)
     }
@@ -313,13 +338,17 @@ describe('citizen evidence: a photograph is never presented as proof', () => {
 
   it('what the SERVER recorded and what the DEVICE claimed are kept apart', () => {
     const text = copy(gallery)
-    assert.match(text, /Received \{formatDateTime\(evidence\.uploadedAt\)\}/)
-    assert.match(text, /Your device reported it was taken/)
-    assert.match(text, /Location you attached/)
+    assert.match(text, /t\('evidence\.gallery\.received'/)
+    assert.match(text, /t\('evidence\.gallery\.deviceTaken'/)
+    assert.match(text, /t\('evidence\.gallery\.location'/)
+    assert.match(sentences('evidence.gallery.received'), /Received \{date\}/)
+    assert.match(sentences('evidence.gallery.deviceTaken'), /Your device reported it was taken/)
+    assert.match(sentences('evidence.gallery.location'), /Location you attached/)
   })
 
   it('withdrawal is described as what it is, not as deletion', () => {
-    const text = copy(gallery)
+    assert.match(copy(gallery), /t\('evidence\.gallery\.withdrawNote'\)/)
+    const text = sentences('evidence.gallery.')
     assert.match(text, /Withdrawing stops a photo being shown/i)
     assert.ok(!/\bdeleted?\b/i.test(text), 'withdrawal must not be called deletion')
   })
@@ -335,11 +364,16 @@ describe('citizen evidence: loading, empty, error and retry states exist', () =>
     assert.match(source, /state === 'loading'/)
     assert.match(source, /state === 'failed'/)
     assert.match(source, /items\.length === 0/)
-    assert.match(source, /Try again/)
+    assert.match(source, /onClick=\{retry\}/)
+    assert.match(source, /t\('common\.tryAgain'\)/)
   })
 
   it('an empty gallery says a photo was optional', () => {
-    assert.match(copy(gallery), /No photographs are attached to this complaint\. Attaching one is optional/i)
+    assert.match(copy(gallery), /t\('evidence\.gallery\.empty'\)/)
+    assert.match(
+      sentences('evidence.gallery.empty'),
+      /No photographs are attached to this complaint\. Attaching one is optional/i,
+    )
   })
 
   it('the detail page can attach more later, with its own feedback', () => {
@@ -352,13 +386,14 @@ describe('citizen evidence: loading, empty, error and retry states exist', () =>
 
   it('a loading or failing photo does not break the list around it', () => {
     const source = code(gallery)
-    assert.match(source, /aria-label="Loading photo"/)
-    assert.match(source, /aria-label="Photo unavailable"/)
+    assert.match(source, /aria-label=\{t\('evidence\.gallery\.photoLoading'\)\}/)
+    assert.match(source, /aria-label=\{t\('evidence\.gallery\.photoUnavailable'\)\}/)
   })
 
   it('the alt text describes the role of the image, never its contents', () => {
     // Nothing in this system has looked at the photograph.
-    assert.match(code(gallery), /alt=\{`Photograph attached on \$\{formatDateTime\(evidence\.uploadedAt\)\}`\}/)
+    assert.match(flat(gallery), /alt=\{t\('evidence\.gallery\.alt', \{ date: dateTimeText\(evidence\.uploadedAt, language\) \}\)\}/)
+    assert.match(sentences('evidence.gallery.alt'), /Photograph attached on \{date\}/)
     assert.match(code(picker), /<img src=\{item\.previewUrl\} alt="" \/>/)
   })
 })

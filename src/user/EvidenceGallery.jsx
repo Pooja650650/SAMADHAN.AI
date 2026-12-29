@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ImageOff, Loader2, MapPin, RefreshCw, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react'
 import { api } from '../api/client'
-import { formatDateTime } from '../utils/format'
+import { dateTimeText } from '../i18n/relative.js'
+import { useLang } from '../i18n/useLang'
 
 // ---------------------------------------------------------------------------
 // The photographs already attached to one complaint.
@@ -26,6 +27,7 @@ import { formatDateTime } from '../utils/format'
 // ---------------------------------------------------------------------------
 
 function Thumbnail({ evidence }) {
+  const { language, t } = useLang()
   const [url, setUrl] = useState(null)
   const [state, setState] = useState('loading')
 
@@ -53,7 +55,11 @@ function Thumbnail({ evidence }) {
 
   if (state === 'loading') {
     return (
-      <span className="evidence-thumb evidence-thumb-lg" role="status" aria-label="Loading photo">
+      <span
+        className="evidence-thumb evidence-thumb-lg"
+        role="status"
+        aria-label={t('evidence.gallery.photoLoading')}
+      >
         <Loader2 size={18} className="spin" aria-hidden="true" />
       </span>
     )
@@ -61,7 +67,11 @@ function Thumbnail({ evidence }) {
 
   if (state === 'failed') {
     return (
-      <span className="evidence-thumb evidence-thumb-lg" role="img" aria-label="Photo unavailable">
+      <span
+        className="evidence-thumb evidence-thumb-lg"
+        role="img"
+        aria-label={t('evidence.gallery.photoUnavailable')}
+      >
         <ImageOff size={18} aria-hidden="true" />
       </span>
     )
@@ -71,15 +81,21 @@ function Thumbnail({ evidence }) {
     <span className="evidence-thumb evidence-thumb-lg">
       {/* The alt text describes the ROLE of the image, not its contents:
           nothing here has seen the photograph. */}
-      <img src={url} alt={`Photograph attached on ${formatDateTime(evidence.uploadedAt)}`} />
+      <img
+        src={url}
+        alt={t('evidence.gallery.alt', { date: dateTimeText(evidence.uploadedAt, language) })}
+      />
     </span>
   )
 }
 
 export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithdrawn, canWithdraw = true }) {
+  const { language, t } = useLang()
   const [state, setState] = useState('loading')
   const [items, setItems] = useState([])
-  const [error, setError] = useState('')
+  // A dictionary KEY, so the message is worded in the language selected when
+  // it is read. The server's own (English) message is deliberately not shown.
+  const [errorKey, setErrorKey] = useState('')
   const [busyId, setBusyId] = useState('')
   const [attempt, setAttempt] = useState(0)
 
@@ -94,8 +110,8 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
         setItems(Array.isArray(rows) ? rows : [])
         setState('ready')
       })
-      .catch((caught) => {
-        setError(caught?.message ?? 'Your photographs could not be loaded.')
+      .catch(() => {
+        setErrorKey('evidence.gallery.loadFailed')
         setState('failed')
       })
   }, [grievanceId])
@@ -105,20 +121,20 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
   }, [load, refreshToken, attempt])
 
   const retry = () => {
-    setError('')
+    setErrorKey('')
     setState('loading')
     setAttempt((current) => current + 1)
   }
 
   async function withdraw(evidence) {
     setBusyId(evidence.id)
-    setError('')
+    setErrorKey('')
     try {
       await api.withdrawMyEvidence(evidence.id)
       setItems((current) => current.filter((item) => item.id !== evidence.id))
       onWithdrawn?.()
-    } catch (caught) {
-      setError(caught?.message ?? 'That photo could not be withdrawn.')
+    } catch {
+      setErrorKey('evidence.gallery.withdrawFailed')
     } finally {
       setBusyId('')
     }
@@ -127,7 +143,7 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
   if (state === 'loading') {
     return (
       <p className="evidence-hint" role="status" aria-live="polite">
-        <Loader2 size={13} className="spin" aria-hidden="true" /> Loading your photographs&hellip;
+        <Loader2 size={14} className="spin" aria-hidden="true" /> {t('evidence.gallery.loading')}
       </p>
     )
   }
@@ -135,9 +151,9 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
   if (state === 'failed') {
     return (
       <div className="empty-state empty-state-error" role="alert">
-        <p>{error}</p>
+        <p>{t(errorKey || 'evidence.gallery.loadFailed')}</p>
         <button type="button" className="btn btn-secondary" onClick={retry}>
-          <RefreshCw size={14} aria-hidden="true" /> Try again
+          <RefreshCw size={16} aria-hidden="true" /> {t('common.tryAgain')}
         </button>
       </div>
     )
@@ -146,41 +162,49 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
   if (items.length === 0) {
     return (
       <p className="evidence-hint" role="status">
-        No photographs are attached to this complaint. Attaching one is optional.
+        {t('evidence.gallery.empty')}
       </p>
     )
   }
 
   return (
     <>
-      {error && (
+      {errorKey && (
         <div className="form-error" role="alert">
-          <TriangleAlert size={14} aria-hidden="true" /> {error}
+          <TriangleAlert size={16} aria-hidden="true" /> {t(errorKey)}
         </div>
       )}
 
-      <ul className="evidence-gallery" aria-label="Photographs attached to this complaint">
+      <ul className="evidence-gallery" aria-label={t('evidence.gallery.aria')}>
         {items.map((evidence) => (
           <li key={evidence.id} className="evidence-gallery-item">
             <Thumbnail evidence={evidence} />
 
             <div className="evidence-gallery-text">
-              <strong>{evidence.fileName ?? 'Photograph'}</strong>
+              <strong>{evidence.fileName ?? t('evidence.gallery.photo')}</strong>
               {/* What the SERVER recorded. */}
               <span>
-                Received {formatDateTime(evidence.uploadedAt)} &middot;{' '}
-                {Math.round(evidence.byteSize / 1024)} KB
+                {t('evidence.gallery.received', {
+                  date: dateTimeText(evidence.uploadedAt, language),
+                  kb: Math.round(evidence.byteSize / 1024),
+                })}
               </span>
               {/* What the DEVICE claimed, kept separate and labelled. */}
               {evidence.capturedAt && (
-                <span>Your device reported it was taken {formatDateTime(evidence.capturedAt)}</span>
+                <span>
+                  {t('evidence.gallery.deviceTaken', {
+                    date: dateTimeText(evidence.capturedAt, language),
+                  })}
+                </span>
               )}
               {evidence.location && (
                 <span className="evidence-location">
-                  <MapPin size={12} aria-hidden="true" /> Location you attached:{' '}
-                  {evidence.location.latitude.toFixed(5)}, {evidence.location.longitude.toFixed(5)}
+                  <MapPin size={14} aria-hidden="true" />{' '}
+                  {t('evidence.gallery.location', {
+                    coords: `${evidence.location.latitude.toFixed(5)}, ${evidence.location.longitude.toFixed(5)}`,
+                  })}
                   {evidence.location.accuracyM !== null &&
-                    ` (accurate to about ${Math.round(evidence.location.accuracyM)} m)`}
+                    ` ${t('evidence.gallery.accuracy', { m: Math.round(evidence.location.accuracyM) })}`}
                 </span>
               )}
             </div>
@@ -192,8 +216,10 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
                 onClick={() => withdraw(evidence)}
                 disabled={busyId === evidence.id}
               >
-                <Trash2 size={14} aria-hidden="true" />{' '}
-                {busyId === evidence.id ? 'Withdrawing…' : 'Withdraw'}
+                <Trash2 size={16} aria-hidden="true" />{' '}
+                {busyId === evidence.id
+                  ? t('evidence.gallery.withdrawing')
+                  : t('evidence.gallery.withdraw')}
               </button>
             )}
           </li>
@@ -201,8 +227,7 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
       </ul>
 
       <p className="evidence-privacy">
-        <ShieldCheck size={13} aria-hidden="true" /> Withdrawing stops a photo being shown to
-        anyone. It is not evidence that your complaint is true or false either way.
+        <ShieldCheck size={14} aria-hidden="true" /> {t('evidence.gallery.withdrawNote')}
       </p>
     </>
   )

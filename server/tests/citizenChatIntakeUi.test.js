@@ -22,6 +22,10 @@ import { describe, it } from 'node:test'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const frontend = path.resolve(here, '..', '..', 'src')
 const chatbot = fs.readFileSync(path.join(frontend, 'user', 'Chatbot.jsx'), 'utf8')
+// Every citizen-facing sentence now lives in the English dictionary and is
+// looked up by key, so wording is asserted against it and behaviour against the
+// component.
+const english = fs.readFileSync(path.join(frontend, 'i18n', 'messages', 'en.js'), 'utf8')
 
 describe('citizen chat: the draft travels with the conversation', () => {
   it('IT IS SENT BACK ON EVERY MESSAGE', () => {
@@ -43,8 +47,9 @@ describe('citizen chat: the draft travels with the conversation', () => {
   })
 
   it('an in-progress draft is shown, labelled as unfinished', () => {
-    assert.match(chatbot, /Complaint draft — still being prepared/)
-    assert.match(chatbot, /Complaint draft — please confirm/)
+    assert.match(chatbot, /missingFields\.length > 0 \? t\('chat\.draft\.preparing'\) : t\('chat\.draft\.confirm'\)/)
+    assert.match(english, /'chat\.draft\.preparing': 'Your complaint — still being prepared'/)
+    assert.match(english, /'chat\.draft\.confirm': 'Your complaint — please check it'/)
   })
 })
 
@@ -101,23 +106,36 @@ describe('citizen chat: it says who wrote each reply', () => {
     // The guided intake replies are written sentences chosen by the server.
     // Labelling those as AI output would be a claim about this product that is
     // not true.
-    assert.match(chatbot, /'in-process-model': 'AI assistant'/)
-    assert.match(chatbot, /'assistant-intake': 'Samadhan assistant'/)
-    assert.match(chatbot, /'assistant-guidance': 'Samadhan assistant'/)
+    assert.match(chatbot, /'in-process-model': 'chat\.source\.ai'/)
+    assert.match(chatbot, /'assistant-intake': 'chat\.source\.assistant'/)
+    assert.match(chatbot, /'assistant-guidance': 'chat\.source\.assistant'/)
+    assert.match(english, /'chat\.source\.ai': 'AI assistant'/)
+    assert.match(english, /'chat\.source\.assistant': 'Samadhan assistant'/)
+    // The written, rule-based replies must never carry the AI label.
+    assert.ok(!/'assistant-intake': 'chat\.source\.ai'/.test(chatbot))
+    assert.ok(!/'assistant-guidance': 'chat\.source\.ai'/.test(chatbot))
   })
 
-  it('the status line separates "ready" from "a model is connected"', () => {
-    // It used to say "AI workflow connected" or not, as though the whole
-    // assistant hung on one webhook - which is why a working portal rendered
-    // as broken.
-    assert.match(chatbot, /Assistant ready/)
-    assert.match(chatbot, /no AI model connected/)
-    assert.match(chatbot, /result\.modelAvailable/)
+  it('there is no status badge, and nothing developer-facing', () => {
+    // It used to read "no AI model connected" and tell the citizen to edit
+    // server/.env; later it showed an "Assistant ready" line. Nothing measures
+    // a service being "ready" or "online", so no badge claims it. The only
+    // statement left is the plain sentence shown when the assistant cannot
+    // take a message.
+    assert.ok(!/chat\.ready|chat\.checking|live-dot|chat-conn/.test(chatbot + english))
+    assert.match(chatbot, /configured === false/)
+    // Comments explain what was removed and may name it; only code and
+    // dictionary text reach a citizen.
+    const shown = (chatbot + english)
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+    assert.ok(!/no AI model connected/i.test(shown))
+    assert.ok(!/CHATBOT_WEBHOOK_URL|server\/\.env|restart the API/i.test(shown))
   })
 
   it('a cut-short answer is marked as cut short', () => {
     assert.match(chatbot, /truncated: response\.truncated/)
-    assert.match(chatbot, /This answer was cut short/)
+    assert.match(english, /This answer was cut short/)
   })
 })
 
@@ -125,7 +143,7 @@ describe('citizen chat: only what is worth sending is sent as context', () => {
   it('the language-switch banner is not treated as conversation', () => {
     // It is a banner rather than something anyone said, and it cost a few
     // hundred tokens of prompt evaluation on every message.
-    const history = chatbot.slice(chatbot.indexOf('const history = messages'))
+    const history = chatbot.slice(chatbot.indexOf('const history = earlier'))
     assert.ok(!/item\.source === 'portal'/.test(history.slice(0, 500)))
     assert.match(history.slice(0, 600), /item\.source === 'assistant-intake'/)
   })

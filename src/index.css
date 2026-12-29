@@ -6006,6 +6006,216 @@ tr[tabindex]:focus-visible {
 }
 
 /* ==========================================================================
+   Officer case drawer (Batch 4A)
+   ---------------------------------------------------------------------------
+   A side sheet on a desktop, a full-screen sheet on a phone - because a
+   drawer that keeps a 40% column on a 375px screen leaves no room for the
+   thing it was opened to show.
+   ========================================================================== */
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.officer-case-drawer {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  box-shadow: -18px 0 40px rgba(15, 23, 42, 0.18);
+}
+
+.officer-case-drawer-head {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 20px 22px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.officer-case-drawer-eyebrow {
+  display: block;
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  overflow-wrap: anywhere;
+}
+
+.officer-case-drawer-head h2 {
+  margin: 4px 0 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.officer-case-drawer-body {
+  flex: 1;
+  padding: 18px 22px 24px;
+  overflow-y: auto;
+}
+
+.officer-case-drawer-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 18px;
+}
+
+.officer-case-facts > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 11px 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.officer-case-facts > div:last-child {
+  border-bottom: 0;
+}
+
+.officer-case-facts dt {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.officer-case-facts dd {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.officer-case-note {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  margin: 18px 0 0;
+  color: var(--text-soft);
+  font-size: 11.5px;
+  line-height: 1.6;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.officer-case-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--primary);
+}
+
+.officer-case-action {
+  white-space: nowrap;
+}
+
+/* --- Panels inside the drawer -------------------------------------------- */
+.officer-case-section {
+  padding-top: 18px;
+  margin-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.officer-case-section h3 {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.officer-case-section h3 svg {
+  color: var(--primary);
+}
+
+.officer-case-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* AI output is marked as AI output wherever it appears. */
+.officer-ai-label {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  margin: 0 0 10px;
+  color: var(--violet);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.officer-ai-draft {
+  padding: 13px 15px;
+  margin: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.65;
+  background: var(--violet-soft);
+  border: 1px solid #ddd6fe;
+  border-left: 3px solid var(--violet);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
+.officer-case-drawer .duplicate-decision-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 13px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.officer-case-drawer .duplicate-decision-row strong {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.officer-case-drawer .duplicate-decision-row span {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+@media (max-width: 720px) {
+  .officer-case-drawer {
+    width: 100%;
+    max-height: none;
+    height: 100%;
+    border-left: 0;
+  }
+
+  .officer-case-action .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* ==========================================================================
    Phase 1 — Citizen evidence (optional photographs and location)
    ---------------------------------------------------------------------------
    Built from the existing tokens and primitives. Nothing here is decorative
@@ -7181,6 +7391,20 @@ tr[tabindex]:focus-visible {
     animation: none;
     background: #eef1f7;
   }
+
+  /* A spinning loader is motion too; the label beside it says what is
+     happening, so it simply holds still. */
+  .user-shell .spin,
+  .auth-page .spin {
+    animation: none;
+  }
+
+  /* Citizen shell and sign-in pages: no smooth-scrolling or easing either. */
+  .user-shell *,
+  .auth-page * {
+    scroll-behavior: auto;
+    transition-duration: 0.01ms !important;
+  }
 }
 /* ===========================================================================
    THE CITIZEN CHAT ON A PHONE
@@ -7436,4 +7660,1976 @@ tr[tabindex]:focus-visible {
   .officer-account-facts dd {
     font-size: 11px;
   }
+}
+/* ==========================================================================
+   Citizen portal - readable sizes, touch targets, language, phone navigation
+
+   SCOPED TO .user-shell AND .auth-page ON PURPOSE. The admin and officer
+   screens are dense, desktop-first tables and keep their sizing; only what a
+   citizen sees is made larger. Most of the earlier rules set 9-12px text,
+   which is hard to read for anyone over forty or on a bright phone screen.
+
+   The rules are deliberately appended AFTER everything else rather than
+   edited in place, so what changed for citizens is all in one place.
+   ========================================================================== */
+
+/* Inter has no Devanagari glyphs, so Hindi and Marathi text fell back to
+   whatever the device chose. Naming a Devanagari face keeps it consistent. */
+.user-shell,
+.auth-page {
+  font-family:
+    'Inter', 'Noto Sans Devanagari', 'Nirmala UI', 'Mangal', 'Segoe UI', system-ui, -apple-system,
+    sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+/* A skip link: the first thing a keyboard user reaches, hidden until focused. */
+.skip-link {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 200;
+  padding: 12px 18px;
+  color: #ffffff;
+  font-weight: 600;
+  background: var(--primary-strong);
+  border-radius: 10px;
+  transform: translateY(-200%);
+}
+
+.skip-link:focus {
+  transform: translateY(0);
+}
+
+.user-shell :focus-visible,
+.auth-page :focus-visible {
+  outline: 3px solid var(--primary);
+  outline-offset: 2px;
+}
+
+#main-content:focus {
+  outline: none;
+}
+
+/* ---- text that was 9-12px ------------------------------------------------ */
+.user-shell .card-subtitle,
+.user-shell .form-hint,
+.user-shell .muted-text,
+.user-shell .stat-label,
+.user-shell .stat-hint,
+.user-shell .evidence-hint,
+.user-shell .evidence-count,
+.user-shell .evidence-privacy,
+.user-shell .evidence-staged-text span,
+.user-shell .evidence-gallery-text span,
+.user-shell .chat-source,
+.user-shell .chat-missing,
+.user-shell .chat-language-note,
+.user-shell .chat-listening,
+.user-shell .chat-honesty,
+.user-shell .chat-starters-label,
+.user-shell .chat-quick,
+.user-shell .complaint-date,
+.user-shell .complaint-meta,
+.user-shell .complaint-ticket,
+.user-shell .results-bar,
+.user-shell .notification-meta,
+.user-shell .progress-step span,
+.user-shell .sla-bar-label,
+.user-shell .field-meta,
+.user-shell .timeline-head time,
+.user-shell .meta-grid dt,
+.user-shell .detail-id,
+.user-shell .detail-meta,
+.user-shell .user-recent-text span,
+.user-shell .nav-section-label,
+.user-shell .badge,
+.user-shell .sidebar-note,
+.user-shell .response-label {
+  font-size: 14px;
+}
+
+.user-shell .response-block p,
+.user-shell .detail-description,
+.user-shell .notification-content p,
+.user-shell .timeline-content p,
+.user-shell .meta-grid dd,
+.user-shell .complaint-card p,
+.user-shell .info-callout p,
+.user-shell .empty-state p,
+.user-shell .card-body p {
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.user-shell .chat-bubble,
+.user-shell .chat-draft-fields dd,
+.user-shell .chat-draft-summary {
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.user-shell .card-title {
+  font-size: 18px;
+}
+
+.user-shell .topbar-eyebrow {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.user-shell .nav-link,
+.user-shell .user-recent-text strong,
+.user-shell .complaint-card h3,
+.user-shell .notification-content strong,
+.user-shell .progress-step strong,
+.user-shell .timeline-head strong {
+  font-size: 16px;
+}
+
+.user-shell .stat-value {
+  font-size: 30px;
+}
+
+/* ---- touch targets: 44px minimum ---------------------------------------- */
+.user-shell .btn,
+.user-shell .btn-sm,
+.user-shell .filter-chip,
+.user-shell .chat-starter,
+.user-shell .chat-quick-chip,
+.user-shell .clarify-option,
+.user-shell .link-button,
+.user-shell .icon-btn,
+.user-shell .nav-link,
+.user-shell .user-logout,
+.auth-page .btn,
+.auth-page .auth-eye {
+  min-height: 44px;
+}
+
+.user-shell .icon-btn,
+.user-shell .user-logout,
+.auth-page .auth-eye {
+  min-width: 44px;
+}
+
+.user-shell .link-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+}
+
+.user-shell .btn,
+.user-shell .btn-sm,
+.user-shell .filter-chip {
+  font-size: 15px;
+}
+
+/* 16px inputs: smaller than that makes iOS Safari zoom in on focus. */
+.user-shell input,
+.user-shell select,
+.user-shell textarea,
+.auth-page input,
+.auth-page select,
+.auth-page textarea {
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.user-shell .chat-compose input {
+  font-size: 16px;
+}
+
+.user-shell .form-field label,
+.auth-page .form-field label {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.auth-page .auth-card h2 {
+  font-size: 22px;
+}
+
+.auth-page .auth-card p,
+.auth-page .auth-note,
+.auth-page .auth-switch {
+  font-size: 15px;
+}
+
+.auth-page .auth-hero p,
+.auth-page .auth-benefits li,
+.auth-page .auth-trust span {
+  font-size: 16px;
+}
+
+.user-shell .live-dot {
+  animation: none;
+}
+
+/* ---- language switch ----------------------------------------------------- */
+.lang-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+}
+
+.lang-switch-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--text-soft);
+  font-size: 15px;
+  font-weight: 600;
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+}
+
+.lang-switch-btn:hover {
+  color: var(--primary-strong);
+}
+
+.lang-switch-btn.active {
+  color: #ffffff;
+  background: var(--primary-strong);
+}
+
+.lang-short {
+  display: none;
+}
+
+.auth-lang {
+  display: flex;
+  justify-content: flex-end;
+  width: 100%;
+  max-width: 460px;
+  margin: 0 auto 14px;
+}
+
+/* ---- home: the assistant comes first ------------------------------------- */
+.home-head h1 {
+  margin: 0 0 4px;
+  font-size: 26px;
+  letter-spacing: -0.02em;
+}
+
+.home-head p {
+  max-width: 62ch;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 16px;
+}
+
+.user-shell .chat-card {
+  min-height: 560px;
+}
+
+.user-shell .chat-body {
+  max-height: 520px;
+}
+
+.chat-starters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-starters-label {
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.chat-starter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-starter {
+  padding: 8px 16px;
+  color: var(--primary-strong);
+  font-weight: 600;
+  background: var(--primary-soft);
+  border: 1px solid #bfdbfe;
+  border-radius: 999px;
+}
+
+.chat-starter:hover:not(:disabled) {
+  background: #dbeafe;
+}
+
+.chat-starter:disabled {
+  opacity: 0.6;
+}
+
+.chat-honesty {
+  padding: 0 18px 16px;
+  margin: 0;
+  color: var(--muted);
+}
+
+.user-shell .chat-quick-chip {
+  font-size: 14px;
+}
+
+.home-stats {
+  margin: 0 20px 18px;
+}
+
+.home-recent {
+  padding: 0 20px 20px;
+}
+
+.home-recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.home-recent-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.home-form-link {
+  margin: 0;
+}
+
+.sidebar-note {
+  padding: 0 18px;
+  margin: 0 0 12px;
+  color: #cbd5e1;
+  line-height: 1.5;
+}
+
+/* ---- registering a complaint: review and success ------------------------- */
+.complaint-review {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 22px;
+}
+
+.review-facts,
+.success-facts {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+}
+
+.review-facts dt,
+.success-facts dt {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.review-facts dd,
+.success-facts dd {
+  margin: 2px 0 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.success-facts {
+  width: 100%;
+  max-width: 420px;
+  padding: 14px 18px;
+  text-align: left;
+  background: var(--surface-soft);
+  border-radius: 12px;
+}
+
+.clarify-block {
+  padding: 16px;
+  background: var(--amber-soft);
+  border: 1px solid #fde68a;
+  border-radius: 12px;
+}
+
+.clarify-block h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+
+.clarify-block p {
+  margin: 0 0 12px;
+}
+
+.clarify-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.user-shell .submit-success {
+  max-width: 600px;
+}
+
+.user-shell .submit-success h1 {
+  font-size: 26px;
+}
+
+.user-shell .submit-success p {
+  max-width: 460px;
+  font-size: 15px;
+}
+
+.user-shell .ticket-box {
+  width: 100%;
+  max-width: 420px;
+  gap: 8px;
+}
+
+.user-shell .ticket-box span {
+  font-size: 14px;
+}
+
+.user-shell .ticket-box code {
+  font-size: 24px;
+  overflow-wrap: anywhere;
+}
+
+.success-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+  margin-top: 8px;
+}
+
+/* ---- phone navigation: a bottom tab bar ---------------------------------- */
+.mobile-tabbar {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  .mobile-tabbar {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 60;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding-bottom: env(safe-area-inset-bottom, 0);
+    background: #ffffff;
+    border-top: 1px solid var(--border-strong);
+    box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.08);
+  }
+
+  .mobile-tab {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    align-items: center;
+    justify-content: center;
+    min-height: 60px;
+    padding: 6px 2px;
+    color: var(--text-soft);
+    font-size: 13px;
+    font-weight: 600;
+    text-align: center;
+  }
+
+  .mobile-tab.active {
+    color: var(--primary-strong);
+  }
+
+  .mobile-tab.active .mobile-tab-icon {
+    background: var(--primary-soft);
+  }
+
+  .mobile-tab-icon {
+    position: relative;
+    display: grid;
+    width: 52px;
+    height: 30px;
+    border-radius: 999px;
+    place-items: center;
+  }
+
+  .mobile-tab-badge {
+    position: absolute;
+    top: -4px;
+    right: 4px;
+    min-width: 18px;
+    padding: 0 5px;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 18px;
+    text-align: center;
+    background: var(--red);
+    border-radius: 999px;
+  }
+
+  .mobile-tab-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Room for the bar, so the last thing on a page is not hidden behind it. */
+  .user-shell .page-content {
+    padding-bottom: 96px;
+  }
+
+  .user-shell .chat-card {
+    min-height: 480px;
+  }
+
+  .user-shell .chat-body {
+    max-height: 56vh;
+  }
+
+  .user-shell .chat-message {
+    max-width: 96%;
+  }
+}
+
+@media (max-width: 720px) {
+  .user-shell .topbar-right {
+    gap: 6px;
+  }
+
+  .user-shell .lang-switch-btn {
+    min-width: 44px;
+    padding: 0 8px;
+  }
+
+  .user-shell .lang-full {
+    display: none;
+  }
+
+  .user-shell .lang-short {
+    display: inline;
+  }
+
+  .home-head h1 {
+    font-size: 22px;
+  }
+
+  .home-stats,
+  .home-recent {
+    margin-right: 14px;
+    margin-left: 14px;
+  }
+
+  .home-recent {
+    padding-right: 0;
+    padding-left: 0;
+  }
+
+  .chat-compose {
+    flex-wrap: wrap;
+  }
+
+  .success-actions .btn,
+  .complaint-review .form-actions .btn {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+}
+
+/* The citizen shell's reduced-motion rule lives in the existing
+   prefers-reduced-motion block above, not here, so there is one such block to
+   maintain rather than two. */
+
+/* ==========================================================================
+   Sign-in and registration: white header, role cards, role form
+
+   The earlier two-column layout with a dark gradient brand panel is no longer
+   rendered by any screen; its rules above are left in place, unused.
+
+   Every selector here belongs to the sign-in screens (.auth-*, .role-*), so
+   nothing reaches the portal, the officer area or the admin area.
+   ========================================================================== */
+.auth-page.auth-shell {
+  display: flex;
+  flex-direction: column;
+  grid-template-columns: none;
+  min-height: 100vh;
+  background: linear-gradient(180deg, #e8f0ff 0, #f4f8ff 360px, #f4f6fb 100%);
+}
+
+/* ---- header: logo left, language selector top-right ---------------------- */
+.auth-header {
+  background: #ffffff;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.auth-header-inner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  max-width: 1160px;
+  padding: 12px 24px;
+  margin: 0 auto;
+}
+
+.auth-logo {
+  display: inline-flex;
+  gap: 12px;
+  align-items: center;
+  color: var(--navy);
+}
+
+.auth-logo strong {
+  display: block;
+  font-size: 18px;
+  letter-spacing: 0.02em;
+}
+
+.auth-logo small {
+  display: block;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* English | हिंदी | मराठी as one segmented control with dividers. */
+.auth-header .lang-switch {
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #ffffff;
+  border-radius: 10px;
+}
+
+.auth-header .lang-switch-btn {
+  min-width: 56px;
+  padding: 0 14px;
+  border-radius: 0;
+}
+
+.auth-header .lang-switch-btn + .lang-switch-btn {
+  border-left: 1px solid var(--border-strong);
+}
+
+/* ---- page body ------------------------------------------------------------ */
+.auth-main {
+  flex: 1;
+  width: 100%;
+  max-width: 1160px;
+  padding: 56px 24px 48px;
+  margin: 0 auto;
+  outline: none;
+}
+
+.auth-footer {
+  padding: 20px 24px;
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+  background: #ffffff;
+  border-top: 1px solid var(--border);
+}
+
+/* ---- step one: choose a role ---------------------------------------------- */
+.role-intro {
+  max-width: 640px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.role-intro h1 {
+  margin: 0 0 10px;
+  color: var(--navy);
+  font-size: 34px;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.role-intro p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 18px;
+}
+
+.role-alert {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  max-width: 720px;
+  padding: 14px 18px;
+  margin: 28px auto 0;
+  color: #991b1b;
+  font-size: 16px;
+  background: var(--red-soft);
+  border: 1px solid #fecaca;
+  border-radius: 12px;
+}
+
+.role-alert svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.role-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  margin-top: 40px;
+}
+
+/* One accent per role so the three are told apart at a glance; all three stay
+   inside the blue identity and carry the same weight. */
+.role-citizen {
+  --role-accent: #2563eb;
+  --role-tint: #e8f0ff;
+}
+
+.role-officer {
+  --role-accent: #0369a1;
+  --role-tint: #e0f2fe;
+}
+
+.role-admin {
+  --role-accent: #1e3a8a;
+  --role-tint: #e6eaf7;
+}
+
+.role-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 30px 28px 28px;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+  border-top: 5px solid var(--role-accent);
+  border-radius: 16px;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
+}
+
+.role-card:hover,
+.role-card:focus-within {
+  border-color: var(--role-accent);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.1);
+}
+
+.role-icon {
+  display: grid;
+  width: 60px;
+  height: 60px;
+  color: var(--role-accent);
+  background: var(--role-tint);
+  border-radius: 16px;
+  place-items: center;
+}
+
+.role-card h2 {
+  margin: 4px 0 0;
+  color: var(--navy);
+  font-size: 22px;
+  letter-spacing: -0.01em;
+}
+
+.role-card p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+/* The button sits at the bottom of every card, so the three line up. */
+.role-card .role-cta {
+  justify-content: center;
+  margin-top: auto;
+  background: var(--role-accent);
+  border-color: var(--role-accent);
+  box-shadow: none;
+}
+
+.role-card .role-cta:hover {
+  filter: brightness(0.92);
+}
+
+/* ---- step two: the form for the chosen role ------------------------------- */
+.auth-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  align-items: flex-start;
+  max-width: 480px;
+  margin: 0 auto;
+}
+
+.auth-flow .auth-card {
+  max-width: none;
+  padding: 28px;
+}
+
+.auth-back {
+  align-self: flex-start;
+}
+
+.role-badge {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 14px 6px 6px;
+  margin: 0 0 18px;
+  color: var(--text-soft);
+  font-size: 15px;
+  background: var(--role-tint, var(--primary-soft));
+  border-radius: 999px;
+}
+
+.role-badge strong {
+  color: var(--role-accent, var(--primary-strong));
+}
+
+.role-badge-icon {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  color: #ffffff;
+  background: var(--role-accent, var(--primary));
+  border-radius: 50%;
+  place-items: center;
+}
+
+.auth-form-title {
+  margin: 0 0 6px;
+  color: var(--navy);
+  font-size: 24px;
+  letter-spacing: -0.01em;
+}
+
+.auth-page .auth-card-head h1 + p,
+.auth-page .auth-card-head p {
+  color: var(--text-soft);
+}
+
+.field-error {
+  display: block;
+  margin-top: 6px;
+  color: #b91c1c;
+  font-size: 14px;
+}
+
+.auth-input[data-invalid='true'] {
+  border-color: var(--red);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.1);
+}
+
+/* ---- tablet and phone ------------------------------------------------------ */
+@media (max-width: 960px) {
+  .role-grid {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 560px;
+    margin-right: auto;
+    margin-left: auto;
+  }
+
+  .role-intro h1 {
+    font-size: 30px;
+  }
+}
+
+@media (max-width: 640px) {
+  .auth-header-inner {
+    padding: 10px 16px;
+  }
+
+  .auth-main {
+    padding: 32px 16px 32px;
+  }
+
+  .role-intro h1 {
+    font-size: 26px;
+  }
+
+  .role-intro p {
+    font-size: 16px;
+  }
+
+  .role-grid {
+    gap: 16px;
+    margin-top: 28px;
+  }
+
+  .role-card {
+    padding: 24px 20px 20px;
+  }
+
+  .auth-flow .auth-card {
+    padding: 22px 18px;
+  }
+
+  .auth-flow {
+    max-width: none;
+  }
+
+  .auth-flow .auth-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 420px) {
+  .auth-logo small {
+    display: none;
+  }
+
+  .auth-header .lang-switch-btn {
+    min-width: 48px;
+    padding: 0 10px;
+    font-size: 14px;
+  }
+}
+
+/* ==========================================================================
+   Citizen home: the assistant first, "Your complaints" beside it
+
+   The base .chat-* rules earlier in this file were written for a small card.
+   These rules, appended after them, make the assistant the main thing on the
+   page. Everything here is scoped to the citizen shell (.user-shell) or to
+   classes only the citizen home uses (.home-*, .chat-*, .cp-*, .rich-*).
+   ========================================================================== */
+
+/* ---- the two columns ------------------------------------------------------ */
+.home-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 68fr) minmax(300px, 32fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.home-assistant,
+.home-side {
+  min-width: 0;
+}
+
+/* ---- the assistant card ---------------------------------------------------- */
+.user-shell .chat-hero {
+  overflow: hidden;
+  min-height: 0;
+  border-color: #cfe0ff;
+  box-shadow: 0 10px 30px rgba(37, 99, 235, 0.08);
+}
+
+@media (min-width: 961px) {
+  .home-layout .chat-hero {
+    height: clamp(600px, calc(100vh - 130px), 860px);
+    height: clamp(600px, calc(100dvh - 130px), 860px);
+  }
+
+  .home-side {
+    position: sticky;
+    top: 92px;
+  }
+}
+
+.chat-head {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 22px;
+  background: #ffffff;
+  border-bottom: 1px solid var(--border);
+}
+
+.user-shell .chat-hero .ai-spark {
+  display: grid;
+  flex-shrink: 0;
+  width: 46px;
+  height: 46px;
+  color: #ffffff;
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  border-radius: 14px;
+  place-items: center;
+}
+
+.chat-head-title {
+  display: block;
+  color: var(--navy);
+  font-size: 18px;
+}
+
+.chat-head-sub {
+  margin: 2px 0 0;
+  color: var(--text-soft);
+  font-size: 14px;
+}
+
+.user-shell .chat-hero .chat-body {
+  /* The one area that flexes. Basis 0 so it takes exactly what is left; min-height
+     is a floor, not zero, so it can not be squeezed away. */
+  flex: 1 1 0;
+  gap: 16px;
+  min-height: 220px;
+  max-height: none;
+  padding: 22px;
+  background: #ffffff;
+}
+
+/* A scrolling flex column lets its children shrink below their content, which
+   clips a message instead of scrolling to it. Nothing inside may shrink. */
+.chat-body > * {
+  flex-shrink: 0;
+}
+
+/* ---- welcome and the six questions ---------------------------------------- */
+.chat-welcome {
+  padding: 20px 22px 18px;
+  background: linear-gradient(180deg, #eef4ff 0, #ffffff 100%);
+  border: 1px solid #dbe7ff;
+  border-radius: 16px;
+}
+
+.chat-welcome h2 {
+  margin: 0 0 6px;
+  color: var(--navy);
+  font-size: 26px;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.chat-welcome > p {
+  max-width: 60ch;
+  margin: 0 0 16px;
+  color: var(--text-soft);
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.chat-suggested-title {
+  display: block;
+  margin-bottom: 10px;
+  color: var(--text-soft);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.chat-questions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.chat-question {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 48px;
+  padding: 8px 12px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+}
+
+.chat-question:hover:not(:disabled) {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+
+.chat-question:disabled {
+  opacity: 0.6;
+}
+
+.chat-question-icon {
+  display: grid;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  color: var(--primary-strong);
+  background: var(--primary-soft);
+  border-radius: 10px;
+  place-items: center;
+}
+
+/* The toggle sits at the END of the conversation, inside the scrolling area. */
+.chat-suggest-toggle {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 14px;
+  color: var(--primary-strong);
+  font-size: 15px;
+  font-weight: 600;
+  background: var(--primary-soft);
+  border: 1px solid #cfe0ff;
+  border-radius: 22px;
+}
+
+.chat-suggest-toggle:hover {
+  border-color: var(--primary);
+}
+
+.chat-suggest-toggle .flip {
+  transform: rotate(180deg);
+}
+
+.chat-suggest-panel {
+  margin-top: 12px;
+}
+
+/* ---- the conversation ------------------------------------------------------ */
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.chat-log:empty {
+  display: none;
+}
+
+.user-shell .chat-message {
+  max-width: 92%;
+}
+
+.user-shell .chat-avatar {
+  width: 36px;
+  height: 36px;
+  color: var(--primary-strong);
+  background: var(--primary-soft);
+  border-color: #cfe0ff;
+}
+
+.user-shell .chat-message.from-user .chat-avatar {
+  color: #ffffff;
+  background: var(--primary-strong);
+  border-color: var(--primary-strong);
+}
+
+.user-shell .chat-bubble {
+  padding: 12px 16px;
+  color: var(--text);
+  white-space: normal;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  border-top-left-radius: 4px;
+  box-shadow: var(--shadow-sm);
+}
+
+.user-shell .chat-message.from-user .chat-bubble {
+  color: #ffffff;
+  white-space: pre-wrap;
+  background: var(--primary-strong);
+  border-color: var(--primary-strong);
+  border-top-left-radius: 14px;
+  border-top-right-radius: 4px;
+}
+
+.user-shell .chat-source {
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+/* Structured replies: paragraphs, numbered steps, bullets, bold. */
+.rich-text > :last-child {
+  margin-bottom: 0;
+}
+
+.rich-text p {
+  margin: 0 0 10px;
+}
+
+.rich-text ol,
+.rich-text ul {
+  padding-left: 22px;
+  margin: 0 0 10px;
+}
+
+.rich-text li {
+  margin-bottom: 6px;
+  padding-left: 2px;
+}
+
+.rich-text strong {
+  color: var(--navy);
+  font-weight: 700;
+}
+
+.chat-typing {
+  color: var(--text-soft);
+}
+
+/* ---- cards inside the conversation ----------------------------------------- */
+.chat-next {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 10px 14px;
+  margin-top: 6px;
+  background: #eef4ff;
+  border: 1px solid #cfe0ff;
+  border-radius: 12px;
+}
+
+.chat-next-title {
+  color: var(--primary-strong);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.chat-next-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-card-ticket {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+  max-width: 560px;
+  padding: 16px 18px;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+  border-left: 5px solid var(--primary);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.chat-card-ticket-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.chat-card-ticket-head code {
+  color: var(--primary-strong);
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.chat-card-ticket h3 {
+  margin: 0;
+  color: var(--navy);
+  font-size: 17px;
+}
+
+.chat-card-ticket .chat-card-ticket-plain {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 15px;
+}
+
+.chat-card-facts {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+}
+
+.chat-card-facts dt {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.chat-card-facts dd {
+  margin: 2px 0 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* ---- error, quick tickets, composer ----------------------------------------- */
+.user-shell .chat-error {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 22px 12px;
+}
+
+.chat-compose {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 10px;
+  align-items: flex-end;
+  padding: 14px 22px 8px;
+  background: #ffffff;
+  border-top: 1px solid var(--border);
+}
+
+.user-shell .chat-compose textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 52px;
+  max-height: 160px;
+  padding: 13px 16px;
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.45;
+  resize: none;
+  background: var(--surface-soft);
+  border: 1.5px solid var(--border-strong);
+  border-radius: 14px;
+  outline: none;
+}
+
+.user-shell .chat-compose textarea:focus {
+  background: #ffffff;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.14);
+}
+
+.user-shell .chat-compose .btn {
+  flex: 0 0 auto;
+  min-height: 52px;
+  border-radius: 14px;
+}
+
+.user-shell .chat-send {
+  padding: 0 22px;
+}
+
+.user-shell .chat-mic {
+  min-width: 52px;
+  padding: 0 14px;
+}
+
+.chat-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 22px;
+}
+
+.chat-foot p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.chat-formrow {
+  display: none;
+  margin-top: 8px;
+}
+
+.chat-form-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--primary-strong);
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.user-shell .chat-welcome .chat-honesty {
+  padding: 0;
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* ---- "Your complaints" ------------------------------------------------------ */
+.cp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+}
+
+.cp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cp-head h2 {
+  margin: 0;
+  color: var(--navy);
+  font-size: 20px;
+}
+
+.cp-figures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.cp-figures > div {
+  padding: 12px 14px;
+  background: var(--primary-soft);
+  border-radius: 12px;
+}
+
+.cp-figures dt {
+  color: var(--text-soft);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.cp-figures dd {
+  margin: 2px 0 0;
+  color: var(--navy);
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.cp-hint {
+  margin: -6px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+.cp-viewall {
+  justify-content: center;
+}
+
+.cp-loading,
+.cp-error {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 15px;
+}
+
+.cp-error {
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  color: #92400e;
+  background: var(--amber-soft);
+  border: 1px solid #fde68a;
+  border-radius: 12px;
+}
+
+.cp-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 4px 4px;
+  text-align: center;
+}
+
+.cp-empty p {
+  margin: 0 0 8px;
+  color: var(--text-soft);
+}
+
+.cp-empty-icon {
+  display: grid;
+  width: 52px;
+  height: 52px;
+  color: var(--primary-strong);
+  background: var(--primary-soft);
+  border-radius: 50%;
+  place-items: center;
+}
+
+/* ---- tablet and phone: the assistant stays first ---------------------------- */
+@media (max-width: 960px) {
+  .home-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+
+  .home-layout .chat-hero {
+    height: calc(100vh - 170px);
+    height: calc(100dvh - 170px);
+    min-height: 460px;
+    max-height: 760px;
+  }
+
+}
+
+@media (max-width: 720px) {
+  .chat-head {
+    padding: 12px 14px;
+  }
+
+  .chat-head-sub {
+    display: none;
+  }
+
+  .user-shell .chat-hero .chat-body {
+    padding: 14px;
+  }
+
+  .chat-welcome {
+    padding: 18px 14px;
+  }
+
+  .chat-welcome h2 {
+    font-size: 23px;
+  }
+
+  .chat-welcome > p {
+    margin-bottom: 16px;
+    font-size: 16px;
+  }
+
+  .chat-questions {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .chat-question {
+    min-height: 52px;
+    padding: 8px 12px;
+  }
+
+  .chat-compose {
+    padding: 10px 14px 6px;
+  }
+
+  .user-shell .chat-error {
+    padding-right: 14px;
+    padding-left: 14px;
+  }
+
+  .user-shell .chat-error {
+    margin-right: 0;
+    margin-left: 0;
+  }
+
+  .user-shell .chat-message {
+    max-width: 100%;
+  }
+
+  .user-shell .chat-send span {
+    display: none;
+  }
+
+  .user-shell .chat-send {
+    padding: 0 16px;
+  }
+
+  .chat-card-ticket {
+    max-width: none;
+  }
+}
+
+/* The Enter / Shift+Enter hint is for keyboards, not for a touch screen. */
+@media (hover: none) {
+  .chat-foot p {
+    display: none;
+  }
+}
+
+/* ==========================================================================
+   The assistant on a phone
+
+   WHAT WAS WRONG, MEASURED IN A REAL BROWSER at exact widths (the app, with its
+   network stubbed, in an iframe of each width):
+
+     * the message box, microphone and Send were three full-width rows - 213px
+       of a ~460-570px card - because an older rule (.chat-compose .btn
+       { width: 100% } with flex-wrap) was never undone;
+     * the conversation area was left with 28-86px, a sliver;
+     * the welcome was scrolled out of view on load (the auto-scroll ran on
+       mount);
+     * a fixed-height card with its own scroll area sat inside a scrolling page:
+       two scrollbars;
+     * the ticket chips were a sideways scroller that broke inside the id.
+
+   TWO KINDS OF RULE, AND WHY.
+
+   @container assistant (max-width: 560px)  - how the assistant is LAID OUT
+     inside itself. Keyed to the width of the assistant's own column, not the
+     screen, so it covers a phone AND the narrow column a 1024px laptop gives it
+     (which was just as cramped), and does nothing where the column is wide. A
+     desktop at 1280px and above, and a tablet in portrait, do not match it.
+
+   @media (max-width: 767px)  - how the assistant sits in the PAGE on a phone:
+     it takes the full width, grows with its conversation, and the message box
+     is pinned to the bottom of the screen above the tab bar.
+
+   Nothing here is outside those two conditions, so the desktop layout is
+   unchanged.
+   ========================================================================== */
+
+.home-assistant {
+  container-type: inline-size;
+  container-name: assistant;
+}
+
+/* The failed-message box now lives inside the conversation, which already has
+   its own padding. */
+.chat-body .chat-error {
+  margin: 0;
+}
+
+/* The scroll marker takes no room: the negative margin cancels the flex gap it
+   would otherwise add under the conversation. */
+.chat-end {
+  height: 0;
+  margin-top: -16px;
+}
+
+/* ---- the assistant, compact (its own column is narrow) ---------------------- */
+@container assistant (max-width: 560px) {
+  .chat-head {
+    gap: 10px;
+    padding: 10px 14px;
+  }
+
+  .user-shell .chat-hero .ai-spark {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+  }
+
+  .chat-head-title {
+    font-size: 16px;
+  }
+
+  .chat-head-sub {
+    display: none;
+  }
+
+  .user-shell .chat-hero .chat-body {
+    gap: 14px;
+    padding: 14px;
+  }
+
+  /* The welcome stops being a framed panel: on a small screen the frame only
+     costs width. */
+  .chat-welcome {
+    padding: 2px 0 0;
+    background: none;
+    border: 0;
+  }
+
+  .chat-welcome h2 {
+    font-size: 22px;
+  }
+
+  .chat-welcome > p {
+    margin-bottom: 14px;
+    font-size: 15px;
+  }
+
+  /* Questions as compact chips that wrap, not six full-width rows. */
+  .chat-questions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .chat-question {
+    flex: 0 1 auto;
+    gap: 8px;
+    min-height: 44px;
+    max-width: 100%;
+    padding: 8px 14px;
+    font-size: 15px;
+    border-radius: 22px;
+  }
+
+  .chat-question-icon {
+    width: auto;
+    height: auto;
+    background: none;
+    border-radius: 0;
+  }
+
+  .chat-suggested-title {
+    margin-bottom: 8px;
+  }
+
+  /* Bubbles use the width: the avatar goes (side, colour and the name above
+     each bubble already say who is speaking). */
+  .user-shell .chat-avatar {
+    display: none;
+  }
+
+  .user-shell .chat-message.from-assistant {
+    max-width: 96%;
+  }
+
+  .user-shell .chat-message.from-user {
+    max-width: 88%;
+  }
+
+  .user-shell .chat-bubble {
+    padding: 10px 13px;
+    overflow-wrap: anywhere;
+  }
+
+  .rich-text ol,
+  .rich-text ul {
+    padding-left: 20px;
+  }
+
+  .chat-draft-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chat-next {
+    padding: 10px 12px;
+  }
+
+  /* One row: the box takes what the two round buttons leave. */
+  .chat-compose {
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .user-shell .chat-compose textarea {
+    min-height: 48px;
+    /* Four lines at most: with the keyboard open there is little screen left. */
+    max-height: 120px;
+    padding: 12px 16px;
+    border-radius: 24px;
+  }
+
+  /* One line, cut cleanly at the edge - not wrapped and sliced in half by the
+     one-row box. */
+  .user-shell .chat-compose textarea::placeholder {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .user-shell .chat-compose .btn {
+    justify-content: center;
+    width: 48px;
+    min-width: 48px;
+    min-height: 48px;
+    padding: 0;
+    border-radius: 50%;
+  }
+
+  .user-shell .chat-send span {
+    display: none;
+  }
+
+  /* The footer line is not shown in a narrow column; its link is offered with
+     the suggestions instead. */
+  .chat-foot {
+    display: none;
+  }
+
+  .chat-formrow {
+    display: block;
+  }
+
+  .chat-card-ticket {
+    max-width: none;
+  }
+}
+
+/* ---- the assistant on a phone, in the page ----------------------------------- */
+@media (max-width: 767px) {
+  .user-shell {
+    /* A pixel LESS than the tab bar is tall (60px + padding/border = 65px), so
+       the pinned box tucks under its top edge and no content shows in a gap. */
+    --tabbar-h: 64px;
+  }
+
+  /* Edge to edge: the page's own side padding goes on the home, and the
+     complaints panel gets its own below. (Supported wherever :has is; without
+     it the page simply keeps its padding.) */
+  .user-shell .page-content:has(.home-layout) {
+    padding: 0 0 96px;
+  }
+
+  .home-layout {
+    gap: 16px;
+  }
+
+  .home-side {
+    padding: 0 12px;
+  }
+
+  /* No fixed height and no scroll area of its own: the card grows with its
+     conversation and the PAGE scrolls - one scrollbar instead of two. */
+  .user-shell .chat-hero,
+  .home-layout .chat-hero {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    /* At least a screen tall, so the message box rests at the bottom of the
+       screen even before there is much to read - as in any chat app - instead
+       of floating mid-page with the complaints panel right under it. */
+    min-height: 100vh;
+    min-height: 100dvh;
+    max-height: none;
+    overflow: visible;
+    overflow: clip;
+    border-width: 0 0 1px;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .user-shell .chat-hero .chat-body {
+    /* Grows to fill a short conversation (that is what rests the message box at
+       the bottom) but never shrinks and never scrolls on its own. */
+    flex: 1 0 auto;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+  }
+
+  /* Pinned just above the tab bar, so the box is always within reach. */
+  .chat-dock {
+    position: sticky;
+    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    z-index: 20;
+    background: #ffffff;
+    border-top: 1px solid var(--border-strong);
+    box-shadow: 0 -6px 16px rgba(15, 23, 42, 0.06);
+  }
+
+  /* Room under the newest message for the pinned box, so it is never hidden
+     behind it. */
+  .chat-end {
+    scroll-margin-bottom: 150px;
+  }
+
+  .user-shell .chat-listening,
+  .user-shell .chat-dock .chat-error {
+    margin: 0;
+    padding: 8px 14px 0;
+  }
+}
+
+/* The closed navigation drawer is parked off-screen, but its shadow (offset 20px
+   to the right) was still bleeding in as a dark smear down the left edge. */
+@media (max-width: 960px) {
+  .user-shell .sidebar:not(.open) {
+    box-shadow: none;
+  }
+}
+
+/* The page title next to the language switch was being squeezed to "H." on a
+   narrow screen. The tab bar already shows where you are. */
+@media (max-width: 480px) {
+  .user-shell .topbar-title {
+    display: none;
+  }
+}
+
+/* The drawer's own close button is for the drawer. On a wide screen the sidebar
+   is not a drawer, but .icon-btn (declared later, same weight) was making the X
+   show beside the brand anyway. */
+.user-shell .sidebar-close {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  .user-shell .sidebar-close {
+    display: inline-grid;
+  }
+}
+
+/* ==========================================================================
+   Simpler home: four questions up front, and the rest on request
+   ========================================================================== */
+
+/* "More questions" under the four. Quiet, like a link - it is the way to the
+   rest, not a fifth thing to read. */
+.chat-more-toggle {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 4px;
+  margin-top: 6px;
+  color: var(--primary-strong);
+  font-size: 15px;
+  font-weight: 600;
+  background: none;
+  border: 0;
+}
+
+.chat-more-toggle:hover {
+  text-decoration: underline;
+}
+
+.chat-more-toggle .flip {
+  transform: rotate(180deg);
+}
+
+.chat-more-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 8px;
+}
+
+/* "Check one of your complaints": a plain list, not a row of ticket numbers. */
+.chat-lookup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.chat-more-panel .chat-lookup {
+  margin-top: 0;
+}
+
+.chat-lookup label {
+  color: var(--text-soft);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.user-shell .chat-lookup select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 12px;
+  color: var(--text);
+  text-overflow: ellipsis;
+  background: #ffffff;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 12px;
+}
+
+.user-shell .chat-lookup select:focus {
+  border-color: var(--primary);
+  outline: none;
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.14);
 }

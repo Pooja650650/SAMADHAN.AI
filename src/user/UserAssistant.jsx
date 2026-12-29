@@ -1,11 +1,25 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { Bot, Globe2, ShieldCheck, Sparkles, TriangleAlert } from 'lucide-react'
-import PageHeader from '../components/PageHeader'
+import { TriangleAlert } from 'lucide-react'
 import { api } from '../api/client'
+import { useLang } from '../i18n/useLang'
 import Chatbot from './Chatbot'
 
+// ---------------------------------------------------------------------------
+// The assistant on its own page.
+//
+// Home (/user) is now the assistant, so nothing in the navigation points here.
+// The route is kept because old links, bookmarks and the "Edit in form" round
+// trip may still use it, and a working page is better than a dead URL.
+//
+// The four-step explainer, the "multi-language" callout and the "powered by"
+// callout were removed: the chat header says what the assistant does, the
+// language switch is in the page header, and a short honesty line sits under
+// the message box. A citizen does not need an essay about the assistant before
+// using it.
+// ---------------------------------------------------------------------------
+
 export default function UserAssistant() {
+  const { t } = useLang()
   const [complaints, setComplaints] = useState([])
   const [error, setError] = useState('')
 
@@ -14,10 +28,10 @@ export default function UserAssistant() {
       const result = await api.listMyGrievances()
       setComplaints(Array.isArray(result) ? result : [])
       setError('')
-    } catch (requestError) {
-      setError(requestError.message ?? 'Could not load your complaints.')
+    } catch {
+      setError(t('complaints.loadError'))
     }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     loadComplaints()
@@ -25,97 +39,18 @@ export default function UserAssistant() {
 
   return (
     <div className="page-stack">
-      <PageHeader
-        title="AI complaint assistant"
-        subtitle="Describe your issue in your own language. You confirm every complaint before it is submitted."
-      />
-
+      <h1 className="sr-only">{t('chat.title')}</h1>
       {error && (
         <div className="api-banner" role="alert">
-          <TriangleAlert size={15} aria-hidden="true" />
+          <TriangleAlert size={16} aria-hidden="true" />
           <span>{error}</span>
           <button type="button" className="link-button" onClick={loadComplaints}>
-            Try again
+            {t('common.tryAgain')}
           </button>
         </div>
       )}
 
-      <div className="assistant-layout">
-        <Chatbot complaints={complaints} onSubmitted={loadComplaints} />
-
-        <aside className="assistant-side">
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">How it works</h2>
-                <p className="card-subtitle">Human confirmation is always required</p>
-              </div>
-            </div>
-            <div className="card-body">
-              <ol className="assistant-steps">
-                <li>
-                  <span>1</span>
-                  <div>
-                    <strong>Describe the problem</strong>
-                    <p>Type naturally in English, हिंदी or मराठी — no form needed.</p>
-                  </div>
-                </li>
-                <li>
-                  <span>2</span>
-                  <div>
-                    <strong>Answer follow-ups</strong>
-                    <p>The assistant asks for location or other missing details.</p>
-                  </div>
-                </li>
-                <li>
-                  <span>3</span>
-                  <div>
-                    <strong>Review the summary</strong>
-                    <p>Check the category, priority, and description it prepares.</p>
-                  </div>
-                </li>
-                <li>
-                  <span>4</span>
-                  <div>
-                    <strong>Confirm and track</strong>
-                    <p>Submit to get your ticket ID, then follow it in My Complaints.</p>
-                  </div>
-                </li>
-              </ol>
-            </div>
-          </section>
-
-          <div className="info-callout info-callout--soft">
-            <Globe2 size={17} aria-hidden="true" />
-            <p>
-              <strong>Multi-language intake.</strong> The assistant supports English, हिंदी and
-              मराठी. Switch the language from the chat header at any time.
-            </p>
-          </div>
-
-          <div className="info-callout info-callout--violet">
-            <Sparkles size={17} aria-hidden="true" />
-            <p>
-              <strong>Powered by Samadhan AI&apos;s own assistant.</strong> Understanding your
-              complaint, asking for what is missing, and preparing the draft are done by the portal
-              itself. Where a model is connected it helps word the reply — it never decides your
-              complaint, and the portal never invents an answer.
-            </p>
-          </div>
-
-          <div className="info-callout">
-            <ShieldCheck size={17} aria-hidden="true" />
-            <p>
-              <strong>Your data is scoped.</strong> The assistant only receives your own complaints
-              and account details, and ticket lookups are limited to your account.
-            </p>
-          </div>
-
-          <Link to="/user/new" className="btn btn-secondary btn-block">
-            <Bot size={14} /> Prefer the complaint form?
-          </Link>
-        </aside>
-      </div>
+      <Chatbot complaints={complaints} onSubmitted={loadComplaints} />
     </div>
   )
 }
