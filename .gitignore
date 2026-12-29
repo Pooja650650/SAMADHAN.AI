@@ -28,3 +28,8 @@ server/.env
 *.njsproj
 *.sln
 *.sw?
+# Local production database backups
+server/data/*.db.bak-*
+
+# Extracted HackFusion policy dataset (keep ZIP as local source)
+hackfusion-data/

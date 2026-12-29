@@ -28,6 +28,7 @@ import {
 } from './duplicateSuggestions.js'
 import { createEvidenceSchema } from './evidenceStore.js'
 import { createKnowledgeBaseSchema } from './knowledgeBase.js'
+import { createPolicySchema } from './policyStore.js'
 
 /** Tables created by this migration, in creation order. */
 export const NEW_TABLES = [
@@ -237,13 +238,16 @@ function hasTable(db, name) {
  *   1  official dataset foundation, audit log, duplicate suggestions/decisions
  *   2  knowledge base for retrieval (kb_documents, kb_chunks, kb_chunks_fts)
  *   3  citizen-attached evidence (grievance_evidence)
+ *   4  version-keyed live policy snapshots (policy_versions,
+ *      policy_local_rules, policy_fields, and the four new nullable columns
+ *      the V2-V4 category master introduces)
  *
  * Every version's migration is additive and idempotent, so a database at 0, at
  * 1 or at 2 is brought to the current version by running the bodies in order.
  * There is no per-version branching to get wrong: running an already-applied
  * body creates nothing and reports nothing.
  */
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 /** Reads PRAGMA user_version. Returns 0 when it has never been set. */
 export function readSchemaVersion(db) {
@@ -400,6 +404,50 @@ export function applyPhase3Migration(db) {
   db.exec('BEGIN')
   try {
     const applied = applyPhase3MigrationBody(db)
+    db.exec('COMMIT')
+    return applied
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* transaction already resolved */
+    }
+    throw error
+  }
+}
+
+/**
+ * Schema version 4: version-keyed live policy snapshots. Transaction-neutral,
+ * like the three bodies above, so db.js can run all four inside its single
+ * BEGIN IMMEDIATE.
+ *
+ * Strictly additive: three new tables, their indexes, four nullable columns on
+ * `category_master` and one on `department_directory`. It reads no existing
+ * row, rewrites no table, and changes nothing any existing query selects -
+ * `SELECT *` in data/lookup.js keeps working because every new column is
+ * nullable and data/lookup.js normalises by name, ignoring what it does not
+ * know.
+ *
+ * The two column loops are skipped when their table is absent, exactly as the
+ * `users` loop in Phase 1 is.
+ *
+ * @returns {{tablesCreated: string[], indexesCreated: string[],
+ *            categoryColumnsAdded: string[], departmentColumnsAdded: string[]}}
+ */
+export function applyPhase4MigrationBody(db) {
+  return createPolicySchema(db)
+}
+
+/**
+ * Applies schema version 4 in a transaction of its own. Idempotent.
+ *
+ * The public entry point, mirroring the three above: a caller that already
+ * holds a transaction should use applyPhase4MigrationBody instead.
+ */
+export function applyPhase4Migration(db) {
+  db.exec('BEGIN')
+  try {
+    const applied = applyPhase4MigrationBody(db)
     db.exec('COMMIT')
     return applied
   } catch (error) {

@@ -116,6 +116,18 @@ try {
       list('evidence indexes created', evidence.indexesCreated)
     }
 
+    // Schema version 4: the policy version store. Its two column lists are
+    // reported separately from the Phase 1 grievance/user columns, because
+    // they are columns on the REFERENCE tables and an operator reading
+    // "columns added" should not have to guess which table gained what.
+    const policy = migration.applied?.policy
+    if (policy) {
+      list('policy tables created', policy.tablesCreated)
+      list('policy indexes created', policy.indexesCreated)
+      list('category_master columns added', policy.categoryColumnsAdded)
+      list('department_directory columns added', policy.departmentColumnsAdded)
+    }
+
     // EVERY PHASE IS COUNTED HERE, not only the first.
     //
     // This used to count the version-1 arrays alone, so an upgrade that created
@@ -131,7 +143,11 @@ try {
       (kb?.tablesCreated?.length ?? 0) === 0 &&
       (kb?.indexesCreated?.length ?? 0) === 0 &&
       (evidence?.tablesCreated?.length ?? 0) === 0 &&
-      (evidence?.indexesCreated?.length ?? 0) === 0
+      (evidence?.indexesCreated?.length ?? 0) === 0 &&
+      (policy?.tablesCreated?.length ?? 0) === 0 &&
+      (policy?.indexesCreated?.length ?? 0) === 0 &&
+      (policy?.categoryColumnsAdded?.length ?? 0) === 0 &&
+      (policy?.departmentColumnsAdded?.length ?? 0) === 0
     if (nothing) {
       // The schema was already in place but carried no version marker - a
       // database created before this mechanism existed. Only the marker moved.

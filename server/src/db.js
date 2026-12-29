@@ -8,6 +8,7 @@ import {
   applyPhase1MigrationBody,
   applyPhase2MigrationBody,
   applyPhase3MigrationBody,
+  applyPhase4MigrationBody,
   readSchemaVersion,
   writeSchemaVersion,
 } from './data/migrations.js'
@@ -272,6 +273,9 @@ function migrateIfNeeded(handle, capability, targetIsProtected) {
     // base is: an operator should see WHICH part of the schema changed, not a
     // single merged list that hides it.
     applied.evidence = applyPhase3MigrationBody(handle)
+    // Version 4, reported under its own key for the same reason: an operator
+    // should see that the policy version store changed, not a merged list.
+    applied.policy = applyPhase4MigrationBody(handle)
     writeSchemaVersion(handle, SCHEMA_VERSION)
 
     handle.exec('COMMIT')

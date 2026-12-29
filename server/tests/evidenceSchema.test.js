@@ -258,7 +258,11 @@ describe('schema version 3: the migration adds one table and its indexes', () =>
     // compares against the constant, so a future additive migration changes
     // this single line. Keeping one literal somewhere is what stops the
     // constant being raised by accident with every test still green.
-    assert.equal(SCHEMA_VERSION, 3, 'schema version 3 is the citizen evidence table')
+    // Moved from 3 to 4 by the policy version store, which is exactly what
+    // the paragraph above describes: one literal, changed deliberately, once
+    // per additive migration. Evidence is still version 3 - the assertions
+    // below prove its objects survive - and 4 is now the current schema.
+    assert.equal(SCHEMA_VERSION, 4, 'schema version 4 is the policy version store')
   })
 
   it('db.js applies it inside the single migration transaction, before the marker', () => {
@@ -352,7 +356,10 @@ describe('schema version 3: existing data and tables are untouched', () => {
     applyPhase3MigrationBody(db)
     writeSchemaVersion(db, SCHEMA_VERSION)
 
-    assert.equal(readSchemaVersion(db), 3)
+    // Compared against the constant, like every other assertion in this file
+    // except the single pinned literal above: what is being checked is that
+    // the marker written on line 357 round-trips, not what its value is.
+    assert.equal(readSchemaVersion(db), SCHEMA_VERSION)
     assert.equal(
       db.prepare('SELECT category FROM category_master WHERE category_id = ?').get('C001').category,
       'Roads',

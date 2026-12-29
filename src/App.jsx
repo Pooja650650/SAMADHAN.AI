@@ -12,6 +12,7 @@ import Agents from './pages/Agents'
 import Analytics from './pages/Analytics'
 import ReviewQueue from './pages/ReviewQueue'
 import OfficerManagement from './pages/OfficerManagement'
+import PolicyVersions from './pages/PolicyVersions'
 import Login from './pages/auth/Login'
 import RoleSelect from './pages/auth/RoleSelect'
 import Register from './pages/auth/Register'
@@ -118,6 +119,13 @@ export default function App() {
                   them a second time regardless of what this guard does.
                 */}
                 <Route path="officers" element={<OfficerManagement />} />
+                {/*
+                  Live policy versions. Inside the admin subtree for the same
+                  reason officer accounts are: /api/policy is mounted behind
+                  requireAdmin, so an officer or a citizen reaching this path
+                  would be refused by the server regardless of this guard.
+                */}
+                <Route path="policy" element={<PolicyVersions />} />
                 <Route path="agents" element={<Agents />} />
                 <Route path="analytics" element={<Analytics />} />
               </Route>

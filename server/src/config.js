@@ -350,6 +350,7 @@ export const config = {
       : path.resolve(serverRoot, '..'),
     autoLoad: String(process.env.DATASET_AUTOLOAD ?? 'false').trim().toLowerCase() === 'true',
   },
+
   // Validated AND bounded, not just coerced. Node does not reject a bad
   // timer delay: it coerces NaN, negatives, sub-millisecond fractions and
   // anything above 2^31-1 to a 1 ms delay (all verified), which would turn
@@ -547,5 +548,24 @@ export const config = {
   policy: {
     autoResolutionThreshold: threshold.value,
     thresholdSource: threshold.source,
+    // Live policy updates. Each version folder (V2, V3, V4) holds the FOUR
+    // configuration files that make one replacement snapshot.
+    // POLICY_UPDATES_DIR lets a different set be supplied at judging time
+    // without touching code.
+    //
+    // IT LIVES HERE RATHER THAN IN A SECOND `policy` BLOCK. An earlier draft
+    // added one, which silently LOST this setting: a duplicate key in an
+    // object literal keeps the last definition, so config.policy.updatesDir
+    // read undefined while every test still passed. The lint rule caught it;
+    // one block per concern is what stops it happening again.
+    //
+    // THERE IS NO AUTOLOAD, AND THERE MUST NOT BE. Activating a version
+    // replaces the category master and the department directory and moves the
+    // active pointer; that is an explicit, audited administrator action, never
+    // something a restart performs by surprise. The only way in is
+    // POST /api/policy/activate, behind requireAdmin.
+    updatesDir: process.env.POLICY_UPDATES_DIR
+      ? path.resolve(process.env.POLICY_UPDATES_DIR)
+      : path.resolve(serverRoot, '..', 'hackfusion-data', 'HackFusion_Policy_Updates'),
   },
 }
