@@ -384,6 +384,12 @@ export const api = {
   runTriage: (id) =>
     request(`/grievances/${encodeURIComponent(id)}/triage`, { method: 'POST' }),
 
+  assignCategory: (id, categoryId) =>
+    request(`/grievances/${encodeURIComponent(id)}/category`, {
+      method: 'PATCH',
+      body: { categoryId },
+    }),
+
   draftResolution: (id) =>
     request(`/grievances/${encodeURIComponent(id)}/resolution-draft`, { method: 'POST' }),
 
@@ -551,6 +557,7 @@ export const api = {
 
   // Reference data, readable by any authenticated role. UNWRAPPED to the array.
   listDepartments: () => request('/departments'),
+  listCategories: () => request('/categories'),
 
   // Admin-only "Needs Attention" queue. Same mount, same guarantee.
   getReviewQueue: () => request('/grievances/review-queue'),

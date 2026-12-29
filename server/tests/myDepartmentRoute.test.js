@@ -475,3 +475,108 @@ describe('PHASE 3: the admin and citizen APIs are untouched', () => {
     for (const id of [...D002_IDS, ...D003_IDS, UNROUTED_ID]) assert.ok(ids.includes(id), id)
   })
 })
+
+describe('admin category assignment and officer location visibility', () => {
+  it('assigns non-sensitive category to share location and release evidence safely', async () => {
+    const { buildLookupsFromRows } = await import('../src/data/lookup.js')
+    const { setLookups } = await import('../src/data/lookupStore.js')
+
+    setLookups(
+      buildLookupsFromRows({
+        categories: [
+          {
+            category_id: 'C006',
+            category: 'Sanitation and Waste',
+            subcategory: 'Missed waste collection',
+            responsible_department_id: 'D003',
+            responsible_department: 'Municipal Sanitation',
+            sla_days: 2,
+            sensitive: 0,
+            identity_hiding: 0,
+            default_priority: 'MEDIUM',
+            auto_resolution_allowed: 0,
+          },
+          {
+            category_id: 'C030',
+            category: 'Public Health Services',
+            subcategory: 'Sensitive health report',
+            responsible_department_id: 'D003',
+            responsible_department: 'Municipal Sanitation',
+            sla_days: 1,
+            sensitive: 1,
+            identity_hiding: 1,
+            default_priority: 'HIGH',
+            auto_resolution_allowed: 0,
+          },
+        ],
+        departments: [
+          { department_id: 'D003', department_name: 'Municipal Sanitation' },
+        ],
+      }),
+    )
+
+    try {
+      await withServer(async (base) => {
+        const publicCaseId = D003_IDS[0]
+        const sensitiveCaseId = D003_IDS[1]
+
+        // Non-admin refused.
+        const forbidden = await send(base, `/api/grievances/${publicCaseId}/category`, {
+          method: 'PATCH',
+          token: D003_OFFICER.token,
+          body: { categoryId: 'C006' },
+        })
+        assert.equal(forbidden.status, 403)
+
+        // Admin assigns non-sensitive category.
+        const assignedPublic = await send(base, `/api/grievances/${publicCaseId}/category`, {
+          method: 'PATCH',
+          token: ADMIN.token,
+          body: { categoryId: 'C006' },
+        })
+        assert.equal(assignedPublic.status, 200)
+        const assignedPublicBody = await body(assignedPublic)
+        assert.equal(assignedPublicBody.data.categoryId, 'C006')
+        assert.equal(
+          db.prepare('SELECT subcategory FROM grievances WHERE id = ?').get(publicCaseId).subcategory,
+          'Missed waste collection',
+        )
+
+        // Admin assigns sensitive category.
+        const assignedSensitive = await send(base, `/api/grievances/${sensitiveCaseId}/category`, {
+          method: 'PATCH',
+          token: ADMIN.token,
+          body: { categoryId: 'C030' },
+        })
+        assert.equal(assignedSensitive.status, 200)
+
+        // Officer sees location ONLY for non-sensitive case, never for sensitive case.
+        const listRes = await body(
+          await send(base, '/api/my-department/grievances', { token: D003_OFFICER.token }),
+        )
+        const publicRow = listRes.data.find((row) => row.id === publicCaseId)
+        const sensitiveRow = listRes.data.find((row) => row.id === sensitiveCaseId)
+        assert.equal(publicRow.location, 'Ward 4')
+        assert.equal(Object.hasOwn(sensitiveRow, 'location'), false)
+
+        // Evidence list is releasable for C006 and restricted for C030.
+        const publicEvidence = await body(
+          await send(base, `/api/my-department/grievances/${publicCaseId}/evidence`, {
+            token: D003_OFFICER.token,
+          }),
+        )
+        assert.equal(publicEvidence.meta.restricted, false)
+
+        const sensitiveEvidence = await body(
+          await send(base, `/api/my-department/grievances/${sensitiveCaseId}/evidence`, {
+            token: D003_OFFICER.token,
+          }),
+        )
+        assert.equal(sensitiveEvidence.meta.restricted, true)
+        assert.equal(sensitiveEvidence.meta.restrictedCode, 'RESTRICTED_CATEGORY')
+      })
+    } finally {
+      setLookups(null)
+    }
+  })
+})

@@ -55,12 +55,16 @@ function isSafeTraceUrl(value) {
 
 export default function GrievanceDetail() {
   const { id } = useParams()
-  const { grievances, loading, updateStatus, addNote, runTriage } = useGrievances()
+  const { grievances, loading, updateStatus, addNote, runTriage, assignCategory } = useGrievances()
   const [note, setNote] = useState('')
   const [pending, setPending] = useState(false)
   const [actionError, setActionError] = useState('')
   const [draft, setDraft] = useState('')
   const [draftLoading, setDraftLoading] = useState(false)
+  const [categories, setCategories] = useState([])
+  const [selectedCategoryId, setSelectedCategoryId] = useState('')
+  const [assigningCategory, setAssigningCategory] = useState(false)
+  const [categoryNotice, setCategoryNotice] = useState('')
   // Keyed by case id so the result is matched to the case it was fetched for.
   const [trace, setTrace] = useState({ id: null, url: null })
   // Possible duplicates. Admin-only by mount on the server. Keyed by case id
@@ -98,6 +102,23 @@ export default function GrievanceDetail() {
     }
   }, [id])
 
+  // Load official Category Master rows so an admin can resolve ambiguous or
+  // unassessed cases (unlocking non-sensitive evidence release safely).
+  useEffect(() => {
+    let cancelled = false
+    api
+      .listCategories()
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setCategories(rows)
+      })
+      .catch(() => {
+        if (!cancelled) setCategories([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   // Possible duplicates for this case. Read-only and informational: this panel
   // offers no action, because confirming or dismissing a duplicate does not
   // exist yet. Failures are swallowed exactly as the trace lookup swallows
@@ -121,6 +142,23 @@ export default function GrievanceDetail() {
       cancelled = true
     }
   }, [id])
+
+  // Load official Category Master rows so an admin can resolve ambiguous or
+  // unassessed cases (unlocking non-sensitive evidence release safely).
+  useEffect(() => {
+    let cancelled = false
+    api
+      .listCategories()
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setCategories(rows)
+      })
+      .catch(() => {
+        if (!cancelled) setCategories([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Stage 2B-3: what a human decided about each suggestion. READ-ONLY here.
   // An admin may see decisions and may not make them - there is no control on
@@ -148,6 +186,23 @@ export default function GrievanceDetail() {
       cancelled = true
     }
   }, [id])
+
+  // Load official Category Master rows so an admin can resolve ambiguous or
+  // unassessed cases (unlocking non-sensitive evidence release safely).
+  useEffect(() => {
+    let cancelled = false
+    api
+      .listCategories()
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setCategories(rows)
+      })
+      .catch(() => {
+        if (!cancelled) setCategories([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Derived during render rather than reset inside the effect, so navigating
   // between cases can never show the previous case's trace for a frame.
@@ -223,6 +278,24 @@ export default function GrievanceDetail() {
       setNote('')
     } catch (requestError) {
       setActionError(requestError.message ?? 'The note could not be saved.')
+    }
+  }
+
+  async function handleAssignCategory() {
+    if (!grievance || !selectedCategoryId) return
+    setAssigningCategory(true)
+    setActionError('')
+    setCategoryNotice('')
+    try {
+      const updated = await assignCategory(grievance.id, selectedCategoryId)
+      setSelectedCategoryId('')
+      setCategoryNotice(
+        `Assigned official category ${updated.categoryId}${updated.subcategory ? ` (${updated.subcategory})` : ''}.`,
+      )
+    } catch (requestError) {
+      setActionError(requestError.message ?? 'Could not assign official category.')
+    } finally {
+      setAssigningCategory(false)
     }
   }
 
@@ -339,9 +412,48 @@ export default function GrievanceDetail() {
                   <span className="meta-label">Official category</span>
                   <div className="meta-value">
                     {grievance.categoryId
-                      ? `${grievance.categoryId}${grievance.slaDays ? ` · ${grievance.slaDays}-day SLA` : ''}`
+                      ? `${grievance.categoryId}${grievance.subcategory ? ` · ${grievance.subcategory}` : ''}${grievance.slaDays ? ` · ${grievance.slaDays}-day SLA` : ''}`
                       : 'Unresolved'}
                   </div>
+                  {categories.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' }}>
+                      <select
+                        aria-label="Assign official category"
+                        value={selectedCategoryId}
+                        onChange={(event) => setSelectedCategoryId(event.target.value)}
+                        style={{
+                          flex: '1 1 200px',
+                          minHeight: '36px',
+                          padding: '0 8px',
+                          borderRadius: '8px',
+                          border: '1px solid var(--border-strong, #cbd5e1)',
+                          background: '#fff',
+                          fontSize: '13px',
+                        }}
+                      >
+                        <option value="">Select official category…</option>
+                        {categories.map((cat) => (
+                          <option key={cat.categoryId} value={cat.categoryId}>
+                            {cat.categoryId} — {cat.category}: {cat.subcategory}
+                            {cat.sensitive ? ' (Protected)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={handleAssignCategory}
+                        disabled={!selectedCategoryId || assigningCategory}
+                      >
+                        {assigningCategory ? 'Assigning…' : 'Assign'}
+                      </button>
+                    </div>
+                  )}
+                  {categoryNotice && (
+                    <p className="inline-success" role="status" style={{ marginTop: '8px' }}>
+                      <CheckCircle2 size={14} aria-hidden="true" /> {categoryNotice}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <span className="meta-label">Observability</span>

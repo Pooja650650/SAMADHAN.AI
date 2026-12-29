@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { runIntake, runReTriage } from '../agents/pipeline.js'
 import { draftResolution } from '../agents/resolution.js'
 import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
+import { getLookups } from '../data/lookupStore.js'
 import { HttpError } from '../errors.js'
 import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import { traceUrl } from '../observability/langfuse.js'
@@ -388,6 +389,86 @@ grievancesRouter.get('/:id/tasks', (req, res) => {
     },
     meta: summary.counts,
   })
+})
+
+// PATCH /api/grievances/:id/category — admin assigns an official category_id
+// for ambiguous or unassessed cases so policy, SLA, routing, and evidence
+// release checks can evaluate cleanly against the official Category Master.
+grievancesRouter.patch('/:id/category', (req, res) => {
+  const grievance = getGrievance(req.params.id)
+  if (!grievance) throw new HttpError(404, 'Grievance not found')
+
+  const categoryId = clean(req.body?.categoryId, 32)
+  if (!categoryId) throw new HttpError(400, 'categoryId is required')
+
+  const lookups = getLookups()
+  if (!lookups || lookups.ready !== true) {
+    throw new HttpError(
+      503,
+      'Official category data is not loaded on this server, so a category cannot be assigned.',
+    )
+  }
+
+  const category = lookups.getCategory(categoryId)
+  if (!category) {
+    throw new HttpError(400, 'That category does not exist in the official category master.')
+  }
+
+  const department = lookups.getDepartment(category.responsible_department_id)
+  const departmentId = category.responsible_department_id
+  const departmentName =
+    department?.department_name ?? category.responsible_department ?? grievance.department
+  const previousDeptId = getGrievanceDepartmentId(grievance.id)
+  const previousCategoryId = grievance.categoryId ?? null
+  const now = new Date().toISOString()
+
+  const slaDays = Number.isFinite(category.sla_days) && category.sla_days > 0
+    ? category.sla_days
+    : grievance.slaDays
+  const slaHours = Number.isFinite(category.sla_days) && category.sla_days > 0
+    ? category.sla_days * 24
+    : grievance.slaHours
+  const dueAt = Number.isFinite(category.sla_days) && category.sla_days > 0
+    ? new Date(new Date(grievance.createdAt).getTime() + slaHours * 3_600_000).toISOString()
+    : grievance.dueAt
+
+  updateGrievance(grievance.id, {
+    category: category.category,
+    categoryId: category.category_id,
+    subcategory: category.subcategory,
+    departmentId,
+    department: departmentName,
+    slaDays,
+    slaHours,
+    dueAt,
+    policyDecision: 'ALLOW',
+    policyReason: 'Assigned manually by administrator',
+    updatedAt: now,
+  })
+
+  const updated = addTimelineEvent(grievance.id, {
+    at: now,
+    actor: 'Officer',
+    action: 'Official category assigned',
+    note: `Administrator assigned ${category.category_id} (${category.category} — ${category.subcategory}) routed to ${departmentName}.`,
+    type: 'human',
+  })
+
+  if (departmentId && (departmentId !== previousDeptId || !previousCategoryId)) {
+    notifyUsers(
+      listOfficerIdsByDepartment(departmentId),
+      {
+        grievanceId: grievance.id,
+        title: 'Complaint assessed and assigned',
+        message: `${grievance.id} was classified as ${category.category_id} (${category.subcategory}) for your department.`,
+        type: 'assigned',
+        createdAt: now,
+      },
+      { actor: 'HUMAN_OFFICER', excludeUserId: req.user?.id ?? null, categoryId: category.category_id },
+    )
+  }
+
+  res.json({ data: updated })
 })
 
 // POST /api/grievances/:id/triage — ask the agents to re-analyse the case.

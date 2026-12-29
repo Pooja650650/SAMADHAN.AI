@@ -181,19 +181,19 @@ describe('officer queue: View case', () => {
 describe('officer case drawer: it shows only what the server sends', () => {
   it('THE COMPLAINT TEXT AND CITIZEN IDENTITY ARE ABSENT', () => {
     // routes/myDepartment.js withholds description, name, e-mail, telephone
-    // and address by allowlist. A screen that rendered them would be reading
-    // a field that is never populated - or worse, would invite a widening.
+    // and userId by allowlist. Incident `location` is only sent by the server
+    // for assessed, non-sensitive, non-identity-hidden cases.
     const source = code(drawer)
     for (const field of [
       'caseRow.description',
       'caseRow.citizen',
       'caseRow.email',
       'caseRow.phone',
-      'caseRow.location',
       'caseRow.userId',
     ]) {
       assert.ok(!source.includes(field), `the drawer must not read ${field}`)
     }
+    assert.match(source, /caseRow\.location &&/)
   })
 
   it('and it SAYS so, rather than leaving an unexplained gap', () => {

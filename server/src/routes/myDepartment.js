@@ -97,6 +97,11 @@ function searchText(value) {
  * and so cannot be returned.
  */
 function toDepartmentCase(grievance, departmentId) {
+  // Incident location is shared ONLY for assessed, non-sensitive, non-identity-
+  // hiding cases so field officers can find the actual spot without exposing
+  // locations on protected or unassessed complaints.
+  const canShareLocation = evidenceRelease(grievance.id) === null && Boolean(grievance.location)
+
   return {
     id: grievance.id,
     title: grievance.title,
@@ -117,6 +122,7 @@ function toDepartmentCase(grievance, departmentId) {
     createdAt: grievance.createdAt,
     dueAt: grievance.dueAt,
     escalated: grievance.escalated === true,
+    ...(canShareLocation ? { location: grievance.location } : {}),
   }
 }
 

@@ -4,9 +4,11 @@ import {
   CalendarClock,
   CheckCircle2,
   Copy,
+  ExternalLink,
   FileText,
   ListChecks,
   Loader2,
+  MapPin,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -18,6 +20,7 @@ import PriorityBadge from '../components/PriorityBadge'
 import StatusBadge from '../components/StatusBadge'
 import { api } from '../api/client'
 import { formatDateTime } from '../utils/format'
+import { googleMapsUrl, parseLocationInput } from '../user/placeLocationLogic.js'
 import { isOverdue } from './departmentMetrics'
 import OfficerEvidencePanel from './OfficerEvidencePanel'
 import OfficerTaskPanel from './OfficerTaskPanel'
@@ -58,6 +61,19 @@ function dueState(row) {
     label: formatDateTime(row.dueAt),
     tone: isOverdue(row) ? 'late' : 'due',
   }
+}
+
+function mapsUrlForLocation(locationText) {
+  if (!locationText) return ''
+  // Prefer embedded coordinates inside "Address (19.16632, 77.31524)" if present.
+  const parenMatch = String(locationText).match(/\((-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\)/)
+  if (parenMatch) {
+    const parsed = parseLocationInput(`${parenMatch[1]}, ${parenMatch[2]}`)
+    if (parsed) return googleMapsUrl(parsed.latitude, parsed.longitude)
+  }
+  const direct = parseLocationInput(locationText)
+  if (direct) return googleMapsUrl(direct.latitude, direct.longitude)
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(locationText)}`
 }
 
 /** A key that makes a retry idempotent rather than a second decision. */
@@ -449,6 +465,25 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
               </dt>
               <dd className={due.tone === 'late' ? 'officer-due-late' : undefined}>{due.label}</dd>
             </div>
+            {caseRow.location && (
+              <div>
+                <dt>
+                  <MapPin size={13} aria-hidden="true" /> Incident location
+                </dt>
+                <dd>
+                  <div>{caseRow.location}</div>
+                  <a
+                    href={mapsUrlForLocation(caseRow.location)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-secondary"
+                    style={{ marginTop: '6px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                  >
+                    <ExternalLink size={13} aria-hidden="true" /> Open on map
+                  </a>
+                </dd>
+              </div>
+            )}
           </dl>
 
           {/* Announced, not merely shown: a decision changes this page. */}
@@ -521,8 +556,8 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
 
           <p className="officer-case-note">
             <ShieldCheck size={13} aria-hidden="true" /> The complaint text and the citizen&rsquo;s
-            contact details are not released to department officers. You can act on this case from
-            its photographs, its deadline and the drafted resolution.
+            contact details are not released to department officers. Incident location is shared
+            only for assessed, non-sensitive cases so you can reach the actual spot.
           </p>
         </div>
       </aside>

@@ -133,6 +133,18 @@ export function GrievanceProvider({ children }) {
     }
   }, [])
 
+  const assignCategory = useCallback(async (id, categoryId) => {
+    try {
+      const updated = await api.assignCategory(id, categoryId)
+      setGrievances((current) => replaceGrievance(current, updated))
+      setError('')
+      return updated
+    } catch (requestError) {
+      setError(requestError.message)
+      throw requestError
+    }
+  }, [])
+
   const value = useMemo(
     () => ({
       grievances,
@@ -143,8 +155,9 @@ export function GrievanceProvider({ children }) {
       updateStatus,
       addNote,
       runTriage,
+      assignCategory,
     }),
-    [grievances, loading, error, refresh, addGrievance, updateStatus, addNote, runTriage],
+    [grievances, loading, error, refresh, addGrievance, updateStatus, addNote, runTriage, assignCategory],
   )
 
   return <GrievanceContext.Provider value={value}>{children}</GrievanceContext.Provider>
