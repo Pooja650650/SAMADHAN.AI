@@ -8,6 +8,7 @@ import {
   Copy,
   Loader2,
   MapPin,
+  Mic,
   Send,
   TriangleAlert,
 } from 'lucide-react'
@@ -21,6 +22,8 @@ import { STAGED_STATUS } from './evidenceStatus'
 import { uploadStagedEvidence } from './evidenceUpload'
 import { deriveTitle, isKnownKind, KIND_VALUES, labelFor } from './portalLogic.js'
 import { LOCATION_STATES, useEvidenceLocation } from './useEvidenceLocation'
+import VoiceComplaintModal from './VoiceComplaintModal'
+import { appendTranscript } from './voiceLogic.js'
 
 // ---------------------------------------------------------------------------
 // Registering a complaint, in two plain steps: say it, then check it.
@@ -91,6 +94,7 @@ export default function UserNewComplaint() {
   const [uploadState, setUploadState] = useState({ phase: 'idle', attached: 0, failed: 0 })
   // Named `geo` rather than `location`: the form field is called location too.
   const geo = useEvidenceLocation()
+  const [voiceOpen, setVoiceOpen] = useState(false)
 
   const draftFromAi = Boolean(draft)
   const readyPhotos = evidence.filter((item) => item.status === STAGED_STATUS.READY).length
@@ -417,9 +421,19 @@ export default function UserNewComplaint() {
       <form className="card complaint-form" onSubmit={handleReview}>
         <div className="card-body">
           <div className="form-field">
-            <label htmlFor="complaint-description">
-              {t('form.describe.label')} <span className="required" aria-hidden="true">*</span>
-            </label>
+            <div className="form-label-row">
+              <label htmlFor="complaint-description">
+                {t('form.describe.label')} <span className="required" aria-hidden="true">*</span>
+              </label>
+              <button
+                type="button"
+                className="btn btn-secondary voice-trigger-btn"
+                onClick={() => setVoiceOpen(true)}
+                disabled={phase === 'checking'}
+              >
+                <Mic size={15} aria-hidden="true" /> {t('voice.open')}
+              </button>
+            </div>
             <textarea
               id="complaint-description"
               name="description"
@@ -541,6 +555,18 @@ export default function UserNewComplaint() {
           </div>
         </div>
       </form>
+
+      <VoiceComplaintModal
+        open={voiceOpen}
+        onClose={() => setVoiceOpen(false)}
+        actionLabelKey="voice.useInForm"
+        onUseTranscript={(transcript) =>
+          setForm((current) => ({
+            ...current,
+            description: appendTranscript(current.description, transcript),
+          }))
+        }
+      />
     </div>
   )
 }
