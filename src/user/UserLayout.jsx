@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
+import { Mic } from 'lucide-react'
 import { api } from '../api/client'
 import { useAuth } from '../context/useAuth'
 import { useLang } from '../i18n/useLang'
@@ -7,9 +8,11 @@ import { useDocumentLanguage } from '../i18n/useDocumentLanguage'
 import MobileTabBar from './MobileTabBar'
 import UserSidebar from './UserSidebar'
 import UserTopbar from './UserTopbar'
+import VoiceAssistantOverlay from './VoiceAssistantOverlay'
 
 export default function UserLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [voiceAssistantOpen, setVoiceAssistantOpen] = useState(false)
   const [unread, setUnread] = useState(0)
   const location = useLocation()
   const { user } = useAuth()
@@ -44,6 +47,18 @@ export default function UserLayout() {
     return () => window.removeEventListener('samadhan:notifications-changed', handler)
   }, [refreshUnread])
 
+  // Global keyboard shortcut (Alt+V) to toggle the voice-first assistant.
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.altKey && event.key.toLowerCase() === 'v') {
+        event.preventDefault()
+        setVoiceAssistantOpen((prev) => !prev)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
   return (
     <div className="app-shell user-shell">
       {/* First focusable thing on the page: a keyboard or screen-reader user can
@@ -73,6 +88,22 @@ export default function UserLayout() {
       </div>
 
       <MobileTabBar unread={unread} />
+
+      <button
+        type="button"
+        className="va-fab"
+        onClick={() => setVoiceAssistantOpen(true)}
+        aria-label={t('va.fabHint')}
+        title={t('va.fabHint')}
+      >
+        <Mic size={22} aria-hidden="true" />
+        <span>{t('va.fab')}</span>
+      </button>
+
+      <VoiceAssistantOverlay
+        open={voiceAssistantOpen}
+        onClose={() => setVoiceAssistantOpen(false)}
+      />
     </div>
   )
 }

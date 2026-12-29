@@ -26,6 +26,7 @@ import { isKnownKey } from '../i18n/translate.js'
 import { useLang } from '../i18n/useLang'
 import { NextSteps, TicketCard } from './ChatCards'
 import RichText from './RichText'
+import StreamingRichText from './StreamingRichText'
 import { labelFor } from './portalLogic.js'
 import { useMediaQuery } from './useMediaQuery'
 import VoiceComplaintModal from './VoiceComplaintModal'
@@ -570,7 +571,7 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
           aria-relevant="additions"
           aria-label={t('chat.log')}
         >
-          {messages.map((message) => (
+          {messages.map((message, index) => (
             <div
               key={message.id}
               className={`chat-message ${message.role === 'user' ? 'from-user' : 'from-assistant'}`}
@@ -585,7 +586,13 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
                     : t(SOURCE_LABEL_KEY[message.source] ?? 'chat.source.samadhan')}
                 </span>
                 <div className="chat-bubble">
-                  {message.role === 'user' ? message.text : <RichText text={message.text} />}
+                  {message.role === 'user' ? (
+                    message.text
+                  ) : index === messages.length - 1 ? (
+                    <StreamingRichText text={message.text} active />
+                  ) : (
+                    <RichText text={message.text} />
+                  )}
                 </div>
                 {/* The model stopped at its output ceiling, so this reply is
                     cut short. Said rather than hidden. */}

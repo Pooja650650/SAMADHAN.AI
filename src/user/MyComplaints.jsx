@@ -46,23 +46,46 @@ export default function MyComplaints() {
 
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
+  const [refreshing, setRefreshing] = useState(false)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const result = await api.listMyGrievances()
-      setComplaints(Array.isArray(result) ? result : [])
-      setError('')
-    } catch {
-      setError(t('complaints.loadError'))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
+  const load = useCallback(
+    async ({ manual = false } = {}) => {
+      setLoading(true)
+      if (manual) setRefreshing(true)
+      const startedAt = Date.now()
+      try {
+        const result = await api.listMyGrievances()
+        setComplaints(Array.isArray(result) ? result : [])
+        setError('')
+      } catch {
+        setError(t('complaints.loadError'))
+      } finally {
+        if (manual) {
+          const elapsed = Date.now() - startedAt
+          const wait = Math.max(0, 450 - elapsed)
+          if (wait > 0) await new Promise((resolve) => window.setTimeout(resolve, wait))
+          setRefreshing(false)
+        }
+        setLoading(false)
+      }
+    },
+    [t],
+  )
 
   useEffect(() => {
     load()
   }, [load])
+
+  // Auto-refresh when a complaint is filed from the Voice Assistant or elsewhere.
+  useEffect(() => {
+    const onChanged = () => load()
+    window.addEventListener('samadhan:notifications-changed', onChanged)
+    return () => window.removeEventListener('samadhan:notifications-changed', onChanged)
+  }, [load])
+
+  function handleRefresh() {
+    load({ manual: true })
+  }
 
   const counts = useMemo(
     () => ({
@@ -92,8 +115,17 @@ export default function MyComplaints() {
   return (
     <div className="page-stack">
       <PageHeader title={t('complaints.title')} subtitle={t('complaints.subtitle')}>
-        <button type="button" className="btn btn-secondary" onClick={load} disabled={loading}>
-          <RefreshCw size={16} className={loading ? 'spin' : undefined} aria-hidden="true" />{' '}
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={handleRefresh}
+          disabled={loading || refreshing}
+        >
+          <RefreshCw
+            size={16}
+            className={loading || refreshing ? 'spin' : undefined}
+            aria-hidden="true"
+          />{' '}
           {t('common.refresh')}
         </button>
         <Link to="/user/new" className="btn btn-primary">
