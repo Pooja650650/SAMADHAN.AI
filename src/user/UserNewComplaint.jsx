@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
 import { api } from '../api/client'
+import AnswerQuestions from './AnswerQuestions'
 import { dateText } from '../i18n/relative.js'
 import { useLang } from '../i18n/useLang'
 import { MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES } from '../utils/constants'
@@ -84,6 +85,9 @@ export default function UserNewComplaint() {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [created, setCreated] = useState(null)
+  // The policy's dynamic questions this complaint still owes, if any. Empty
+  // for a category that asks nothing, which is the common case.
+  const [questions, setQuestions] = useState([])
   const [copied, setCopied] = useState(false)
   // A lazy initialiser runs once, outside render's purity rules, and is stable.
   const [sessionId] = useState(
@@ -271,6 +275,24 @@ export default function UserNewComplaint() {
       window.dispatchEvent(new Event('samadhan:notifications-changed'))
       setCreated(result)
 
+      // WHAT THE ACTIVE POLICY STILL WANTS TO KNOW.
+      //
+      // ASKED AFTER THE COMPLAINT IS REGISTERED, NEVER BEFORE IT. Which
+      // questions apply depends on the category, and the category is resolved
+      // by the server during intake - so there is nothing to ask until now.
+      // More importantly, the brief forbids making a citizen answer first:
+      // "Request missing information without losing a report or delaying
+      // urgent review." The ticket already exists by this line.
+      //
+      // A FAILURE HERE CHANGES NOTHING. The complaint is registered either
+      // way; the worst case is that no extra questions are shown.
+      try {
+        const state = await api.getMyGrievanceQuestions(result.id)
+        setQuestions(state?.pending ?? [])
+      } catch {
+        setQuestions([])
+      }
+
       // THE COMPLAINT IS REGISTERED. Everything below is optional extra, and
       // nothing here can undo it.
       const ready = evidence.filter((item) => item.status === STAGED_STATUS.READY)
@@ -297,6 +319,7 @@ export default function UserNewComplaint() {
   /** Back to an empty form, for a citizen with a second problem to report. */
   function startAnother() {
     setCreated(null)
+    setQuestions([])
     setForm({ description: '', location: '' })
     setKind(null)
     setClassifiedFor(null)
@@ -350,6 +373,19 @@ export default function UserNewComplaint() {
             )}
           </div>
           <p className="muted-text">{t('form.success.keep')}</p>
+
+          {/* THE QUESTIONS THE ACTIVE POLICY ASKS, if it asks any.
+              BELOW THE TICKET NUMBER, DELIBERATELY. The complaint is already
+              registered and the reference number is already shown; nothing
+              here is a condition of either. A citizen who closes the page now
+              keeps their case exactly as it stands. */}
+          {questions.length > 0 && (
+            <AnswerQuestions
+              grievanceId={created.id}
+              questions={questions}
+              onResolved={(state) => setQuestions(state?.pending ?? [])}
+            />
+          )}
 
           {/* WHAT THE SERVER ACTUALLY RECORDED, not what was predicted. */}
           <dl className="success-facts">

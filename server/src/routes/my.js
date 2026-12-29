@@ -13,6 +13,8 @@ import {
 import { PRIORITY_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
 import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
+import { questionsFor, recordAnswers } from '../policy/answerIntake.js'
+import { serialiseAnswers } from '../policy/answerValidation.js'
 import { emitUnreadCount } from '../realtime.js'
 import {
   addTimelineEvent,
@@ -20,6 +22,7 @@ import {
   findGrievanceByClientSubmissionId,
   getEvidence,
   getGrievance,
+  getGrievanceCategoryId,
   getGrievanceDepartmentId,
   listAdminIds,
   listEvidence,
@@ -98,6 +101,31 @@ myRouter.post('/grievances', async (req, res) => {
   // is what keeps every existing caller and test unaffected.
   const clientSubmissionId = clean(body.clientSubmissionId, 64)
 
+  // --- answers to the policy's dynamic questions (extension 01) -----------
+  //
+  // REFUSED HERE ONLY FOR SHAPE AND SIZE, never for content. A malformed or
+  // oversized payload is a client defect and is reported plainly; an answer
+  // that simply does not fit the active rules is NOT refused, because the
+  // brief is explicit that a bad answer is a reason to ask again rather than
+  // to lose a citizen's report. Those answers are stored and reported back as
+  // questions still owed.
+  const answers = body.answers
+  if (answers !== undefined) {
+    if (typeof answers !== 'object' || answers === null || Array.isArray(answers)) {
+      throw new HttpError(400, 'answers must be an object of question id to answer.', {
+        code: 'ANSWERS_NOT_AN_OBJECT',
+      })
+    }
+    const sized = serialiseAnswers(answers)
+    if (!sized.ok) {
+      throw new HttpError(413, sized.message, {
+        code: 'ANSWERS_TOO_LARGE',
+        bytes: sized.bytes,
+        limit: sized.limit,
+      })
+    }
+  }
+
   if (clientSubmissionId) {
     // THE REPLAY, ANSWERED BEFORE ANY WORK IS DONE. Returning the original
     // means the citizen sees the reference number they already have, and the
@@ -119,6 +147,7 @@ myRouter.post('/grievances', async (req, res) => {
     priority: PRIORITY_VALUES.includes(body.priority) ? body.priority : 'medium',
     channel: clean(body.channel, 40) || 'Citizen Portal',
     clientSubmissionId: clientSubmissionId || null,
+    answers: answers ?? null,
   }
 
   let grievance
@@ -187,7 +216,96 @@ myRouter.post('/grievances', async (req, res) => {
     )
   }
 
-  res.status(201).json({ data: toCitizenGrievance(grievance) })
+  // WHAT WE STILL NEED FROM YOU, ANSWERED IN THE SAME BREATH AS "received".
+  //
+  // A SIBLING OF `data`, NOT A FIELD INSIDE IT. The citizen grievance
+  // projection's key set is pinned by several suites and is deliberately free
+  // of policy internals; questions are a separate concern with a separate
+  // shape, and keeping them beside the grievance rather than inside it means
+  // the projection stays exactly what those tests describe.
+  //
+  // Only the questions still OWED appear - "ask only for missing details".
+  res.status(201).json({
+    data: toCitizenGrievance(grievance),
+    questions: pendingFor(grievance.id),
+  })
+})
+
+/**
+ * The questions one of this citizen's complaints still owes, if any.
+ *
+ * Never throws: a case whose question list cannot be built is reported as
+ * owing nothing rather than failing the request it is attached to.
+ */
+function pendingFor(grievanceId) {
+  try {
+    return questionsFor(grievanceId, getGrievanceCategoryId(grievanceId)).pending
+  } catch {
+    return []
+  }
+}
+
+// GET /api/my/grievances/:id/questions — what this complaint still needs.
+//
+// SEPARATE FROM THE GRIEVANCE READ, on purpose. It is recomputed against
+// whatever policy is active at the moment of the call, so a citizen who comes
+// back after an update is told what the NEW rules ask for - which is the
+// "live" half of a live schema change. It writes nothing: refreshing a page
+// must not append to a complaint's permanent answer history.
+myRouter.get('/grievances/:id/questions', (req, res) => {
+  const grievance = ownedGrievance(req)
+  const state = questionsFor(grievance.id, getGrievanceCategoryId(grievance.id))
+  res.json({
+    data: {
+      grievanceId: grievance.id,
+      policyVersion: state.policyVersion,
+      pending: state.pending,
+      answered: state.answered,
+      satisfied: state.satisfied,
+    },
+  })
+})
+
+// POST /api/my/grievances/:id/answers — supply the missing details.
+//
+// MERGES, NEVER REPLACES. Answers given earlier stay; this supplies the ones
+// it supplies. When a field is answered again the previous value is not lost
+// either - the append-only history row written in the same transaction keeps
+// it, so "preserve the original answers" holds even through a correction.
+//
+// AN ANSWER THAT STILL DOES NOT FIT IS ACCEPTED AND STORED, and comes back in
+// `questions` as something to try again. Refusing it would throw away what a
+// citizen took the trouble to tell us.
+myRouter.post('/grievances/:id/answers', (req, res) => {
+  const grievance = ownedGrievance(req)
+  const answers = req.body?.answers
+
+  if (typeof answers !== 'object' || answers === null || Array.isArray(answers)) {
+    throw new HttpError(400, 'answers must be an object of question id to answer.', {
+      code: 'ANSWERS_NOT_AN_OBJECT',
+    })
+  }
+
+  const result = recordAnswers(grievance.id, getGrievanceCategoryId(grievance.id), answers, {
+    source: 'FOLLOW_UP',
+    at: new Date().toISOString(),
+  })
+
+  if (!result.ok) {
+    throw new HttpError(result.reason === 'TOO_LARGE' ? 413 : 400, result.message, {
+      code: `ANSWERS_${result.reason}`,
+      ...(result.bytes ? { bytes: result.bytes, limit: result.limit } : {}),
+    })
+  }
+
+  res.json({
+    data: {
+      grievanceId: grievance.id,
+      policyVersion: result.policyVersion,
+      pending: result.pending,
+      satisfied: result.validation.satisfied,
+    },
+  })
 })
 
 // PATCH /api/my/grievances/:id — edit the citizen's own still-open complaint.

@@ -8,6 +8,8 @@ import {
 } from '../data/policyActivation.js'
 import { getActiveVersion, listVersions } from '../data/policyStore.js'
 import { HttpError } from '../errors.js'
+import { classifyError } from '../observability/redact.js'
+import { revalidateOpenGrievances } from '../policy/answerIntake.js'
 
 // ---------------------------------------------------------------------------
 // LIVE POLICY ADMINISTRATION (HackFusion extension 01).
@@ -204,6 +206,38 @@ export function createPolicyRouter({ db, policyDir, refreshLookups, getLookups }
     const lookups =
       result.state === POLICY_ACTIVATION_STATE.ACTIVATED ? refreshLookups() : getLookups()
 
+    // --- re-evaluate the open cases (HackFusion extension 01) --------------
+    //
+    // "Re-evaluate open cases on activation, including overdue cases. Preserve
+    // the original date, history, reference number and earlier decisions."
+    //
+    // AFTER THE REFRESH, NECESSARILY. The sweep judges answers against the
+    // version that has just become active, so it has to run once the lookup
+    // snapshot reflects it - otherwise it would re-apply the policy it just
+    // replaced.
+    //
+    // ONLY ON A REAL ACTIVATION. A SKIPPED result wrote nothing and changed no
+    // rule, so there is nothing to re-judge; re-running the sweep anyway would
+    // append a history row to every open case each time an operator pressed
+    // the button twice, which is the opposite of "applying the same update
+    // twice should never create a second work order".
+    //
+    // IT CANNOT UNDO THE ACTIVATION. The policy transaction has already
+    // committed. A failure here is reported in `meta` and leaves the new
+    // version live, because the alternative - telling an operator the
+    // activation failed when the rules are in force - would be a lie.
+    let revalidation = null
+    if (result.state === POLICY_ACTIVATION_STATE.ACTIVATED) {
+      try {
+        revalidation = revalidateOpenGrievances({
+          at: new Date().toISOString(),
+          lookups,
+        })
+      } catch (error) {
+        revalidation = { failed: true, message: classifyError(error) }
+      }
+    }
+
     res.json({
       data: {
         version: result.version,
@@ -222,6 +256,11 @@ export function createPolicyRouter({ db, policyDir, refreshLookups, getLookups }
         lookupsReady: lookups.ready === true,
         lookupCounts: lookups.counts,
         rules: result.rules,
+        // WHAT THE UPDATE DID TO WORK ALREADY IN PROGRESS. null on a SKIPPED
+        // activation, because nothing was re-judged. `nowIncomplete` is the
+        // number an operator actually cares about: open cases that owe a new
+        // or newly-invalid answer and will be asked for it.
+        revalidation,
       },
     })
   })

@@ -13,7 +13,7 @@ import {
   listEvidenceForGrievance,
   withdrawEvidence,
 } from './data/evidenceStore.js'
-import { getActiveLocalRule } from './data/policyStore.js'
+import { getActiveLocalRule, getActiveVersion, getFields } from './data/policyStore.js'
 import { requireDatabase } from './db.js'
 import { DECISION_ACTIONS, deriveProposalState, OFFICER_ACTOR } from './policy/proposalState.js'
 import { deriveReviewState } from './policy/reviewState.js'
@@ -135,6 +135,18 @@ const INSERT_FIELDS = [
   // would not be a retry key.
   ['client_submission_id', (data) => data.clientSubmissionId ?? null],
   ['applied_policy_version', (data) => data.appliedPolicyVersion ?? null],
+  // --- schema version 6 ----------------------------------------------------
+  //
+  // WRITTEN AT CREATION SO AN ANSWER CAN NEVER BE LOST. The category is not
+  // resolved until the assessment runs, so the answers cannot be VALIDATED
+  // here - but they can be STORED here, verbatim, and they are. If the
+  // assessment then fails, the citizen's answers are already safe on the row
+  // rather than sitting in a request that is about to be discarded.
+  //
+  // Like client_submission_id, `answersJson` is deliberately NOT in
+  // FIELD_TO_COLUMN: every later change goes through recordGrievanceAnswers(),
+  // which appends a history row in the same transaction.
+  ['answers_json', (data) => data.answersJson ?? null],
 ]
 
 const INSERT_SQL = `
@@ -702,6 +714,125 @@ export function getGrievanceTaluka(grievanceId) {
   return row?.broad_location_taluka ?? null
 }
 
+// ---------------------------------------------------------------------------
+// Dynamic intake answers (schema version 6)
+// ---------------------------------------------------------------------------
+
+/**
+ * The stored answers envelope for one grievance, as raw JSON text, or null.
+ *
+ * ITS OWN NARROW QUERY, and deliberately NOT a field on mapRow - the same
+ * decision broad_location_taluka got, for the same reason. Three suites pin the
+ * admin projection's key set, and a citizen's free-text answers are exactly the
+ * kind of material that should reach a reader who asked for it rather than
+ * riding along with every grievance read in the system.
+ */
+export function getGrievanceAnswersJson(grievanceId) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return null
+  const row = db.prepare('SELECT answers_json FROM grievances WHERE id = ?').get(grievanceId)
+  return row?.answers_json ?? null
+}
+
+/**
+ * Record a set of answers AND the verdict that judged them, together.
+ *
+ * THE ONLY WRITE PATH FOR `answers_json`, and the reason is structural:
+ * `answersJson` is deliberately absent from FIELD_TO_COLUMN, so
+ * updateGrievance() cannot reach the column at all. Every change therefore
+ * comes through here, and every call through here APPENDS a history row in the
+ * same transaction. "Never silently delete an invalid answer" is not a rule
+ * somebody has to remember - there is no code path that could.
+ *
+ * ONE TRANSACTION. The current envelope and its history entry are written
+ * together or not at all; a crash between them would otherwise produce a case
+ * whose answers had no record of where they came from.
+ *
+ * @param {string} grievanceId
+ * @param {object} entry
+ * @param {string} entry.envelopeJson  the merged envelope to store on the row
+ * @param {string} entry.rawJson       what was examined at this moment, verbatim
+ * @param {string} entry.verdictJson   the verdict at this moment
+ * @param {string} entry.source        INTAKE | FOLLOW_UP | REVALIDATION
+ * @param {string|null} entry.policyVersion
+ * @param {boolean} entry.satisfied
+ * @param {string} entry.at
+ */
+export function recordGrievanceAnswers(grievanceId, entry) {
+  db.exec('BEGIN')
+  try {
+    db.prepare('UPDATE grievances SET answers_json = ? WHERE id = ?').run(
+      entry.envelopeJson,
+      grievanceId,
+    )
+    db.prepare(
+      `INSERT INTO grievance_answer_events
+         (grievance_id, at, source, policy_version, answers_json, verdict_json, satisfied)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      grievanceId,
+      entry.at,
+      entry.source,
+      entry.policyVersion ?? null,
+      entry.rawJson,
+      entry.verdictJson,
+      entry.satisfied ? 1 : 0,
+    )
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+  return getGrievanceAnswersJson(grievanceId)
+}
+
+/** The full answer history for one grievance, oldest first. Read-only. */
+export function listAnswerEvents(grievanceId, limit = 200) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return []
+  return db
+    .prepare(
+      `SELECT id, at, source, policy_version, answers_json, verdict_json, satisfied
+       FROM grievance_answer_events WHERE grievance_id = ? ORDER BY at ASC, id ASC LIMIT ?`,
+    )
+    .all(grievanceId, limit)
+    .map((row) => ({
+      id: row.id,
+      at: row.at,
+      source: row.source,
+      policyVersion: row.policy_version,
+      answersJson: row.answers_json,
+      verdictJson: row.verdict_json,
+      satisfied: row.satisfied === 1,
+    }))
+}
+
+/**
+ * Open cases a policy activation must re-examine.
+ *
+ * "Re-evaluate open cases on activation, including overdue cases." Resolved
+ * and closed work is deliberately excluded: the README is equally explicit
+ * that completed history is left intact.
+ *
+ * Returns only the three values re-validation needs - never the complaint text
+ * or the complainant - so a sweep over every open case cannot become a second
+ * route to bulk-read citizen reports.
+ */
+export function listOpenGrievancesForRevalidation(limit = 5000) {
+  return db
+    .prepare(
+      `SELECT id, category_id, answers_json
+       FROM grievances
+       WHERE status NOT IN ('resolved', 'closed')
+       ORDER BY created_at ASC
+       LIMIT ?`,
+    )
+    .all(limit)
+    .map((row) => ({
+      id: row.id,
+      categoryId: row.category_id,
+      answersJson: row.answers_json,
+    }))
+}
+
 /**
  * Suggestions still awaiting a decision, scoped to one department.
  *
@@ -1012,6 +1143,30 @@ export function getActivePolicyLocalRule(categoryId, taluka) {
     return getActiveLocalRule(db, categoryId, taluka)
   } catch {
     return null
+  }
+}
+
+/**
+ * The ACTIVE policy version's field definitions, and the version's label.
+ *
+ * THE DEFINITIONS AN ANSWER IS JUDGED AGAINST, read fresh on every call rather
+ * than cached. "Live" means a new required question takes effect while the app
+ * runs, so a cached definition list would be the one thing guaranteed to make
+ * that untrue.
+ *
+ * AN EMPTY LIST IS A NORMAL ANSWER. A database with no activated version, or
+ * one predating the policy tables, has no dynamic questions - every answer is
+ * then unknown and nothing is required, which is exactly right for a system
+ * still running on the original three-file dataset. A complaint is never lost
+ * because a reference table is missing.
+ */
+export function getActivePolicyFields() {
+  try {
+    const active = getActiveVersion(db)
+    if (!active) return { policyVersion: null, fields: [] }
+    return { policyVersion: active.version, fields: getFields(db, active.version) }
+  } catch {
+    return { policyVersion: null, fields: [] }
   }
 }
 

@@ -599,4 +599,23 @@ export default {
   'auth.regShort': 'Password must be at least 8 characters long.',
   'auth.regMismatch': 'The two passwords do not match.',
   'auth.regError': 'Could not create your account. Please try again.',
+
+  // The policy's dynamic intake questions (extension 01).
+  //
+  // NOTHING HERE NAMES A QUESTION. The prompts and the choices come from the
+  // active policy snapshot at runtime; these are only the words around them,
+  // which is why activating V3 or V4 needs no translation work.
+  'answers.title': 'A few more details',
+  'answers.intro':
+    'Your complaint is registered. These answers help the department act faster.',
+  'answers.allDone': 'Thank you. We have everything we need.',
+  'answers.save': 'Send answers',
+  'answers.saving': 'Sending…',
+  'answers.choose': 'Choose one',
+  'answers.yes': 'Yes',
+  'answers.no': 'No',
+  'answers.err.empty': 'Please answer at least one question before sending.',
+  'answers.err.save': 'Could not save your answers. Please try again.',
+  'answers.why.missing': 'Not answered yet.',
+  'answers.why.invalid': 'This answer does not fit the current rules. Please check it.',
 }

@@ -26,6 +26,7 @@ import { dateText, dateTimeText, slaText } from '../i18n/relative.js'
 import { useLang } from '../i18n/useLang'
 import { slaRemainingPercent } from '../utils/format'
 import { MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES } from '../utils/constants'
+import AnswerQuestions from './AnswerQuestions'
 import EvidenceGallery from './EvidenceGallery'
 import EvidencePicker from './EvidencePicker'
 import { STAGED_STATUS } from './evidenceStatus'
@@ -63,6 +64,9 @@ export default function UserComplaintDetail() {
   const navigate = useNavigate()
   const { language, t } = useLang()
   const [complaint, setComplaint] = useState(null)
+  // Questions the ACTIVE policy still wants answered on this complaint. Refilled
+  // on every load, so an update activated since the last visit shows up here.
+  const [questions, setQuestions] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -124,6 +128,23 @@ export default function UserComplaintDetail() {
       setComplaint(null)
     } finally {
       setLoading(false)
+    }
+
+    // WHAT THE POLICY ASKS FOR *NOW*, recomputed on every visit.
+    //
+    // THIS IS WHERE A LIVE POLICY CHANGE BECOMES VISIBLE. A complaint filed
+    // under V2 and complete at the time can owe a new question the moment V3
+    // or V4 is activated - the server re-judges open cases on activation, and
+    // this read reflects that without the citizen re-filing anything.
+    //
+    // SEPARATE FROM THE COMPLAINT LOAD, and failing separately: a question
+    // list that cannot be fetched must never stop a citizen reading their own
+    // case. It writes nothing, so revisiting a page costs no history.
+    try {
+      const state = await api.getMyGrievanceQuestions(id)
+      setQuestions(state?.pending ?? [])
+    } catch {
+      setQuestions([])
     }
   }, [id, t])
 
@@ -317,6 +338,18 @@ export default function UserComplaintDetail() {
         <div className="inline-success" role="status">
           <CheckCircle2 size={16} aria-hidden="true" /> {notice}
         </div>
+      )}
+
+      {/* THE POLICY'S OUTSTANDING QUESTIONS, if the active version asks any.
+          High on the page because it is the one thing on this screen the
+          citizen can act on - and absent entirely when nothing is owed, which
+          is the ordinary case. */}
+      {questions.length > 0 && (
+        <AnswerQuestions
+          grievanceId={complaint.id}
+          questions={questions}
+          onResolved={(state) => setQuestions(state?.pending ?? [])}
+        />
       )}
 
       {editOpen && isOpen && (

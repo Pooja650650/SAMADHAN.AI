@@ -202,8 +202,9 @@ const errorsFor = (result, rule) => result.errors.filter((error) => error.rule =
 describe('schema version 4: the policy migration is additive and idempotent', () => {
   it('the version constant names this migration', () => {
     // The policy store arrived at version 4 and its objects are asserted
-    // below; 5 is the current schema (tasks, verification, idempotency).
-    assert.equal(SCHEMA_VERSION, 5, 'schema version 5 is tasks, verification and idempotency')
+    // below; 5 added tasks, verification and idempotency, and 6 - the current
+    // schema - added the dynamic intake answers.
+    assert.equal(SCHEMA_VERSION, 6, 'schema version 6 is the dynamic intake answers')
   })
 
   it('created the three tables, their indexes and the new reference columns', () => {

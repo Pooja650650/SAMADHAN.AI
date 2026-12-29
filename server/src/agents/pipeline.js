@@ -21,6 +21,8 @@ import {
   updateGrievance,
   workloadByOfficer,
 } from '../repository.js'
+import { recordAnswers } from '../policy/answerIntake.js'
+import { serialiseAnswers } from '../policy/answerValidation.js'
 import { resolveTaluka } from '../policy/locationResolver.js'
 import { classifyError } from '../observability/redact.js'
 import { decisionAttributes, retrievalAttributes } from '../observability/decisionEvents.js'
@@ -188,6 +190,33 @@ function resolveOfficialTaluka(location) {
   }
 }
 
+/**
+ * The answers envelope to store at creation, before anything can judge it.
+ *
+ * UNJUDGED ON PURPOSE. `invalid` and `missing` are empty and `policyVersion`
+ * is null, which is the truthful record of this moment: these answers have
+ * been RECEIVED and not yet examined. recordAssessment fills the verdict in
+ * once the category - and therefore the question list - exists.
+ *
+ * Returns null for anything that is not a plain object, so a caller that sends
+ * no answers writes exactly the row it writes today. The route has already
+ * refused a malformed or oversized payload with a 400; this is the second line
+ * of the same defence, and it fails closed by storing nothing rather than
+ * storing something it cannot describe.
+ */
+function initialAnswersJson(answers) {
+  if (typeof answers !== 'object' || answers === null || Array.isArray(answers)) return null
+  if (Object.keys(answers).length === 0) return null
+  const serialised = serialiseAnswers({
+    values: answers,
+    invalid: [],
+    missing: [],
+    policyVersion: null,
+    validatedAt: null,
+  })
+  return serialised.ok ? serialised.json : null
+}
+
 export async function runIntake(payload, { userId = null } = {}) {
   // One trace for one real intake. startTrace does no I/O and makes no network
   // call; when Langfuse is unconfigured every record() is dropped on export.
@@ -253,6 +282,17 @@ export async function runIntake(payload, { userId = null } = {}) {
       // records which official place it was recognised as, never replaces what
       // they wrote.
       broadLocationTaluka: resolveOfficialTaluka(payload?.location),
+      // THE CITIZEN'S ANSWERS, STORED BEFORE THEY CAN BE JUDGED.
+      //
+      // The category is not resolved until the assessment runs a few lines
+      // below, so there is nothing yet to validate these against. They are
+      // written anyway, verbatim and unjudged, because an answer that exists
+      // only in an in-flight request is an answer that a later failure
+      // deletes. recordAssessment adds the verdict once the category exists.
+      //
+      // The route has already refused an oversized or malformed payload, so
+      // null here means the citizen supplied nothing.
+      answersJson: initialAnswersJson(payload?.answers),
       category: triage.category,
       department: triage.department,
       priority: triage.priority,
@@ -921,7 +961,37 @@ function recordAssessment(
   // An identity-hidden case must not carry its reference number off-site.
   if (trace && assessment.anonymiseIdentity === true) trace.identityHidden = true
 
-  return persistAssessment(grievance.id, assessment, at, agent, trace, parentSpanId)
+  const persisted = persistAssessment(grievance.id, assessment, at, agent, trace, parentSpanId)
+
+  // --- the dynamic intake questions (HackFusion extension 01) --------------
+  //
+  // HERE, AND NOT EARLIER, BECAUSE THE CATEGORY IS THE QUESTION LIST. Which
+  // fields a complaint must answer comes from required_fields on its resolved
+  // category, and the category does not exist until the line above has run.
+  // The answers themselves were already stored verbatim at creation, so
+  // nothing is at risk in the interval - what happens now is the JUDGEMENT.
+  //
+  // RE-TRIAGE RE-JUDGES, ON PURPOSE. recordAssessment runs again when a
+  // citizen edits a complaint, and a changed category legitimately changes
+  // which questions are owed. The escalation sweep does NOT call this path,
+  // so a case sitting past its deadline does not accumulate a history row
+  // every time the clock is checked.
+  //
+  // IT CAN NEVER BREAK AN INTAKE. A failure here is swallowed deliberately:
+  // the complaint, its reference number and its assessment are already
+  // persisted, and losing all of that because a question list could not be
+  // evaluated would be the exact failure the brief warns against - "request
+  // missing information without losing a report".
+  try {
+    recordAnswers(grievance.id, assessment.categoryId, undefined, {
+      source: 'INTAKE',
+      at,
+    })
+  } catch {
+    /* answers are already stored verbatim; the verdict can be recomputed */
+  }
+
+  return persisted
 }
 
 /**

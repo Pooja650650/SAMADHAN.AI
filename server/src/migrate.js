@@ -139,6 +139,14 @@ try {
       list('grievance_evidence columns added', tasks.evidenceColumnsAdded)
     }
 
+    // Schema version 6: dynamic intake answers and their permanent history.
+    const answers = migration.applied?.answers
+    if (answers) {
+      list('answer tables created', answers.tablesCreated)
+      list('answer indexes created', answers.indexesCreated)
+      list('answer columns added', answers.grievanceColumnsAdded)
+    }
+
     // EVERY PHASE IS COUNTED HERE, not only the first.
     //
     // This used to count the version-1 arrays alone, so an upgrade that created
@@ -162,7 +170,10 @@ try {
       (tasks?.tablesCreated?.length ?? 0) === 0 &&
       (tasks?.indexesCreated?.length ?? 0) === 0 &&
       (tasks?.grievanceColumnsAdded?.length ?? 0) === 0 &&
-      (tasks?.evidenceColumnsAdded?.length ?? 0) === 0
+      (tasks?.evidenceColumnsAdded?.length ?? 0) === 0 &&
+      (answers?.tablesCreated?.length ?? 0) === 0 &&
+      (answers?.indexesCreated?.length ?? 0) === 0 &&
+      (answers?.grievanceColumnsAdded?.length ?? 0) === 0
     if (nothing) {
       // The schema was already in place but carried no version marker - a
       // database created before this mechanism existed. Only the marker moved.

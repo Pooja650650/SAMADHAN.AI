@@ -10,6 +10,7 @@ import {
   applyPhase3MigrationBody,
   applyPhase4MigrationBody,
   applyPhase5MigrationBody,
+  applyPhase6MigrationBody,
   readSchemaVersion,
   writeSchemaVersion,
 } from './data/migrations.js'
@@ -281,6 +282,9 @@ function migrateIfNeeded(handle, capability, targetIsProtected) {
     // should see that tasks, verification and idempotent submission arrived,
     // not a single merged list that hides which part of the schema moved.
     applied.tasks = applyPhase5MigrationBody(handle)
+    // Version 6. Dynamic intake answers and their permanent history, reported
+    // under its own key for the same reason as the four above.
+    applied.answers = applyPhase6MigrationBody(handle)
     writeSchemaVersion(handle, SCHEMA_VERSION)
 
     handle.exec('COMMIT')

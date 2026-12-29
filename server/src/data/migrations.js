@@ -28,6 +28,7 @@ import {
 } from './duplicateSuggestions.js'
 import { createEvidenceSchema } from './evidenceStore.js'
 import { createKnowledgeBaseSchema } from './knowledgeBase.js'
+import { createAnswerSchema } from './answerStore.js'
 import { createPolicySchema } from './policyStore.js'
 import { createTaskSchema } from './taskStore.js'
 import { createVerificationSchema } from './verificationStore.js'
@@ -246,13 +247,16 @@ function hasTable(db, name) {
  *   5  linked tasks and hand-off history (grievance_tasks,
  *      grievance_task_events), field-verification outcomes
  *      (evidence_verifications), evidence roles, and idempotent submission
+ *   6  citizen answers to the policy's dynamic intake questions
+ *      (grievances.answers_json) and their permanent, append-only history
+ *      (grievance_answer_events)
  *
  * Every version's migration is additive and idempotent, so a database at 0, at
  * 1 or at 2 is brought to the current version by running the bodies in order.
  * There is no per-version branching to get wrong: running an already-applied
  * body creates nothing and reports nothing.
  */
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 /** Reads PRAGMA user_version. Returns 0 when it has never been set. */
 export function readSchemaVersion(db) {
@@ -625,6 +629,103 @@ export function applyPhase5Migration(db) {
   db.exec('BEGIN')
   try {
     const applied = applyPhase5MigrationBody(db)
+    db.exec('COMMIT')
+    return applied
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* transaction already resolved */
+    }
+    throw error
+  }
+}
+
+/**
+ * Columns added to `grievances` by schema version 6.
+ *
+ * ONE COLUMN, NULLABLE, NO DEFAULT - like every phase before it. NULL means
+ * "this complaint has never been asked a policy question", which is the honest
+ * value for every grievance filed before dynamic intake existed and for every
+ * category whose required_fields list is empty.
+ *
+ * WHAT IT HOLDS. A JSON envelope, not a bare map:
+ *
+ *   {
+ *     "values":        { "<fieldId>": <verbatim answer> },
+ *     "invalid":       [ { "fieldId", "reason", "message", "required" } ],
+ *     "missing":       [ "<fieldId>" ],
+ *     "policyVersion": "V4",
+ *     "validatedAt":   "2026-12-30T..."
+ *   }
+ *
+ * `values` IS THE PERMANENT PART. Everything beside it is a VERDICT, derived
+ * from the active field definitions, and re-validation after a policy
+ * activation recomputes the verdict WITHOUT touching a single answer. That
+ * split is what lets the README's two requirements hold at once - "revalidate
+ * using the active field definitions" and "preserve the original date,
+ * history, reference number and earlier decisions".
+ *
+ * THE 8 KB BOUND IS A CHECK CONSTRAINT, not merely a service-layer rule.
+ * policy/answerValidation.js refuses an oversized payload before it is ever
+ * offered to SQLite, and this constraint means a future writer that forgets
+ * to ask still cannot put an unbounded blob in a row every officer reads.
+ * `length()` on a TEXT value counts CHARACTERS, while the service counts UTF-8
+ * BYTES - so the service limit is the stricter of the two and this is a
+ * backstop, which is exactly the relationship intended.
+ */
+export const NEW_GRIEVANCE_COLUMNS_V6 = [
+  {
+    name: 'answers_json',
+    definition: 'TEXT CHECK (answers_json IS NULL OR length(answers_json) <= 8192)',
+  },
+]
+
+/**
+ * Schema version 6. Transaction-neutral, like every body before it.
+ *
+ * Strictly additive: one new table, two indexes, one nullable column. It reads
+ * no existing row, rewrites no table, and changes nothing any existing query
+ * selects - repository.js projects an explicit key list, so the new column is
+ * fetched by `SELECT *` and discarded.
+ *
+ * THE ALTER IS GUARDED, because re-running one THROWS rather than being
+ * merely wasteful.
+ *
+ * @returns {{tablesCreated: string[], indexesCreated: string[],
+ *            grievanceColumnsAdded: string[]}}
+ */
+export function applyPhase6MigrationBody(db) {
+  const applied = { tablesCreated: [], indexesCreated: [], grievanceColumnsAdded: [] }
+
+  const answers = createAnswerSchema(db)
+  applied.tablesCreated.push(...answers.tablesCreated)
+  applied.indexesCreated.push(...answers.indexesCreated)
+
+  // Skipped when the table is absent - the same tolerance the `users` loop in
+  // Phase 1 applies, so narrow fixture databases still work.
+  if (hasTable(db, 'grievances')) {
+    for (const column of NEW_GRIEVANCE_COLUMNS_V6) {
+      if (!hasColumn(db, 'grievances', column.name)) {
+        db.exec(`ALTER TABLE grievances ADD COLUMN ${column.name} ${column.definition}`)
+        applied.grievanceColumnsAdded.push(column.name)
+      }
+    }
+  }
+
+  return applied
+}
+
+/**
+ * Applies schema version 6 in a transaction of its own. Idempotent.
+ *
+ * The public entry point, mirroring the five above: a caller that already
+ * holds a transaction should use applyPhase6MigrationBody instead.
+ */
+export function applyPhase6Migration(db) {
+  db.exec('BEGIN')
+  try {
+    const applied = applyPhase6MigrationBody(db)
     db.exec('COMMIT')
     return applied
   } catch (error) {

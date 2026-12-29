@@ -287,6 +287,20 @@ export const api = {
   listMyGrievances: (filters) => request(`/my/grievances${toQuery(filters)}`),
   getMyGrievance: (id) => request(`/my/grievances/${encodeURIComponent(id)}`),
   createMyGrievance: (payload) => request('/my/grievances', { method: 'POST', body: payload }),
+
+  // --- the policy's dynamic intake questions (extension 01) ----------------
+  //
+  // READ, THEN ANSWER. The questions are fetched rather than taken from the
+  // submit response on purpose: they are recomputed against whatever policy is
+  // ACTIVE at the moment of the call, so a citizen returning after an update
+  // is told what the NEW rules ask for. Reading writes nothing.
+  getMyGrievanceQuestions: (id) =>
+    request(`/my/grievances/${encodeURIComponent(id)}/questions`),
+  answerMyGrievance: (id, answers) =>
+    request(`/my/grievances/${encodeURIComponent(id)}/answers`, {
+      method: 'POST',
+      body: { answers },
+    }),
   updateMyGrievance: (id, payload) =>
     request(`/my/grievances/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
   deleteMyGrievance: (id) =>

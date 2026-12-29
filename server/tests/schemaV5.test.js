@@ -12,6 +12,7 @@ import {
   applyPhase4MigrationBody,
   applyPhase5Migration,
   applyPhase5MigrationBody,
+  applyPhase6MigrationBody,
   readSchemaVersion,
   writeSchemaVersion,
 } from '../src/data/migrations.js'
@@ -114,8 +115,13 @@ const refused = (fn) => {
 // ===========================================================================
 
 describe('schema v5: the migration creates exactly what it claims', () => {
-  it('the version constant names this migration', () => {
-    assert.equal(SCHEMA_VERSION, 5)
+  it('the version constant has moved past this migration, which still applies', () => {
+    // v5 is no longer the CURRENT version - v6 added the dynamic intake
+    // answers - and that is exactly why this assertion reads `>= 5` instead
+    // of being deleted. Every object v5 introduced is still asserted by the
+    // tests below; what changed is only which migration is last.
+    assert.ok(SCHEMA_VERSION >= 5, 'v5 objects survive every later migration')
+    assert.equal(SCHEMA_VERSION, 6, 'schema version 6 is the dynamic intake answers')
   })
 
   it('reports the tables, indexes and columns it created', () => {
@@ -227,9 +233,14 @@ describe('schema v5: a database at any earlier version upgrades', () => {
       if (from < 3) applyPhase3MigrationBody(db)
       if (from < 4) applyPhase4MigrationBody(db)
       applyPhase5MigrationBody(db)
+      // v6 runs too, because db.js runs every body in order and this test
+      // exists to prove that an old database reaches the CURRENT schema. What
+      // it then asserts is that the v5 objects are all present, which is the
+      // claim this suite is actually about.
+      applyPhase6MigrationBody(db)
       writeSchemaVersion(db, SCHEMA_VERSION)
 
-      assert.equal(readSchemaVersion(db), 5)
+      assert.equal(readSchemaVersion(db), SCHEMA_VERSION)
       for (const table of ['grievance_tasks', 'grievance_task_events', 'evidence_verifications']) {
         assert.ok(tablesOf(db).includes(table), table)
       }
