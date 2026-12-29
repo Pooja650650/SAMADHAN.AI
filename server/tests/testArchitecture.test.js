@@ -890,8 +890,20 @@ describe('architecture: throttling is mounted in front of every router', () => {
   })
 
   it('throttling added no runtime dependency', () => {
+    // THE WHOLE LIST, DELIBERATELY. A subset check would let an unreviewed
+    // package in silently; asserting the exact set forces every addition to be
+    // argued for here.
+    //
+    // socket.io is listed because the real-time notification feature brought
+    // it, NOT the rate limiter - and that is still what this test proves:
+    // throttling is implemented with what was already present.
     const manifest = JSON.parse(read(path.join(SERVER_ROOT, 'package.json')))
-    assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['cors', 'csv-parse', 'express'])
+    assert.deepEqual(Object.keys(manifest.dependencies).sort(), [
+      'cors',
+      'csv-parse',
+      'express',
+      'socket.io',
+    ])
   })
 })
 

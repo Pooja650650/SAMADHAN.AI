@@ -257,7 +257,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['officer-resolution-draft'],
-    invokedFrom: ['src/routes/grievances.js:286'],
+    invokedFrom: ['src/routes/grievances.js:346'],
   }),
 
   path({
@@ -295,7 +295,7 @@ export const AGENT_REGISTRY = Object.freeze([
     triggers: ['assessment', 'notification', 'escalation-clock', 'duplicate-observation'],
     invokedFrom: [
       'src/agents/assessment.js:89',
-      'src/notifyPolicy.js:88',
+      'src/notifyPolicy.js:93',
       'src/policy/escalationClock.js:277',
       'src/duplicatePolicy.js:144',
     ],
