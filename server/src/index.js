@@ -17,6 +17,7 @@ import { grievancesRouter } from './routes/grievances.js'
 import { knowledgeRouter } from './routes/knowledge.js'
 import { createMasterRouters } from './routes/master.js'
 import { insightsRouter } from './routes/insights.js'
+import { createPolicyRouter } from './routes/policy.js'
 import { proposalsRouter } from './routes/proposals.js'
 import { myRouter } from './routes/my.js'
 import { myDepartmentRouter } from './routes/myDepartment.js'
@@ -47,6 +48,18 @@ refreshFromDatabase(db)
 
 const { categoriesRouter, departmentsRouter, historyRouter, datasetsRouter } =
   createMasterRouters({ db, getLookups })
+
+// Live policy administration. The handle and the lookup refresh are injected
+// for the same reason the master routers' are: the router must not import the
+// db.js singleton. `refreshFromDatabase` is passed as the refresh, so the
+// in-process snapshot is rebuilt from COMMITTED rows and never from the
+// activation's own in-memory view of them.
+const policyRouter = createPolicyRouter({
+  db,
+  policyDir: config.policy.updatesDir,
+  refreshLookups: () => refreshFromDatabase(db),
+  getLookups,
+})
 
 const app = express()
 app.locals.datasetAutoLoad = config.dataset.autoLoad
@@ -209,6 +222,13 @@ app.use('/api/categories', requireAuth, categoriesRouter)
 app.use('/api/departments', requireAuth, departmentsRouter)
 app.use('/api/history', requireAuth, requireAdmin, historyRouter)
 app.use('/api/datasets', requireAuth, requireAdmin, datasetsRouter)
+
+// Live policy versions. ADMIN ONLY at the mount, like /api/datasets above:
+// activating a snapshot replaces the official category master and department
+// directory for every role in the system, so it is the most privileged write
+// this server accepts. An officer or a citizen is refused here before any
+// handler runs.
+app.use('/api/policy', requireAuth, requireAdmin, policyRouter)
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Not found' })

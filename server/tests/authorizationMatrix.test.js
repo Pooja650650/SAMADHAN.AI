@@ -47,6 +47,7 @@ const { myRouter } = await import('../src/routes/my.js')
 const { officerChatRouter } = await import('../src/routes/officerChat.js')
 const { officersRouter } = await import('../src/routes/officers.js')
 const { createMasterRouters } = await import('../src/routes/master.js')
+const { createPolicyRouter } = await import('../src/routes/policy.js')
 const { getLookups } = await import('../src/data/lookupStore.js')
 
 // Built exactly as index.js builds them: the temporary database handle and the
@@ -54,6 +55,18 @@ const { getLookups } = await import('../src/data/lookupStore.js')
 // lookups may legitimately be empty - an unloaded dataset answers 503, which
 // is neither 401 nor 403 and is accepted below.
 const masters = createMasterRouters({ db, getLookups })
+
+// Live policy administration, built the same way. The policy directory is
+// deliberately a path that does not exist: this file is about WHO may reach
+// the router, and the probe below reads the database rather than the disk. A
+// refresh that returns the current snapshot is enough here - nothing in this
+// suite activates anything.
+const policyRouter = createPolicyRouter({
+  db,
+  policyDir: path.join(path.dirname(fileURLToPath(import.meta.url)), 'no-policy-dir-here'),
+  refreshLookups: getLookups,
+  getLookups,
+})
 
 /**
  * The mount table, in index.js order.
@@ -81,6 +94,10 @@ const MOUNTS = [
   { base: '/api/departments', probe: '/', allow: ['citizen', 'officer', 'admin'] },
   { base: '/api/history', probe: '/status', allow: ['admin'] },
   { base: '/api/datasets', probe: '/status', allow: ['admin'] },
+  // Live policy versions. ADMIN ONLY: activating a snapshot replaces the
+  // official category master and department directory for every role in the
+  // system, so it is the most privileged write this server accepts.
+  { base: '/api/policy', probe: '/active', allow: ['admin'] },
 ]
 
 const ROUTERS = {
@@ -100,6 +117,7 @@ const ROUTERS = {
   '/api/departments': masters.departmentsRouter,
   '/api/history': masters.historyRouter,
   '/api/datasets': masters.datasetsRouter,
+  '/api/policy': policyRouter,
 }
 
 const GUARDS = {
@@ -119,6 +137,7 @@ const GUARDS = {
   '/api/departments': [requireAuth],
   '/api/history': [requireAuth, requireAdmin],
   '/api/datasets': [requireAuth, requireAdmin],
+  '/api/policy': [requireAuth, requireAdmin],
 }
 
 // ===========================================================================

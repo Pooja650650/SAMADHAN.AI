@@ -2,6 +2,7 @@ import { NavLink, useNavigate } from 'react-router-dom'
 import {
   BarChart3,
   Bot,
+  FileCog,
   Inbox,
   LayoutDashboard,
   LogOut,
@@ -77,6 +78,12 @@ export default function Sidebar({ open, onClose }) {
           citizen; the route and the API enforce the same thing again.
         */}
         <SidebarLink to="/officers" icon={UserCog} label="Officer accounts" onNavigate={onClose} />
+        {/*
+          Live policy versions. Admin-only by the same three mechanisms as the
+          link above: this Layout, the route guard, and requireAdmin on
+          /api/policy.
+        */}
+        <SidebarLink to="/policy" icon={FileCog} label="Policy versions" onNavigate={onClose} />
 
         <p className="nav-section-label">Intelligence</p>
         {/*

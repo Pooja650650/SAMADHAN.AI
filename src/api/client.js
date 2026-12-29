@@ -370,6 +370,27 @@ export const api = {
   // there is no equivalent under /api/my, so a citizen session cannot read it.
   getAuditRecords: (id) => request(`/grievances/${encodeURIComponent(id)}/audit`),
 
+  // --- Live policy versions (admin only) ------------------------------------
+  //
+  // ENVELOPES ARE KEPT ON THREE OF THE FOUR, deliberately. `meta` carries what
+  // the screen cannot work out for itself: whether any version has ever been
+  // activated (an empty `data` and "never activated" look identical without
+  // it), and the lookup counts actually in force after a change.
+  //
+  // THE DRY RUN IS A GET AND THE ACTIVATION IS A POST, which is the whole
+  // safety story in one line: validating writes nothing, and the only call
+  // that can change policy is the one that says so.
+  getActivePolicy: () => requestEnvelope('/policy/active'),
+
+  listPolicyVersions: () => requestEnvelope('/policy/versions'),
+
+  // Unwrapped: `data` already carries ok, counts, rules and errors.
+  validatePolicyVersion: (version) =>
+    request(`/policy/validate/${encodeURIComponent(version)}`),
+
+  activatePolicyVersion: (version) =>
+    request('/policy/activate', { method: 'POST', body: { version }, envelope: true }),
+
   // Admin-only, read-only. Possible duplicates for an officer to read; there
   // is no confirm, dismiss, link or merge call, because none exists.
   getDuplicateSuggestions: (id) =>
