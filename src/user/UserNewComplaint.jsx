@@ -10,6 +10,7 @@ import {
   Loader2,
   MapPin,
   Mic,
+  Search,
   Send,
   TriangleAlert,
 } from 'lucide-react'
@@ -23,6 +24,8 @@ import { STAGED_STATUS } from './evidenceStatus'
 import { uploadStagedEvidence } from './evidenceUpload'
 import { deriveTitle, isKnownKind, KIND_VALUES, labelFor } from './portalLogic.js'
 import { LOCATION_STATES, useEvidenceLocation } from './useEvidenceLocation'
+import PlaceLocationPicker from './PlaceLocationPicker'
+import { formatCoords, googleMapsUrl, osmEmbedUrl } from './placeLocationLogic.js'
 import VoiceComplaintModal from './VoiceComplaintModal'
 import { appendTranscript } from './voiceLogic.js'
 
@@ -95,28 +98,40 @@ export default function UserNewComplaint() {
   const [uploadState, setUploadState] = useState({ phase: 'idle', attached: 0, failed: 0 })
   // Named `geo` rather than `location`: the form field is called location too.
   const geo = useEvidenceLocation()
+  // A manually chosen place location (source: 'manual') — for reporting a
+  // problem somewhere other than where the citizen is currently standing.
+  const [manualPlace, setManualPlace] = useState(null)
+  const [placePickerOpen, setPlacePickerOpen] = useState(false)
   const [voiceOpen, setVoiceOpen] = useState(false)
   const [coordsCopied, setCoordsCopied] = useState(false)
   const syncedCoordsRef = useRef('')
 
   const draftFromAi = Boolean(draft)
   const readyPhotos = evidence.filter((item) => item.status === STAGED_STATUS.READY).length
-  const coordsText = geo.location
-    ? `${geo.location.latitude.toFixed(5)}, ${geo.location.longitude.toFixed(5)}`
+  const activeLocation = manualPlace ?? (geo.state === LOCATION_STATES.GRANTED ? geo.location : null)
+  const coordsText = activeLocation
+    ? formatCoords(activeLocation.latitude, activeLocation.longitude)
     : ''
-  const mapUrl = geo.location
-    ? `https://www.google.com/maps?q=${geo.location.latitude.toFixed(6)},${geo.location.longitude.toFixed(6)}`
+  const mapUrl = activeLocation
+    ? googleMapsUrl(activeLocation.latitude, activeLocation.longitude)
+    : ''
+  const embedMapUrl = activeLocation
+    ? osmEmbedUrl(activeLocation.latitude, activeLocation.longitude)
     : ''
 
-  // Once the citizen chooses to share their location and grants permission,
-  // include those coordinates in the complaint address so the field team gets
-  // them even when no photograph is attached.
+  // Once the citizen chooses to share a place (either picked on the map or
+  // from their device), include those coordinates in the complaint address so
+  // the field team gets them even when no photograph is attached.
   useEffect(() => {
     if (!coordsText || syncedCoordsRef.current === coordsText) return
+    const previous = syncedCoordsRef.current
     syncedCoordsRef.current = coordsText
     setForm((current) => {
-      const existing = current.location.trim()
-      if (existing.includes(coordsText)) return current
+      let existing = current.location.trim()
+      if (previous && previous !== coordsText) {
+        existing = existing.replace(` (${previous})`, '').replace(previous, '').trim()
+      }
+      if (existing.includes(coordsText)) return { ...current, location: existing }
       const next = existing ? `${existing} (${coordsText})` : coordsText
       return { ...current, location: next.slice(0, 200) }
     })
@@ -188,6 +203,7 @@ export default function UserNewComplaint() {
     const added = syncedCoordsRef.current
     syncedCoordsRef.current = ''
     setCoordsCopied(false)
+    setManualPlace(null)
     if (added) {
       setForm((current) => ({
         ...current,
@@ -198,6 +214,14 @@ export default function UserNewComplaint() {
       }))
     }
     geo.clear()
+  }
+
+  function handlePlaceSelected(place) {
+    setManualPlace(place)
+    setCoordsCopied(false)
+    if (place?.label && !form.location.trim()) {
+      setForm((current) => ({ ...current, location: place.label.slice(0, 160) }))
+    }
   }
 
   function addCoordsToAddress() {
@@ -255,7 +279,7 @@ export default function UserNewComplaint() {
         const outcome = await uploadStagedEvidence({
           grievanceId: result.id,
           items: evidence,
-          location: geo.location,
+          location: activeLocation,
           onItemUpdate: (key, patch) =>
             setEvidence((current) =>
               current.map((item) => (item.key === key ? { ...item, ...patch } : item)),
@@ -284,6 +308,8 @@ export default function UserNewComplaint() {
     setUploadState({ phase: 'idle', attached: 0, failed: 0 })
     syncedCoordsRef.current = ''
     setCoordsCopied(false)
+    setManualPlace(null)
+    setPlacePickerOpen(false)
     geo.clear()
   }
 
@@ -392,7 +418,7 @@ export default function UserNewComplaint() {
               <dt>{t('form.review.place')}</dt>
               <dd>
                 {form.location.trim()}
-                {geo.state === LOCATION_STATES.GRANTED && coordsText && (
+                {activeLocation && coordsText && (
                   <div className="evidence-location-actions" style={{ marginTop: '6px' }}>
                     <span className="evidence-location-value">
                       <MapPin size={14} aria-hidden="true" /> {coordsText}
@@ -535,23 +561,15 @@ export default function UserNewComplaint() {
               <label htmlFor="complaint-location">
                 {t('form.location.label')} <span className="required" aria-hidden="true">*</span>
               </label>
-              {geo.state !== LOCATION_STATES.GRANTED && (
-                <button
-                  type="button"
-                  className="btn btn-secondary voice-trigger-btn"
-                  onClick={geo.request}
-                  disabled={
-                    phase === 'checking' ||
-                    geo.state === LOCATION_STATES.REQUESTING ||
-                    geo.state === LOCATION_STATES.UNAVAILABLE
-                  }
-                >
-                  <MapPin size={15} aria-hidden="true" />{' '}
-                  {geo.state === LOCATION_STATES.REQUESTING
-                    ? t('form.pin.asking')
-                    : t('form.pin.shareShort')}
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn btn-secondary voice-trigger-btn"
+                onClick={() => setPlacePickerOpen(true)}
+                disabled={phase === 'checking'}
+              >
+                <Search size={15} aria-hidden="true" />{' '}
+                {activeLocation ? t('place.changeBtn') : t('place.openBtn')}
+              </button>
             </div>
             <input
               id="complaint-location"
@@ -575,33 +593,51 @@ export default function UserNewComplaint() {
             <p className="evidence-hint">{t('form.pin.hint')}</p>
 
             <div className="evidence-location-actions">
-              {geo.state !== LOCATION_STATES.GRANTED && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={geo.request}
-                  disabled={
-                    phase === 'checking' ||
-                    geo.state === LOCATION_STATES.REQUESTING ||
-                    geo.state === LOCATION_STATES.UNAVAILABLE
-                  }
-                >
-                  <MapPin size={16} aria-hidden="true" />{' '}
-                  {geo.state === LOCATION_STATES.REQUESTING
-                    ? t('form.pin.asking')
-                    : geo.canRetry
-                      ? t('form.pin.retry')
-                      : t('form.pin.use')}
-                </button>
+              {!activeLocation && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setPlacePickerOpen(true)}
+                    disabled={phase === 'checking'}
+                  >
+                    <Search size={16} aria-hidden="true" /> {t('place.openBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={geo.request}
+                    disabled={
+                      phase === 'checking' ||
+                      geo.state === LOCATION_STATES.REQUESTING ||
+                      geo.state === LOCATION_STATES.UNAVAILABLE
+                    }
+                  >
+                    <MapPin size={16} aria-hidden="true" />{' '}
+                    {geo.state === LOCATION_STATES.REQUESTING
+                      ? t('form.pin.asking')
+                      : geo.canRetry
+                        ? t('form.pin.retry')
+                        : t('form.pin.use')}
+                  </button>
+                </>
               )}
 
-              {geo.state === LOCATION_STATES.GRANTED && geo.location && (
+              {activeLocation && (
                 <>
                   <span className="evidence-location-value">
                     <MapPin size={14} aria-hidden="true" /> {coordsText}
-                    {geo.location.accuracyM !== null &&
-                      ` · ${t('form.pin.accurate', { m: Math.round(geo.location.accuracyM) })}`}
+                    {activeLocation.source === 'device' && activeLocation.accuracyM !== null &&
+                      ` · ${t('form.pin.accurate', { m: Math.round(activeLocation.accuracyM) })}`}
+                    {activeLocation.source === 'manual' && ` · ${t('place.sourceManual')}`}
                   </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setPlacePickerOpen(true)}
+                  >
+                    <Search size={15} aria-hidden="true" /> {t('place.changeBtn')}
+                  </button>
                   <a
                     href={mapUrl}
                     target="_blank"
@@ -630,13 +666,24 @@ export default function UserNewComplaint() {
               )}
             </div>
 
-            {geo.messageKey && (
+            {activeLocation && embedMapUrl && (
+              <div className="place-preview-map">
+                <iframe
+                  title={t('place.mapTitle')}
+                  src={embedMapUrl}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                />
+              </div>
+            )}
+
+            {geo.messageKey && !manualPlace && (
               <p className="evidence-hint evidence-hint-muted" role="status" aria-live="polite">
                 {t(geo.messageKey)}
               </p>
             )}
 
-            {geo.state === LOCATION_STATES.GRANTED && (
+            {activeLocation && (
               <p className="evidence-hint evidence-hint-muted">{t('form.pin.attachedNote')}</p>
             )}
           </section>
@@ -685,6 +732,14 @@ export default function UserNewComplaint() {
             description: appendTranscript(current.description, transcript),
           }))
         }
+      />
+
+      <PlaceLocationPicker
+        open={placePickerOpen}
+        initialQuery={form.location.trim()}
+        initialLocation={activeLocation}
+        onSelect={handlePlaceSelected}
+        onClose={() => setPlacePickerOpen(false)}
       />
     </div>
   )
