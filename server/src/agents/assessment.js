@@ -30,6 +30,7 @@
 import { resolveCategoryFromUntrustedText } from '../policy/categoryResolver.js'
 import { normaliseConfidence } from '../policy/confidence.js'
 import { assessEscalation } from '../policy/escalationClock.js'
+import { POLICY_SOURCES, dueAtFor, resolveEffectivePolicy } from '../policy/effectivePolicy.js'
 import { evaluatePolicy } from '../policy/gate.js'
 import { normalisePriority } from '../policy/priority.js'
 import { resolveSla } from '../policy/sla.js'
@@ -97,10 +98,48 @@ export function assessGrievance(input, deps, options = {}) {
   )
 
   // --- official SLA -------------------------------------------------------
+  // --- effective policy: master, overlaid by this place's local rule ------
+  //
+  // NO LOCAL RULE MEANS NO CHANGE. When nothing matches - which is every case
+  // before a policy version is activated, every case whose place did not
+  // resolve, and every existing test - `effective` reports the master values
+  // and every line below behaves exactly as it did. The override is opt-in by
+  // construction, which is what makes this safe to add to a path that already
+  // has 4,000 tests standing on it.
+  //
+  // The caller supplies `localRule`; this module never queries. A rule is
+  // honoured only when it names THIS category and THIS taluka - checked again
+  // inside resolveEffectivePolicy.
+  // THE RULE IS FETCHED THROUGH AN INJECTED ACCESSOR, not pre-fetched by the
+  // caller, because the category is resolved HERE - a caller cannot look up a
+  // (category_id, taluka) rule before knowing which category the text
+  // resolved to. `deps.getLocalRule` keeps this module free of SQL and lets a
+  // test inject a stub; a caller that supplies none, or a lookup that throws,
+  // simply means "no local rule" and the master applies.
+  const localRule = context.localRule ?? readLocalRule(deps, categoryId, context.taluka)
+
+  const effective = resolveEffectivePolicy(
+    { categoryId, taluka: context.taluka ?? null, localRule },
+    deps,
+  )
+
+  // The one value a local rule may change about the clock. Null when the
+  // deadline still comes from the master, which keeps resolveSla's answer
+  // authoritative in every unchanged case.
+  const localSlaDays =
+    effective.slaSource === POLICY_SOURCES.LOCAL_RULE ? effective.slaDays : null
+
   const sla = resolveSla(
     { categoryId, priority: priority.value ?? context.priority, createdAt: context.createdAt },
     deps,
   )
+
+  // G2: ALWAYS ANCHORED TO THE ORIGINAL SUBMISSION. A shorter local deadline
+  // moves the due date because the number of DAYS changed, never because the
+  // clock restarted - so re-evaluating an old case under a new policy cannot
+  // hand it a fresh window it never earned.
+  const effectiveDueAt =
+    localSlaDays === null ? sla.dueAt : dueAtFor(context.createdAt, localSlaDays)
 
   // --- escalation ---------------------------------------------------------
   const escalation = assessEscalation(
@@ -112,7 +151,15 @@ export function assessGrievance(input, deps, options = {}) {
       timeline: context.timeline,
     },
     deps,
-    { now: options.now },
+    // THE ALERT CLOCK FOLLOWS THE SAME DEADLINE THE CITIZEN WAS GIVEN.
+    //
+    // Without this the two would disagree the moment a local rule shortened an
+    // SLA: the case would be published as due in 3 days while the escalation
+    // clock still measured the master's 5, so the alert would arrive after the
+    // deadline it exists to protect. The value comes from the official policy
+    // data, never from a caller's request body - resolveSla's trust boundary
+    // is intact, because this is the same snapshot it reads.
+    { now: options.now, effectiveSlaDays: localSlaDays ?? undefined },
   )
 
   // Category-dependent policy was genuinely evaluated only when trusted
@@ -146,10 +193,15 @@ export function assessGrievance(input, deps, options = {}) {
     // This changes visibility, never authority. `enforceable` below still
     // requires a resolved categoryId, the gate still sees an unknown category,
     // and G4c still sends the case to a human.
+    //
+    // A LOCAL RULE WINS WHEN ONE APPLIES, and only then. Everything else is
+    // the pre-existing behaviour, untouched.
     departmentId:
-      policySource === null
-        ? (category.departmentId ?? null)
-        : readDepartmentId(deps, categoryId),
+      effective.departmentSource === POLICY_SOURCES.LOCAL_RULE
+        ? effective.departmentId
+        : policySource === null
+          ? (category.departmentId ?? null)
+          : readDepartmentId(deps, categoryId),
 
     // priority and confidence
     priority: priority.value,
@@ -164,12 +216,38 @@ export function assessGrievance(input, deps, options = {}) {
     requiresHumanReview: gate.requiresHumanReview,
     anonymiseIdentity: gate.anonymiseIdentity,
 
-    // SLA
-    slaDays: sla.slaDays,
-    slaHours: sla.slaHours,
-    dueAt: sla.dueAt,
+    // SLA - the effective deadline, which is the master's unless a local rule
+    // replaced the number of days.
+    slaDays: localSlaDays ?? sla.slaDays,
+    slaHours: localSlaDays === null ? sla.slaHours : localSlaDays * 24,
+    dueAt: effectiveDueAt,
     slaSource: sla.source,
-    slaAssessable: sla.dueAt !== null,
+    slaAssessable: effectiveDueAt !== null,
+
+    // --- effective policy, for the officer view and the audit trail --------
+    //
+    // ADDITIVE AND ADVISORY. `requiresHumanReview` above remains the policy
+    // gate's own answer; this block reports what the effective policy layer
+    // concluded, including G1. Wiring G1 into the gate's value is a separate,
+    // explicitly approved step: tests/langfusePhase3e.test.js pins the
+    // opposing contract in terms ("identity hiding alone does not demand
+    // review"), so flipping it silently here would overwrite a decision
+    // somebody made deliberately.
+    effectivePolicy: Object.freeze({
+      departmentId: effective.departmentId,
+      slaDays: effective.slaDays,
+      departmentSource: effective.departmentSource,
+      slaSource: effective.slaSource,
+      localRuleApplied: effective.localRuleApplied,
+      localRuleRequiresReview: effective.localRuleRequiresReview,
+      policyVersion: effective.policyVersion,
+      masterDepartmentId: effective.masterDepartmentId,
+      masterSlaDays: effective.masterSlaDays,
+      requiresHumanReview: effective.requiresHumanReview,
+      reviewReasons: effective.reviewReasons,
+      explanation: effective.explanation,
+      taluka: effective.taluka,
+    }),
 
     // escalation
     escalationLevel: escalation.level,
@@ -221,6 +299,28 @@ export function toAuditContext(
 // ---------------------------------------------------------------------------
 // Internals
 // ---------------------------------------------------------------------------
+
+/**
+ * The active policy version's local rule for this category and place, or null.
+ *
+ * FAIL-SOFT BY DESIGN. No accessor, no category, no taluka, or an accessor
+ * that throws all mean the same thing: no local rule, so the master applies.
+ * An assessment must never fail because a policy table is absent - a database
+ * that predates the policy store, or one where no version has been activated,
+ * is a completely normal state.
+ */
+function readLocalRule(deps, categoryId, taluka) {
+  const get = isPlainObject(deps) ? deps.getLocalRule : null
+  if (typeof get !== 'function') return null
+  if (typeof categoryId !== 'string' || categoryId === '') return null
+  if (typeof taluka !== 'string' || taluka.trim() === '') return null
+  try {
+    const rule = get(categoryId, taluka)
+    return isPlainObject(rule) ? rule : null
+  } catch {
+    return null
+  }
+}
 
 function readLookups(deps) {
   const lookups = isPlainObject(deps) ? deps.lookups : null

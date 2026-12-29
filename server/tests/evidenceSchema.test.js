@@ -258,11 +258,12 @@ describe('schema version 3: the migration adds one table and its indexes', () =>
     // compares against the constant, so a future additive migration changes
     // this single line. Keeping one literal somewhere is what stops the
     // constant being raised by accident with every test still green.
-    // Moved from 3 to 4 by the policy version store, which is exactly what
-    // the paragraph above describes: one literal, changed deliberately, once
-    // per additive migration. Evidence is still version 3 - the assertions
-    // below prove its objects survive - and 4 is now the current schema.
-    assert.equal(SCHEMA_VERSION, 4, 'schema version 4 is the policy version store')
+    // Moved 3 -> 4 by the policy version store and 4 -> 5 by linked tasks,
+    // field verification and idempotent submission. Exactly what the paragraph
+    // above describes: one literal, changed deliberately, once per additive
+    // migration. Evidence is still version 3 - the assertions below prove its
+    // objects survive - and 5 is now the current schema.
+    assert.equal(SCHEMA_VERSION, 5, 'schema version 5 is tasks, verification and idempotency')
   })
 
   it('db.js applies it inside the single migration transaction, before the marker', () => {

@@ -16,6 +16,7 @@ import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import {
   addTimelineEvent,
   deleteGrievance,
+  findGrievanceByClientSubmissionId,
   getEvidence,
   getGrievance,
   listEvidence,
@@ -82,6 +83,27 @@ myRouter.post('/grievances', async (req, res) => {
   const body = req.body ?? {}
   requireFields(body, ['title', 'description', 'location'])
 
+  // --- idempotent submission (HackFusion extension 05) --------------------
+  //
+  // "If the connection drops, keep the submission pending and retry when the
+  // device reconnects. A retry must produce only ONE grievance and ONE
+  // reference number."
+  //
+  // OPTIONAL, AND ABSENCE CHANGES NOTHING. A client that sends no key gets
+  // exactly the behaviour it always had - a new complaint every time - which
+  // is what keeps every existing caller and test unaffected.
+  const clientSubmissionId = clean(body.clientSubmissionId, 64)
+
+  if (clientSubmissionId) {
+    // THE REPLAY, ANSWERED BEFORE ANY WORK IS DONE. Returning the original
+    // means the citizen sees the reference number they already have, and the
+    // pipeline does not run a second time.
+    const existing = findGrievanceByClientSubmissionId(req.user.id, clientSubmissionId)
+    if (existing) {
+      return res.status(200).json({ data: toCitizenGrievance(existing), replayed: true })
+    }
+  }
+
   const payload = {
     title: clean(body.title, 160),
     description: clean(body.description),
@@ -92,9 +114,25 @@ myRouter.post('/grievances', async (req, res) => {
     location: clean(body.location, 200),
     priority: PRIORITY_VALUES.includes(body.priority) ? body.priority : 'medium',
     channel: clean(body.channel, 40) || 'Citizen Portal',
+    clientSubmissionId: clientSubmissionId || null,
   }
 
-  const grievance = await runIntake(payload, { userId: req.user.id })
+  let grievance
+  try {
+    grievance = await runIntake(payload, { userId: req.user.id })
+  } catch (error) {
+    // THE RACE, AND WHY THE READ ABOVE IS NOT ENOUGH. Two retries can arrive
+    // close enough together that both find nothing. One wins; the other is
+    // refused by the partial unique index. That refusal is not a failure - it
+    // is proof the first one succeeded - so the original is returned.
+    const raced =
+      clientSubmissionId &&
+      findGrievanceByClientSubmissionId(req.user.id, clientSubmissionId)
+    if (raced) {
+      return res.status(200).json({ data: toCitizenGrievance(raced), replayed: true })
+    }
+    throw error
+  }
 
   // The recipient is the authenticated caller, so the provenance is the
   // session. The actor is the pipeline: the citizen asked for a grievance, not

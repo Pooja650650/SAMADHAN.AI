@@ -9,6 +9,7 @@ import {
   applyPhase2MigrationBody,
   applyPhase3MigrationBody,
   applyPhase4MigrationBody,
+  applyPhase5MigrationBody,
   readSchemaVersion,
   writeSchemaVersion,
 } from './data/migrations.js'
@@ -276,6 +277,10 @@ function migrateIfNeeded(handle, capability, targetIsProtected) {
     // Version 4, reported under its own key for the same reason: an operator
     // should see that the policy version store changed, not a merged list.
     applied.policy = applyPhase4MigrationBody(handle)
+    // Version 5. Reported under its own key for the same reason: an operator
+    // should see that tasks, verification and idempotent submission arrived,
+    // not a single merged list that hides which part of the schema moved.
+    applied.tasks = applyPhase5MigrationBody(handle)
     writeSchemaVersion(handle, SCHEMA_VERSION)
 
     handle.exec('COMMIT')

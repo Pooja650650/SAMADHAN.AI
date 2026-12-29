@@ -128,6 +128,17 @@ try {
       list('department_directory columns added', policy.departmentColumnsAdded)
     }
 
+    // Schema version 5: linked tasks, field verification and idempotent
+    // submission. Reported under its own heading for the same reason as the
+    // three above - an operator should be able to see which part moved.
+    const tasks = migration.applied?.tasks
+    if (tasks) {
+      list('task/verification tables created', tasks.tablesCreated)
+      list('task/verification indexes created', tasks.indexesCreated)
+      list('grievance columns added', tasks.grievanceColumnsAdded)
+      list('grievance_evidence columns added', tasks.evidenceColumnsAdded)
+    }
+
     // EVERY PHASE IS COUNTED HERE, not only the first.
     //
     // This used to count the version-1 arrays alone, so an upgrade that created
@@ -147,7 +158,11 @@ try {
       (policy?.tablesCreated?.length ?? 0) === 0 &&
       (policy?.indexesCreated?.length ?? 0) === 0 &&
       (policy?.categoryColumnsAdded?.length ?? 0) === 0 &&
-      (policy?.departmentColumnsAdded?.length ?? 0) === 0
+      (policy?.departmentColumnsAdded?.length ?? 0) === 0 &&
+      (tasks?.tablesCreated?.length ?? 0) === 0 &&
+      (tasks?.indexesCreated?.length ?? 0) === 0 &&
+      (tasks?.grievanceColumnsAdded?.length ?? 0) === 0 &&
+      (tasks?.evidenceColumnsAdded?.length ?? 0) === 0
     if (nothing) {
       // The schema was already in place but carried no version marker - a
       // database created before this mechanism existed. Only the marker moved.

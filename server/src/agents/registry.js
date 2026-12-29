@@ -150,7 +150,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['intake', 're-triage'],
-    invokedFrom: ['src/agents/pipeline.js:179', 'src/agents/pipeline.js:357'],
+    invokedFrom: ['src/agents/pipeline.js:233', 'src/agents/pipeline.js:424'],
   }),
 
   path({
@@ -184,7 +184,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['intake', 're-triage'],
-    invokedFrom: ['src/agents/pipeline.js:232', 'src/agents/pipeline.js:368'],
+    invokedFrom: ['src/agents/pipeline.js:299', 'src/agents/pipeline.js:435'],
   }),
 
   path({
@@ -225,7 +225,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['escalation-sweep'],
-    invokedFrom: ['src/agents/pipeline.js:1231'],
+    invokedFrom: ['src/agents/pipeline.js:1336'],
   }),
 
   path({
@@ -257,7 +257,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['officer-resolution-draft'],
-    invokedFrom: ['src/routes/grievances.js:271'],
+    invokedFrom: ['src/routes/grievances.js:286'],
   }),
 
   path({
@@ -294,9 +294,9 @@ export const AGENT_REGISTRY = Object.freeze([
     ],
     triggers: ['assessment', 'notification', 'escalation-clock', 'duplicate-observation'],
     invokedFrom: [
-      'src/agents/assessment.js:88',
+      'src/agents/assessment.js:89',
       'src/notifyPolicy.js:88',
-      'src/policy/escalationClock.js:250',
+      'src/policy/escalationClock.js:277',
       'src/duplicatePolicy.js:144',
     ],
   }),

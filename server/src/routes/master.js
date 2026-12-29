@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { historyCount, queryHistory } from '../data/historyQuery.js'
 import { DATASET_FILES, latestSuccessfulLoads, referenceCounts } from '../data/loader.js'
+import { parseRequiredFields } from '../data/policySchema.js'
 import { HttpError } from '../errors.js'
 
 // ---------------------------------------------------------------------------
@@ -48,6 +49,19 @@ function categoryForCitizen(row) {
     slaDays: row.sla_days,
     defaultPriority: row.default_priority,
     sensitive: row.sensitive,
+    // THE ONLY VERSIONED-SNAPSHOT FIELD A CITIZEN RECEIVES, and it is here
+    // because it describes what THEY will be asked: 'landmark',
+    // 'access_blocked'. It names no department, no automation decision, no
+    // escalation timing and no internal policy, so it reveals nothing the
+    // complaint form would not reveal by rendering the questions.
+    //
+    // Always an array, empty when the active version asks nothing extra.
+    //
+    // evidence_mode, escalation_hours and policy_version are deliberately NOT
+    // here: the first two describe how OFFICERS are held to account and the
+    // third is internal provenance. They stay in the admin projection with
+    // the other internal fields.
+    requiredFields: parseRequiredFields(row.required_fields),
   }
 }
 
@@ -58,6 +72,11 @@ function categoryForAdmin(row) {
     autoResolutionAllowed: row.auto_resolution_allowed,
     defaultAssignee: row.default_assignee,
     policyNote: row.policy_note,
+    // Versioned snapshot policy, admin-only. Null means the active version
+    // defined nothing for this category - never a default.
+    evidenceMode: row.evidence_mode ?? null,
+    escalationHours: row.escalation_hours ?? null,
+    policyVersion: row.policy_version ?? null,
   }
 }
 

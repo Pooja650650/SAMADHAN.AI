@@ -54,7 +54,7 @@
 import { AGENT_NAMES, SLA_BY_PRIORITY } from '../constants.js'
 import { evaluatePolicy } from './gate.js'
 import { normalisePriority } from './priority.js'
-import { resolveSla } from './sla.js'
+import { computeDueAt, MAX_SLA_DAYS, MIN_SLA_DAYS, resolveSla } from './sla.js'
 
 const MS_PER_HOUR = 3_600_000
 
@@ -113,7 +113,24 @@ export function computeClocks(input, deps, options = {}) {
     deps,
   )
 
-  if (sla.dueAt === null) {
+  // THE EFFECTIVE DEADLINE, WHEN A LOCAL POLICY RULE REPLACED THE MASTER'S.
+  //
+  // OPT-IN AND SERVER-SIDE. `effectiveSlaDays` is supplied only by
+  // policy/effectivePolicy.js through agents/assessment.js, and it comes from
+  // the same official snapshot resolveSla reads - a local_rules row of the
+  // ACTIVE policy version. It is never taken from a request body, so the
+  // trust boundary resolveSla documents is unchanged: a caller still cannot
+  // inject a deadline, because a caller never reaches this option.
+  //
+  // Absent or unusable, every line below behaves exactly as before - which is
+  // what every existing caller and test does.
+  const override = usableSlaDays(options.effectiveSlaDays) ? options.effectiveSlaDays : null
+  const effectiveDueAt =
+    override === null ? sla.dueAt : computeDueAt(context.createdAt, override * 24)
+  const effectiveSlaDays = override ?? sla.slaDays
+  const effectiveSlaHours = override === null ? sla.slaHours : override * 24
+
+  if (effectiveDueAt === null) {
     return Object.freeze({
       dueAt: null,
       escalateAt: null,
@@ -126,7 +143,7 @@ export function computeClocks(input, deps, options = {}) {
   }
 
   const createdMs = new Date(context.createdAt).getTime()
-  const dueMs = new Date(sla.dueAt).getTime()
+  const dueMs = new Date(effectiveDueAt).getTime()
 
   // Internal trigger 1: a fraction of the official window.
   const candidates = [createdMs + (dueMs - createdMs) * fraction]
@@ -144,14 +161,24 @@ export function computeClocks(input, deps, options = {}) {
   const escalateMs = Math.min(...candidates)
 
   return Object.freeze({
-    dueAt: sla.dueAt,
+    dueAt: effectiveDueAt,
     escalateAt: new Date(escalateMs).toISOString(),
-    slaDays: sla.slaDays,
-    slaHours: sla.slaHours,
+    slaDays: effectiveSlaDays,
+    slaHours: effectiveSlaHours,
     slaSource: sla.source,
     preBreachFraction: fraction,
     warning: sla.warning,
   })
+}
+
+/** A usable official deadline: a whole number of days inside the bounds. */
+function usableSlaDays(value) {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_SLA_DAYS &&
+    value <= MAX_SLA_DAYS
+  )
 }
 
 /**

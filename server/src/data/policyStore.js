@@ -251,6 +251,42 @@ export function getLocalRules(db, version) {
     .all(version)
 }
 
+/**
+ * The local rule for one category in one taluka under the ACTIVE version.
+ *
+ * EXACT MATCH ON BOTH KEYS, which is the supplied README's wording: "at most
+ * one row per exact (category_id, taluka)". No LOWER(), no LIKE, no fuzzy
+ * fallback - the taluka passed in is already the OFFICIAL spelling, because
+ * policy/locationResolver.js is the only thing that produces one and it
+ * matches rather than guesses. Relaxing the comparison here would let a
+ * near-miss reroute a complaint under a rule written for somewhere else.
+ *
+ * SCOPED TO THE ACTIVE VERSION BY JOIN, not by a caller-supplied version
+ * string. A superseded version's rules stay readable through getLocalRules()
+ * for the version log, and can never be applied to a live complaint by
+ * accident.
+ *
+ * @returns the row, or null when this category and place have no local rule -
+ *          which the README defines as "master defaults".
+ */
+export function getActiveLocalRule(db, categoryId, taluka) {
+  if (typeof categoryId !== 'string' || categoryId.trim() === '') return null
+  if (typeof taluka !== 'string' || taluka.trim() === '') return null
+
+  return (
+    db
+      .prepare(
+        `SELECT r.policy_version, r.category_id, r.taluka, r.department_id,
+                r.sla_days, r.require_review
+         FROM policy_local_rules r
+         JOIN policy_versions v
+           ON v.version = r.policy_version AND v.status = 'active'
+         WHERE r.category_id = ? AND r.taluka = ?`,
+      )
+      .get(categoryId.trim(), taluka.trim()) ?? null
+  )
+}
+
 /** Field definitions stored for one version. Diagnostics and tests. */
 export function getFields(db, version) {
   return db

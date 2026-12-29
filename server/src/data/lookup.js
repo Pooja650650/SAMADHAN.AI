@@ -16,6 +16,8 @@
 // derives one from the other.
 // ---------------------------------------------------------------------------
 
+import { parseRequiredFields } from './policySchema.js'
+
 const EMPTY_ARRAY = Object.freeze([])
 
 function frozenRow(row) {
@@ -83,6 +85,29 @@ function normaliseCategory(row) {
     // corrupt value silently unlock auto-resolution.
     auto_resolution_allowed: flagOr(row.auto_resolution_allowed, false),
     policy_note: row.policy_note ?? null,
+
+    // --- the four columns a versioned policy snapshot adds (schema v4) ------
+    //
+    // CARRIED THROUGH VERBATIM, EXACTLY AS STORED. `SELECT *` already fetched
+    // them; before this they were silently dropped here, so nothing in the
+    // running system could see a required field, an evidence mode or an
+    // escalation window however carefully a snapshot had been validated.
+    //
+    // NULL IS THE HONEST VALUE AND THE SAFE ONE. A row loaded from the
+    // original three-file V1 dataset has no such columns, and a database still
+    // at schema 3 does not have them at all - in both cases `row.x` is
+    // `undefined` and becomes null here. A caller must read null as "this
+    // version defined nothing", never as a default, which is why none of these
+    // is coerced the way the safety flags above are: inventing an evidence
+    // mode or an escalation window would be worse than admitting there is none.
+    //
+    // NOTHING ACTS ON THESE YET. Exposure is deliberately separate from
+    // enforcement: local-rule overrides, dynamic intake questions, evidence
+    // modes and the escalation ladder are later, explicitly approved work.
+    required_fields: row.required_fields ?? null,
+    evidence_mode: row.evidence_mode ?? null,
+    escalation_hours: row.escalation_hours ?? null,
+    policy_version: row.policy_version ?? null,
   })
 }
 
@@ -184,6 +209,21 @@ export function buildLookupsFromRows({ categories = [], departments = [], loaded
     /**
      * Policy flags for a category, or NULL for an unknown category.
      * Callers must treat null as "not evaluated" and route to human review.
+     *
+     * ADDITIVE ONLY. The six original keys keep their names, types and
+     * meanings exactly; the four below were added when versioned snapshots
+     * began carrying them. policy/gate.js reads `sensitive`, `identityHiding`
+     * and `autoResolutionAllowed` and documents that every other key is
+     * ignored, and policy/sla.js reads only `slaDays`, so widening this object
+     * changes no decision anywhere. A test pins that the original six are
+     * still present and unchanged.
+     *
+     * `requiredFields` is the one value PARSED rather than passed through: it
+     * is stored as a '|' separated string and every caller would otherwise
+     * split it themselves, which is four chances to disagree about trimming
+     * and empty segments. It is always an array - empty, never null - so a
+     * caller can iterate without a null check. The other three stay exactly as
+     * stored, including null for "this version defined nothing".
      */
     getPolicyFlags(categoryId) {
       const category = api.getCategory(categoryId)
@@ -195,6 +235,13 @@ export function buildLookupsFromRows({ categories = [], departments = [], loaded
         autoResolutionAllowed: category.auto_resolution_allowed,
         slaDays: category.sla_days,
         defaultPriority: category.default_priority,
+        // --- versioned snapshot policy (schema v4). Nothing enforces these
+        // yet; they are exposed so the later effective-policy engine has a
+        // single, already-tested place to read them from.
+        requiredFields: Object.freeze(parseRequiredFields(category.required_fields)),
+        evidenceMode: category.evidence_mode,
+        escalationHours: category.escalation_hours,
+        policyVersion: category.policy_version,
       })
     },
   }

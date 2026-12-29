@@ -80,6 +80,21 @@ grievancesRouter.post('/', async (req, res) => {
   const body = req.body ?? {}
   requireFields(body, ['title', 'description', 'citizen', 'location'])
 
+  // IDEMPOTENT SUBMISSION IS A CITIZEN-PATH FEATURE, AND THIS REFUSES IT HERE.
+  //
+  // The uniqueness that makes a retry key safe comes from the partial index on
+  // (user_id, client_submission_id). An admin-created grievance has a NULL
+  // user_id, and SQLite treats NULLs as DISTINCT - so two identical keys on
+  // this path would both be stored and the citizen's guarantee of "one
+  // grievance, one reference number" would quietly not hold.
+  //
+  // Refusing is honest; accepting and silently not deduplicating would not be.
+  if (body.clientSubmissionId !== undefined) {
+    throw new HttpError(400, 'clientSubmissionId is only accepted on the citizen submission route.', {
+      code: 'CLIENT_SUBMISSION_ID_NOT_ALLOWED',
+    })
+  }
+
   const payload = {
     title: clean(body.title, 160),
     description: clean(body.description),
