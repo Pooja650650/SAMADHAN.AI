@@ -26,7 +26,7 @@ import { formatDateTime } from '../utils/format'
 // ---------------------------------------------------------------------------
 
 /** One image, fetched with the session and released when it leaves. */
-function EvidenceImage({ evidenceId, fileName, uploadedAt, onOpen }) {
+function EvidenceImage({ evidenceId, uploadedAt, onOpen }) {
   const [url, setUrl] = useState(null)
   const [state, setState] = useState('loading')
 
@@ -71,8 +71,8 @@ function EvidenceImage({ evidenceId, fileName, uploadedAt, onOpen }) {
     <button
       type="button"
       className="evidence-thumb-btn"
-      onClick={() => onOpen?.({ src: url, alt, title: fileName ?? 'Photograph' })}
-      aria-label={`Zoom ${fileName ?? 'photograph'}`}
+      onClick={() => onOpen?.({ src: url, alt, title: 'Photograph' })}
+      aria-label="Zoom photograph"
       title="Click to zoom"
     >
       <span className="evidence-thumb evidence-thumb-lg">
@@ -183,18 +183,16 @@ export default function OfficerEvidencePanel({ grievanceId }) {
 
   return (
     <>
-      <ul className="evidence-gallery" aria-label="Photographs attached by the citizen">
+      <ul className="evidence-gallery evidence-gallery-linear" aria-label="Photographs attached by the citizen">
         {items.map((evidence) => (
           <li key={evidence.id} className="evidence-gallery-item">
             <EvidenceImage
               evidenceId={evidence.id}
-              fileName={evidence.fileName}
               uploadedAt={evidence.uploadedAt}
               onOpen={setPreview}
             />
             <div className="evidence-gallery-text">
-              <strong>{evidence.fileName ?? 'Photograph'}</strong>
-              {/* What the SERVER recorded. */}
+              {/* What the SERVER recorded. Raw filename intentionally omitted for clean presentation. */}
               <span>
                 Received {formatDateTime(evidence.uploadedAt)} &middot;{' '}
                 {Math.round(evidence.byteSize / 1024)} KB

@@ -79,7 +79,7 @@ function Thumbnail({ evidence, onOpen }) {
   }
 
   const alt = t('evidence.gallery.alt', { date: dateTimeText(evidence.uploadedAt, language) })
-  const title = evidence.fileName ?? t('evidence.gallery.photo')
+  const title = t('evidence.gallery.photo')
 
   return (
     <button
@@ -191,14 +191,13 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
         </div>
       )}
 
-      <ul className="evidence-gallery" aria-label={t('evidence.gallery.aria')}>
+      <ul className="evidence-gallery evidence-gallery-linear" aria-label={t('evidence.gallery.aria')}>
         {items.map((evidence) => (
           <li key={evidence.id} className="evidence-gallery-item">
             <Thumbnail evidence={evidence} onOpen={setPreview} />
 
             <div className="evidence-gallery-text">
-              <strong>{evidence.fileName ?? t('evidence.gallery.photo')}</strong>
-              {/* What the SERVER recorded. */}
+              {/* What the SERVER recorded. Raw filename intentionally omitted for clean presentation. */}
               <span>
                 {t('evidence.gallery.received', {
                   date: dateTimeText(evidence.uploadedAt, language),
@@ -228,11 +227,11 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
             {canWithdraw && (
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn btn-secondary evidence-gallery-withdraw"
                 onClick={() => withdraw(evidence)}
                 disabled={busyId === evidence.id}
               >
-                <Trash2 size={16} aria-hidden="true" />{' '}
+                <Trash2 size={14} aria-hidden="true" />{' '}
                 {busyId === evidence.id
                   ? t('evidence.gallery.withdrawing')
                   : t('evidence.gallery.withdraw')}

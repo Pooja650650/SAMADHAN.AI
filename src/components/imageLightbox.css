@@ -182,3 +182,124 @@
     transition: none;
   }
 }
+
+/* =========================================================================
+   Linear horizontal photo strips (picker & galleries, no raw filenames)
+   Higher specificity via parent class overrides stacked list rules cleanly
+   without touching src/index.css.
+   ========================================================================= */
+
+.evidence-staged.evidence-staged-linear,
+.evidence-gallery.evidence-gallery-linear {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 12px;
+  padding: 0;
+  margin: 12px 0 0;
+  list-style: none;
+}
+
+.evidence-staged.evidence-staged-linear > .evidence-staged-item,
+.evidence-gallery.evidence-gallery-linear > .evidence-gallery-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px;
+  margin: 0;
+  background: var(--card, #ffffff);
+  border: 1px solid var(--border-strong, #cbd5e1);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  min-width: 0;
+}
+
+.evidence-staged.evidence-staged-linear .evidence-thumb,
+.evidence-gallery.evidence-gallery-linear .evidence-thumb-btn,
+.evidence-gallery.evidence-gallery-linear .evidence-thumb,
+.evidence-gallery.evidence-gallery-linear .evidence-thumb.evidence-thumb-lg {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.evidence-staged.evidence-staged-linear .evidence-thumb img,
+.evidence-gallery.evidence-gallery-linear .evidence-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.evidence-staged.evidence-staged-linear .evidence-staged-text,
+.evidence-gallery.evidence-gallery-linear .evidence-gallery-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted, #64748b);
+  min-width: 0;
+}
+
+.evidence-staged.evidence-staged-linear .icon-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  color: #ffffff;
+  background: rgba(15, 23, 42, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  z-index: 2;
+}
+
+.evidence-staged.evidence-staged-linear .icon-btn:hover {
+  background: rgba(185, 28, 28, 0.92);
+}
+
+.evidence-staged.evidence-staged-linear .evidence-progress {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e2e8f0;
+}
+
+.evidence-gallery.evidence-gallery-linear .evidence-gallery-withdraw {
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 13px;
+  justify-content: center;
+  margin-top: auto;
+}
+
+.evidence-gallery.evidence-gallery-linear .evidence-location {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: 11px;
+  word-break: break-word;
+}
+
+@media (max-width: 480px) {
+  .evidence-staged.evidence-staged-linear,
+  .evidence-gallery.evidence-gallery-linear {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
