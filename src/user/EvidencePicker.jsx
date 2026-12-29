@@ -3,6 +3,7 @@ import { Camera, ImagePlus, Loader2, ShieldCheck, TriangleAlert, X } from 'lucid
 import { useLang } from '../i18n/useLang'
 import { ACCEPTED_INPUT_TYPES, imageErrorKey, prepareImage } from '../utils/image'
 import { STAGED_STATUS } from './evidenceStatus'
+import '../components/imageLightbox.css'
 
 // ---------------------------------------------------------------------------
 // Choosing photographs. NOTHING IS SENT FROM THIS COMPONENT.
@@ -162,7 +163,7 @@ export default function EvidencePicker({
       )}
 
       {items.length > 0 && (
-        <ul className="evidence-staged" aria-label={t('evidence.selectedAria')}>
+        <ul className="evidence-staged evidence-staged-linear" aria-label={t('evidence.selectedAria')}>
           {items.map((item) => (
             <li key={item.key} className={`evidence-staged-item is-${item.status}`}>
               <span className="evidence-thumb" aria-hidden="true">
@@ -174,7 +175,6 @@ export default function EvidencePicker({
               </span>
 
               <span className="evidence-staged-text">
-                <strong>{item.name}</strong>
                 {item.status === STAGED_STATUS.PREPARING && <span>{t('evidence.preparing')}</span>}
                 {item.status === STAGED_STATUS.READY && (
                   <span>{t('evidence.ready', { kb: Math.round((item.bytes ?? 0) / 1024) })}</span>

@@ -1,6 +1,11 @@
-import { createNotification, appendAudit } from './repository.js'
+import {
+  createNotification,
+  appendAudit,
+  unreadNotificationCount,
+} from './repository.js'
 import { getLookups } from './data/lookupStore.js'
 import { evaluatePolicy } from './policy/gate.js'
+import { emitNotification, emitUnreadCount } from './realtime.js'
 
 // ---------------------------------------------------------------------------
 // NOTIFY policy evaluation — OBSERVE ONLY.
@@ -114,6 +119,23 @@ export function notifyWithPolicy(notification, { actor, provenance, categoryId =
   // ALWAYS FIRST, ALWAYS UNCONDITIONAL. Everything below is observation.
   const notificationId = createNotification(notification)
 
+  // Real-time push to the recipient's private Socket.IO room. Failure here
+  // must never undo or delay the persisted SQLite notification.
+  try {
+    emitNotification(notification.userId, {
+      id: notificationId,
+      grievanceId: notification.grievanceId ?? null,
+      title: notification.title,
+      message: notification.message,
+      type: notification.type ?? 'update',
+      readAt: null,
+      createdAt: notification.createdAt,
+    })
+    emitUnreadCount(notification.userId, unreadNotificationCount(notification.userId))
+  } catch (error) {
+    console.warn(`[realtime] notification not pushed: ${error.message}`)
+  }
+
   try {
     const decision = evaluateNotifyPolicy({
       actor,
@@ -149,4 +171,33 @@ export function notifyWithPolicy(notification, { actor, provenance, categoryId =
   }
 
   return notificationId
+}
+
+/**
+ * Deliver the same in-app notification to a deduplicated list of user IDs
+ * (for example, all admins or every officer in a routed department).
+ * Never throws: notification delivery is best-effort and must not fail the
+ * underlying complaint action.
+ */
+export function notifyUsers(userIds, payload, { actor, excludeUserId = null, categoryId = null } = {}) {
+  const unique = [...new Set((Array.isArray(userIds) ? userIds : []).filter(Boolean))]
+  for (const userId of unique) {
+    if (excludeUserId && userId === excludeUserId) continue
+    try {
+      notifyWithPolicy(
+        {
+          ...payload,
+          userId,
+        },
+        {
+          actor: actor ?? 'AI_SYSTEM',
+          provenance: NOTIFY_PROVENANCE.DIRECTORY,
+          categoryId,
+          grievanceId: payload.grievanceId ?? null,
+        },
+      )
+    } catch (error) {
+      console.warn(`[notify] failed for user ${userId}: ${error.message}`)
+    }
+  }
 }
