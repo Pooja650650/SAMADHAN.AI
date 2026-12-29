@@ -1,6 +1,7 @@
-import { Link, useLocation } from 'react-router-dom'
-import { Bell, Menu } from 'lucide-react'
+import { useLocation } from 'react-router-dom'
+import { Menu } from 'lucide-react'
 import LanguageSwitch from '../components/LanguageSwitch'
+import NotificationBell from '../components/NotificationBell'
 import { useAuth } from '../context/useAuth'
 import { useLang } from '../i18n/useLang'
 import { getInitials } from '../utils/format'
@@ -19,7 +20,7 @@ function titleKey(pathname) {
   return 'title.portal'
 }
 
-export default function UserTopbar({ onMenuClick, unread = 0 }) {
+export default function UserTopbar({ onMenuClick }) {
   const location = useLocation()
   const { user } = useAuth()
   const { t } = useLang()
@@ -49,19 +50,7 @@ export default function UserTopbar({ onMenuClick, unread = 0 }) {
       <div className="topbar-right">
         <LanguageSwitch />
 
-        <Link
-          to="/user/notifications"
-          className="icon-btn notification-btn"
-          aria-label={
-            unread > 0
-              ? t('topbar.notificationsUnread', { n: unread })
-              : t('topbar.notifications')
-          }
-          title={t('topbar.notifications')}
-        >
-          <Bell size={20} />
-          {unread > 0 && <span className="notif-dot" aria-hidden="true" />}
-        </Link>
+        <NotificationBell showViewAll />
 
         <span className="avatar avatar-sm" aria-hidden="true" title={user?.name}>
           {getInitials(user?.name)}

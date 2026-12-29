@@ -3,14 +3,17 @@ import { runIntake, runReTriage } from '../agents/pipeline.js'
 import { draftResolution } from '../agents/resolution.js'
 import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
-import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
+import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import { traceUrl } from '../observability/langfuse.js'
 import {
   addTimelineEvent,
   getAuditRecords,
   getDuplicateSuggestions,
   getGrievance,
+  getGrievanceDepartmentId,
+  listAdminIds,
   listGrievances,
+  listOfficerIdsByDepartment,
   listReviewQueue,
   recordAgentRun,
   updateGrievance,
@@ -93,6 +96,34 @@ grievancesRouter.post('/', async (req, res) => {
   }
 
   const grievance = await runIntake(payload)
+
+  notifyUsers(
+    listAdminIds(),
+    {
+      grievanceId: grievance.id,
+      title: 'New complaint submitted',
+      message: `${grievance.id} (${grievance.category}) was registered and routed to ${grievance.department}.`,
+      type: 'submitted',
+      createdAt: grievance.createdAt,
+    },
+    { actor: 'AI_SYSTEM', excludeUserId: req.user?.id ?? null, categoryId: grievance.categoryId ?? null },
+  )
+
+  const deptId = getGrievanceDepartmentId(grievance.id)
+  if (deptId) {
+    notifyUsers(
+      listOfficerIdsByDepartment(deptId),
+      {
+        grievanceId: grievance.id,
+        title: 'New complaint assigned',
+        message: `${grievance.id} (${grievance.category}) has been assigned to your department.`,
+        type: 'assigned',
+        createdAt: grievance.createdAt,
+      },
+      { actor: 'AI_SYSTEM', categoryId: grievance.categoryId ?? null },
+    )
+  }
+
   res.status(201).json({ data: grievance })
 })
 
@@ -130,7 +161,7 @@ grievancesRouter.patch('/:id/status', (req, res) => {
         grievanceId: grievance.id,
         title: `Complaint ${STATUS_LABELS[status].toLowerCase()}`,
         message: `Your complaint ${grievance.id} is now ${STATUS_LABELS[status]}. ${updateNote}`,
-        type: 'status',
+        type: status === 'resolved' ? 'resolved' : 'status',
         createdAt: at,
       },
       {
@@ -139,6 +170,35 @@ grievancesRouter.patch('/:id/status', (req, res) => {
         categoryId: grievance.categoryId ?? null,
         grievanceId: grievance.id,
       },
+    )
+  }
+
+  const deptId = getGrievanceDepartmentId(grievance.id)
+  if (deptId) {
+    notifyUsers(
+      listOfficerIdsByDepartment(deptId),
+      {
+        grievanceId: grievance.id,
+        title: `Complaint ${STATUS_LABELS[status].toLowerCase()}`,
+        message: `${grievance.id} was marked ${STATUS_LABELS[status]}. ${updateNote}`,
+        type: status === 'resolved' ? 'resolved' : 'status',
+        createdAt: at,
+      },
+      { actor: 'HUMAN_OFFICER', excludeUserId: req.user?.id ?? null, categoryId: grievance.categoryId ?? null },
+    )
+  }
+
+  if (status === 'resolved') {
+    notifyUsers(
+      listAdminIds(),
+      {
+        grievanceId: grievance.id,
+        title: 'Complaint resolved',
+        message: `${grievance.id} has been resolved. ${updateNote}`,
+        type: 'resolved',
+        createdAt: at,
+      },
+      { actor: 'HUMAN_OFFICER', excludeUserId: req.user?.id ?? null, categoryId: grievance.categoryId ?? null },
     )
   }
 

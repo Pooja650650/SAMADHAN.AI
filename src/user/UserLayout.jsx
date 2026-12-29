@@ -3,6 +3,7 @@ import { Outlet, useLocation } from 'react-router-dom'
 import { Mic } from 'lucide-react'
 import { api } from '../api/client'
 import { useAuth } from '../context/useAuth'
+import { useNotifications } from '../context/useNotifications'
 import { useLang } from '../i18n/useLang'
 import { useDocumentLanguage } from '../i18n/useDocumentLanguage'
 import MobileTabBar from './MobileTabBar'
@@ -13,7 +14,9 @@ import VoiceAssistantOverlay from './VoiceAssistantOverlay'
 export default function UserLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [voiceAssistantOpen, setVoiceAssistantOpen] = useState(false)
-  const [unread, setUnread] = useState(0)
+  const { unread: liveUnread } = useNotifications()
+  const [fallbackUnread, setFallbackUnread] = useState(0)
+  const unread = typeof liveUnread === 'number' ? liveUnread : fallbackUnread
   const location = useLocation()
   const { user } = useAuth()
   const { language, t } = useLang()
@@ -26,7 +29,7 @@ export default function UserLayout() {
     if (!user) return
     try {
       const result = await api.listMyNotifications()
-      setUnread(result.unread ?? 0)
+      setFallbackUnread(result.unread ?? 0)
     } catch {
       // The individual page will show the API error if there is one.
     }

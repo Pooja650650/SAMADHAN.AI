@@ -20,7 +20,9 @@ import { notificationMessage, notificationTitle } from './notificationText.js'
 
 const TYPE_ICONS = {
   submitted: CheckCircle2,
+  assigned: Bell,
   status: Clock3,
+  resolved: CheckCircle2,
   escalated: TriangleAlert,
   reopened: RotateCcw,
   update: Bell,
@@ -52,6 +54,12 @@ export default function UserNotifications() {
 
   useEffect(() => {
     load()
+  }, [load])
+
+  useEffect(() => {
+    const onChanged = () => load()
+    window.addEventListener('samadhan:notifications-changed', onChanged)
+    return () => window.removeEventListener('samadhan:notifications-changed', onChanged)
   }, [load])
 
   async function markRead(item) {

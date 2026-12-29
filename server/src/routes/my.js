@@ -12,15 +12,19 @@ import {
 } from '../citizen.js'
 import { PRIORITY_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
-import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
+import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
+import { emitUnreadCount } from '../realtime.js'
 import {
   addTimelineEvent,
   deleteGrievance,
   getEvidence,
   getGrievance,
+  getGrievanceDepartmentId,
+  listAdminIds,
   listEvidence,
   listGrievances,
   listNotifications,
+  listOfficerIdsByDepartment,
   markAllNotificationsRead,
   markNotificationRead,
   unreadNotificationCount,
@@ -116,6 +120,35 @@ myRouter.post('/grievances', async (req, res) => {
     },
   )
 
+  // Notify administrators of the new submission in real time.
+  notifyUsers(
+    listAdminIds(),
+    {
+      grievanceId: grievance.id,
+      title: 'New complaint submitted',
+      message: `${grievance.id} (${grievance.category}) was submitted and routed to ${grievance.department}.`,
+      type: 'submitted',
+      createdAt: grievance.createdAt,
+    },
+    { actor: 'AI_SYSTEM', excludeUserId: req.user.id, categoryId: grievance.categoryId ?? null },
+  )
+
+  // Notify officers assigned to the routed department.
+  const deptId = getGrievanceDepartmentId(grievance.id)
+  if (deptId) {
+    notifyUsers(
+      listOfficerIdsByDepartment(deptId),
+      {
+        grievanceId: grievance.id,
+        title: 'New complaint assigned',
+        message: `${grievance.id} (${grievance.category}) has been assigned to your department.`,
+        type: 'assigned',
+        createdAt: grievance.createdAt,
+      },
+      { actor: 'AI_SYSTEM', excludeUserId: req.user.id, categoryId: grievance.categoryId ?? null },
+    )
+  }
+
   res.status(201).json({ data: toCitizenGrievance(grievance) })
 })
 
@@ -157,9 +190,26 @@ myRouter.patch('/grievances/:id', async (req, res) => {
     type: 'citizen',
   })
 
+  const previousDeptId = getGrievanceDepartmentId(grievance.id)
+
   // Re-run policy assessment on the edited complaint so category/department
   // and evidence release checks reflect the updated wording.
   const updated = (await runReTriage(grievance.id)) ?? getGrievance(grievance.id)
+
+  const nextDeptId = getGrievanceDepartmentId(grievance.id)
+  if (nextDeptId && nextDeptId !== previousDeptId) {
+    notifyUsers(
+      listOfficerIdsByDepartment(nextDeptId),
+      {
+        grievanceId: grievance.id,
+        title: 'Complaint assigned',
+        message: `${grievance.id} (${updated?.category ?? grievance.category}) has been assigned to your department after an update.`,
+        type: 'assigned',
+        createdAt: now,
+      },
+      { actor: 'AI_SYSTEM', excludeUserId: req.user.id, categoryId: updated?.categoryId ?? null },
+    )
+  }
 
   res.json({ data: toCitizenGrievance(updated) })
 })
@@ -315,11 +365,14 @@ myRouter.patch('/notifications/:id/read', (req, res) => {
     if (!exists) throw new HttpError(404, 'Notification not found.')
   }
 
-  res.json({ data: { unread: unreadNotificationCount(req.user.id) } })
+  const unread = unreadNotificationCount(req.user.id)
+  emitUnreadCount(req.user.id, unread)
+  res.json({ data: { unread } })
 })
 
 // POST /api/my/notifications/read-all
 myRouter.post('/notifications/read-all', (req, res) => {
   const changed = markAllNotificationsRead(req.user.id, new Date().toISOString())
+  emitUnreadCount(req.user.id, 0)
   res.json({ data: { changed, unread: 0 } })
 })

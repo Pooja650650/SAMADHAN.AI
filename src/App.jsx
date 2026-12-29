@@ -3,6 +3,7 @@ import RequireAuth from './auth/RequireAuth'
 import Layout from './components/Layout'
 import { AuthProvider } from './context/AuthContext'
 import { GrievanceProvider } from './context/GrievanceContext'
+import { NotificationProvider } from './context/NotificationContext'
 import { LanguageProvider } from './i18n/LanguageContext'
 import Dashboard from './pages/Dashboard'
 import Grievances from './pages/Grievances'
@@ -37,6 +38,7 @@ export default function App() {
   return (
     <LanguageProvider>
     <AuthProvider>
+      <NotificationProvider>
       <GrievanceProvider>
         <BrowserRouter>
           <Routes>
@@ -135,6 +137,7 @@ export default function App() {
           </Routes>
         </BrowserRouter>
       </GrievanceProvider>
+      </NotificationProvider>
     </AuthProvider>
     </LanguageProvider>
   )

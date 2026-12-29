@@ -329,6 +329,13 @@ export const api = {
   markAllNotificationsRead: () =>
     request('/my/notifications/read-all', { method: 'POST' }),
 
+  // Shared real-time in-app notifications (citizen, officer, admin — scoped to session user)
+  listNotifications: (limit = 50) => request(`/notifications${toQuery({ limit })}`),
+  markUserNotificationRead: (id) =>
+    request(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }),
+  markAllUserNotificationsRead: () =>
+    request('/notifications/read-all', { method: 'POST' }),
+
   // Citizen chatbot bridge (n8n / AI agent)
   getChatStatus: () => request('/chat/status'),
   sendChatMessage: (payload) => request('/chat/message', { method: 'POST', body: payload }),
