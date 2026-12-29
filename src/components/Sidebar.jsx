@@ -2,11 +2,14 @@ import { NavLink, useNavigate } from 'react-router-dom'
 import {
   BarChart3,
   Bot,
+  FileCog,
   Inbox,
   LayoutDashboard,
   LogOut,
   PlusCircle,
+  ShieldAlert,
   ShieldCheck,
+  UserCog,
   X,
 } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
@@ -37,7 +40,7 @@ export default function Sidebar({ open, onClose }) {
   }
 
   return (
-    <aside className={`sidebar ${open ? 'open' : ''}`}>
+    <aside className={`sidebar ${open ? 'open' : ''}`} id="admin-sidebar">
       <div className="sidebar-brand">
         <span className="brand-mark" aria-hidden="true">
           <ShieldCheck size={23} />
@@ -61,27 +64,55 @@ export default function Sidebar({ open, onClose }) {
           label="New Grievance"
           onNavigate={onClose}
         />
+        <SidebarLink
+          to="/review-queue"
+          icon={ShieldAlert}
+          label="Needs Attention"
+          onNavigate={onClose}
+        />
+
+        <p className="nav-section-label">Administration</p>
+        {/*
+          Officer accounts. Rendered inside the admin Layout, which only an
+          admin ever reaches, so this link is never shown to an officer or a
+          citizen; the route and the API enforce the same thing again.
+        */}
+        <SidebarLink to="/officers" icon={UserCog} label="Officer accounts" onNavigate={onClose} />
+        {/*
+          Live policy versions. Admin-only by the same three mechanisms as the
+          link above: this Layout, the route guard, and requireAdmin on
+          /api/policy.
+        */}
+        <SidebarLink to="/policy" icon={FileCog} label="Policy versions" onNavigate={onClose} />
 
         <p className="nav-section-label">Intelligence</p>
-        <SidebarLink to="/agents" icon={Bot} label="AI Agents" badge="5" onNavigate={onClose} />
+        {/*
+          The badge used to read "5" - a hard-coded count of agents that no
+          longer matched anything if the registry changed. The agents page
+          reports the real number.
+        */}
+        <SidebarLink to="/agents" icon={Bot} label="AI Agents" onNavigate={onClose} />
         <SidebarLink to="/analytics" icon={BarChart3} label="Analytics" onNavigate={onClose} />
       </nav>
 
-      <div className="sidebar-status">
-        <span className="pulse-dot" aria-hidden="true" />
-        <div>
-          <strong>Agent network online</strong>
-          <span>5 agents · last sync 12s ago</span>
-        </div>
-      </div>
+      {/*
+        A status panel here used to read "Agent network online · 5 agents ·
+        last sync 12s ago". Nothing measured any of it: there is no sync, no
+        heartbeat and no count behind those words. It is gone rather than
+        rephrased.
+      */}
 
       <div className="sidebar-user">
         <span className="avatar" aria-hidden="true">
           {getInitials(user?.name)}
         </span>
         <div className="admin-sidebar-identity">
-          <strong>{user?.name ?? 'Administrator'}</strong>
-          <span>{user?.role === 'admin' ? 'Grievance Officer' : 'Signed in'}</span>
+          <strong>{user?.name ?? 'Signed in'}</strong>
+          {/* The signed-in role, as the server reported it - not a job title. */}
+          <span className="role-chip">
+            <ShieldCheck size={11} aria-hidden="true" />
+            {user?.role === 'admin' ? 'Administrator' : (user?.role ?? 'Unknown role')}
+          </span>
         </div>
         <button
           type="button"

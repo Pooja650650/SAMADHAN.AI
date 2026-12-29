@@ -3,32 +3,49 @@ import { Link } from 'react-router-dom'
 import {
   ArrowRight,
   FileText,
-  Filter,
   Loader2,
   PlusCircle,
   RefreshCw,
-  RotateCcw,
   Search,
   TriangleAlert,
 } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
 import EmptyState from '../components/EmptyState'
-import PriorityBadge from '../components/PriorityBadge'
 import StatusBadge from '../components/StatusBadge'
 import { api } from '../api/client'
-import { formatDate, timeAgo } from '../utils/format'
-import { PRIORITY_OPTIONS, STATUS_OPTIONS } from '../utils/constants'
+import { dateText } from '../i18n/relative.js'
+import { useLang } from '../i18n/useLang'
+import { displayStatus, isPending, labelFor } from './portalLogic.js'
+
+// ---------------------------------------------------------------------------
+// The citizen's own complaints.
+//
+// THREE FILTERS, NOT FOUR CONTROLS PLUS A SORT. A citizen with a handful of
+// complaints asks one question - "which are still open?" - so the chips are
+// All / Pending / Resolved. Priority, category and sort order were controls for
+// someone triaging hundreds, and priority is no longer something the citizen
+// sets. Search stays: a ticket number is the one thing worth typing.
+//
+// Pending is everything that is not Resolved (Received + In progress + Priority
+// review), the same definition the home screen and the assistant use.
+// ---------------------------------------------------------------------------
+
+const FILTERS = ['all', 'pending', 'resolved']
+
+function matchesFilter(complaint, filter) {
+  if (filter === 'pending') return isPending(complaint)
+  if (filter === 'resolved') return !isPending(complaint)
+  return true
+}
 
 export default function MyComplaints() {
+  const { language, t } = useLang()
   const [complaints, setComplaints] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('all')
-  const [priority, setPriority] = useState('all')
-  const [category, setCategory] = useState('all')
-  const [sort, setSort] = useState('newest')
+  const [filter, setFilter] = useState('all')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -36,217 +53,157 @@ export default function MyComplaints() {
       const result = await api.listMyGrievances()
       setComplaints(Array.isArray(result) ? result : [])
       setError('')
-    } catch (requestError) {
-      setError(requestError.message ?? 'Could not load your complaints.')
+    } catch {
+      setError(t('complaints.loadError'))
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     load()
   }, [load])
 
-  const statusCounts = useMemo(() => {
-    return complaints.reduce((counts, complaint) => {
-      counts[complaint.status] = (counts[complaint.status] ?? 0) + 1
-      return counts
-    }, {})
-  }, [complaints])
-
-  const categories = useMemo(
-    () => [...new Set(complaints.map((complaint) => complaint.category))].sort(),
+  const counts = useMemo(
+    () => ({
+      all: complaints.length,
+      pending: complaints.filter((item) => matchesFilter(item, 'pending')).length,
+      resolved: complaints.filter((item) => matchesFilter(item, 'resolved')).length,
+    }),
     [complaints],
   )
 
   const filtered = useMemo(() => {
     const needle = search.trim().toLowerCase()
-
-    const rows = complaints.filter((complaint) => {
-      const haystack =
-        `${complaint.id} ${complaint.title} ${complaint.category} ${complaint.department} ${complaint.description}`.toLowerCase()
-      const matchesSearch = !needle || haystack.includes(needle)
-      const matchesStatus = status === 'all' || complaint.status === status
-      const matchesPriority = priority === 'all' || complaint.priority === priority
-      const matchesCategory = category === 'all' || complaint.category === category
-      return matchesSearch && matchesStatus && matchesPriority && matchesCategory
-    })
-
-    return rows.sort((a, b) => {
-      const diff = new Date(b.createdAt) - new Date(a.createdAt)
-      return sort === 'oldest' ? -diff : diff
-    })
-  }, [complaints, search, status, priority, category, sort])
-
-  const hasFilters =
-    Boolean(search.trim()) || status !== 'all' || priority !== 'all' || category !== 'all'
+    return complaints
+      .filter((complaint) => {
+        const haystack =
+          `${complaint.id} ${complaint.title} ${complaint.category} ${complaint.department}`.toLowerCase()
+        return (!needle || haystack.includes(needle)) && matchesFilter(complaint, filter)
+      })
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+  }, [complaints, search, filter])
 
   function resetFilters() {
     setSearch('')
-    setStatus('all')
-    setPriority('all')
-    setCategory('all')
-    setSort('newest')
+    setFilter('all')
   }
 
   return (
     <div className="page-stack">
-      <PageHeader
-        title="My complaints"
-        subtitle="Search and follow every complaint registered from your account."
-      >
+      <PageHeader title={t('complaints.title')} subtitle={t('complaints.subtitle')}>
         <button type="button" className="btn btn-secondary" onClick={load} disabled={loading}>
-          <RefreshCw size={14} className={loading ? 'spin' : undefined} /> Refresh
+          <RefreshCw size={16} className={loading ? 'spin' : undefined} aria-hidden="true" />{' '}
+          {t('common.refresh')}
         </button>
         <Link to="/user/new" className="btn btn-primary">
-          <PlusCircle size={14} /> Register new complaint
+          <PlusCircle size={16} aria-hidden="true" /> {t('complaints.new')}
         </Link>
       </PageHeader>
 
       {error && (
         <div className="api-banner" role="alert">
-          <TriangleAlert size={15} aria-hidden="true" />
+          <TriangleAlert size={16} aria-hidden="true" />
           <span>{error}</span>
           <button type="button" className="link-button" onClick={load}>
-            Try again
+            {t('common.tryAgain')}
           </button>
         </div>
       )}
 
       <section className="card complaint-filter-card">
         <div className="table-toolbar complaint-toolbar">
-          <div className="chip-row" role="group" aria-label="Filter by status">
-            {STATUS_OPTIONS.map((option) => {
-              const count =
-                option.value === 'all' ? complaints.length : (statusCounts[option.value] ?? 0)
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={`filter-chip ${status === option.value ? 'active' : ''}`}
-                  onClick={() => setStatus(option.value)}
-                >
-                  {option.label}
-                  <span className="chip-count">{count}</span>
-                </button>
-              )
-            })}
+          <div className="chip-row" role="group" aria-label={t('complaints.filterAria')}>
+            {FILTERS.map((value) => (
+              <button
+                key={value}
+                type="button"
+                className={`filter-chip ${filter === value ? 'active' : ''}`}
+                aria-pressed={filter === value}
+                onClick={() => setFilter(value)}
+              >
+                {t(`complaints.${value}`)}
+                <span className="chip-count">{counts[value]}</span>
+              </button>
+            ))}
           </div>
 
           <div className="table-tools">
             <div className="search-field">
-              <Search size={15} aria-hidden="true" />
+              <Search size={16} aria-hidden="true" />
               <input
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search ticket ID, title, category..."
-                aria-label="Search my complaints"
+                placeholder={t('complaints.searchPlaceholder')}
+                aria-label={t('complaints.searchLabel')}
               />
             </div>
-
-            <label className="select-field">
-              <span className="sr-only">Filter by priority</span>
-              <select value={priority} onChange={(event) => setPriority(event.target.value)}>
-                {PRIORITY_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="select-field">
-              <span className="sr-only">Filter by category</span>
-              <select value={category} onChange={(event) => setCategory(event.target.value)}>
-                <option value="all">All categories</option>
-                {categories.map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="select-field">
-              <span className="sr-only">Sort complaints</span>
-              <select value={sort} onChange={(event) => setSort(event.target.value)}>
-                <option value="newest">Newest first</option>
-                <option value="oldest">Oldest first</option>
-              </select>
-            </label>
-
-            {hasFilters && (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={resetFilters}>
-                <RotateCcw size={13} /> Reset
-              </button>
-            )}
           </div>
         </div>
 
         <div className="results-bar">
-          <span>
-            Showing <strong>{filtered.length}</strong> of <strong>{complaints.length}</strong>{' '}
-            complaints
-          </span>
-          <span className="results-hint">
-            <Filter size={12} /> Updates appear after each department action
+          <span role="status" aria-live="polite">
+            {t('complaints.showing', { shown: filtered.length, total: complaints.length })}
           </span>
         </div>
 
         {loading && complaints.length === 0 ? (
-          <div className="loading-block">
-            <Loader2 size={18} className="spin" /> Loading your complaints…
+          <div className="loading-block" role="status">
+            <Loader2 size={18} className="spin" aria-hidden="true" /> {t('complaints.loading')}
           </div>
         ) : filtered.length === 0 ? (
           <EmptyState
             icon={FileText}
-            title={complaints.length === 0 ? 'No complaints yet' : 'No matching complaints'}
+            title={
+              complaints.length === 0 ? t('complaints.noneTitle') : t('complaints.noMatchTitle')
+            }
             description={
-              complaints.length === 0
-                ? 'Register your first complaint to get a ticket ID and track its progress.'
-                : 'Try a different search term or clear the filters.'
+              complaints.length === 0 ? t('complaints.noneBody') : t('complaints.noMatchBody')
             }
             action={
               complaints.length === 0 ? (
                 <Link to="/user/new" className="btn btn-primary">
-                  <PlusCircle size={14} /> Register a complaint
+                  <PlusCircle size={16} aria-hidden="true" /> {t('complaints.new')}
                 </Link>
               ) : (
                 <button type="button" className="btn btn-secondary" onClick={resetFilters}>
-                  Clear filters
+                  {t('complaints.showAll')}
                 </button>
               )
             }
           />
         ) : (
           <div className="complaint-grid">
-            {filtered.map((complaint) => (
-              <Link
-                key={complaint.id}
-                to={`/user/complaints/${complaint.id}`}
-                className="complaint-card"
-              >
-                <div className="complaint-card-top">
-                  <span className="complaint-ticket">{complaint.id}</span>
-                  <StatusBadge status={complaint.status} />
-                </div>
-                <h3>{complaint.title}</h3>
-                <p className="complaint-desc">{complaint.description}</p>
-                <div className="complaint-meta">
-                  <span>{complaint.category}</span>
-                  <span>{complaint.department}</span>
-                </div>
-                <div className="complaint-footer">
-                  <span className="complaint-date">
-                    Submitted {formatDate(complaint.createdAt)} · {timeAgo(complaint.createdAt)}
+            {filtered.map((complaint) => {
+              const status = displayStatus(complaint)
+              return (
+                <Link
+                  key={complaint.id}
+                  to={`/user/complaints/${complaint.id}`}
+                  className="complaint-card"
+                >
+                  <div className="complaint-card-top">
+                    <span className="complaint-ticket">{complaint.id}</span>
+                    <StatusBadge status={status} label={t(`status.${status}`)} />
+                  </div>
+                  <h3>{complaint.title}</h3>
+                  <div className="complaint-meta">
+                    <span>{labelFor('dept', complaint.department, t)}</span>
+                  </div>
+                  <div className="complaint-footer">
+                    <span className="complaint-date">
+                      {t('complaints.registered', { date: dateText(complaint.createdAt, language) })}
+                      {complaint.status !== 'resolved' && complaint.dueAt
+                        ? ` · ${t('complaints.target', { date: dateText(complaint.dueAt, language) })}`
+                        : ''}
+                    </span>
+                  </div>
+                  <span className="complaint-open">
+                    {t('complaints.viewDetails')} <ArrowRight size={16} aria-hidden="true" />
                   </span>
-                  <PriorityBadge priority={complaint.priority} />
-                </div>
-                <span className="complaint-open">
-                  View details <ArrowRight size={14} />
-                </span>
-              </Link>
-            ))}
+                </Link>
+              )
+            })}
           </div>
         )}
       </section>

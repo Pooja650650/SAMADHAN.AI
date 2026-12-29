@@ -28,7 +28,8 @@ export default function Layout() {
       )}
 
       <div className="app-main">
-        <Topbar onMenuClick={() => setSidebarOpen(true)} />
+        {/* sidebarOpen drives aria-expanded on the menu button. */}
+        <Topbar onMenuClick={() => setSidebarOpen(true)} sidebarOpen={sidebarOpen} />
         {error && (
           <div className="api-banner" role="alert">
             <TriangleAlert size={15} aria-hidden="true" />

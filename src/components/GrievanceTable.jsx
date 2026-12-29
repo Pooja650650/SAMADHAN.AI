@@ -51,6 +51,18 @@ export default function GrievanceTable({ rows, compact = false }) {
                 </td>
                 <td>
                   <StatusBadge status={grievance.status} />
+                  {/*
+                    Automatic escalation preserves the real status, so a case
+                    can be escalated while still reading 'Open'. The badge is
+                    additive and only appears when the status does not already
+                    say 'Escalated', so legacy rows show one badge, not two.
+                  */}
+                  {grievance.escalated === true && grievance.status !== 'escalated' && (
+                    <span className="badge badge-escalated" title="Escalated for priority review">
+                      <span className="badge-dot" aria-hidden="true" />
+                      Escalated
+                    </span>
+                  )}
                 </td>
                 {!compact && (
                   <td>

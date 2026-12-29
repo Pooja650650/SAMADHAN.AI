@@ -1,129 +1,162 @@
 import { useState } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router-dom'
-import {
-  ArrowRight,
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  Landmark,
-  Lock,
-  LogIn,
-  Mail,
-  ShieldCheck,
-  Sparkles,
-} from 'lucide-react'
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
+import { ArrowLeft, ArrowRight, Eye, EyeOff, Lock, Mail } from 'lucide-react'
+import AuthShell from '../../components/AuthShell'
+import RoleIcon from '../../components/RoleIcon'
 import { useAuth } from '../../context/useAuth'
+import { homeFor } from '../../auth/roles'
+import { LOGIN_ROLES, entryMatchesRole, isLoginRole } from '../../auth/loginRoles'
+import { useLang } from '../../i18n/useLang'
 
-function homeFor(user) {
-  return user?.role === 'admin' ? '/' : '/user'
-}
+// ---------------------------------------------------------------------------
+// Step two of signing in: the form for the chosen entry (/login/:role).
+//
+// THE CHOSEN ENTRY IS NEVER SENT. The request is the same email and password
+// the sign-in has always sent; the server reads the role off the account.
+//
+// AFTER SIGN-IN THE SERVER'S ANSWER IS COMPARED WITH THE CHOICE. When they do
+// not match - an officer who used the Citizen card, say - the session is ended
+// at once through the ordinary logout(), and the person is returned to the role
+// chooser with a message that names the card they CHOSE. It never says what the
+// account actually is: that would tell anyone holding a stolen password which
+// door it opens.
+//
+// This is a courtesy to the person, not the protection. What each role may do
+// is decided by the server on every request, whichever card was used.
+// ---------------------------------------------------------------------------
+
+const EMAIL_SHAPE = /^\S+@\S+\.\S+$/
 
 export default function Login() {
-  const { user, login } = useAuth()
+  const params = useParams()
+  const entryId = params.role
+  const { user, login, logout } = useAuth()
+  const { t } = useLang()
   const navigate = useNavigate()
+
   const [form, setForm] = useState({ email: '', password: '' })
   const [showPassword, setShowPassword] = useState(false)
-  const [error, setError] = useState('')
+  // Dictionary KEYS, worded when rendered so switching language rewrites them.
+  const [fieldErrors, setFieldErrors] = useState({})
+  const [errorKey, setErrorKey] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  // True once THIS form has asked to sign in. It stops the "already signed in,
+  // go home" redirect below from sending a mismatched account into the portal
+  // before the mismatch has been checked.
+  const [attempted, setAttempted] = useState(false)
 
-  if (user) return <Navigate to={homeFor(user)} replace />
+  // Not one of the three entries (a mistyped address): back to the chooser.
+  if (!isLoginRole(entryId)) return <Navigate to="/login" replace />
+
+  const entry = LOGIN_ROLES[entryId]
+
+  // Already signed in: go to their own home. Never into another role's area -
+  // homeFor() reads the role the server reported.
+  if (user && (entryMatchesRole(entryId, user.role) || !attempted)) {
+    return <Navigate to={homeFor(user)} replace />
+  }
 
   function handleChange(event) {
     const { name, value } = event.target
     setForm((current) => ({ ...current, [name]: value }))
+    setFieldErrors((current) => ({ ...current, [name]: undefined }))
+  }
+
+  function validate() {
+    const problems = {}
+    if (!form.email.trim()) problems.email = 'auth.emailRequired'
+    else if (!EMAIL_SHAPE.test(form.email.trim())) problems.email = 'auth.emailInvalid'
+    if (!form.password) problems.password = 'auth.passwordRequired'
+    return problems
   }
 
   async function handleSubmit(event) {
     event.preventDefault()
-    setError('')
+    setErrorKey('')
+
+    const problems = validate()
+    setFieldErrors(problems)
+    if (problems.email || problems.password) {
+      const first = problems.email ? 'login-email' : 'login-password'
+      document.getElementById(first)?.focus()
+      return
+    }
+
     setSubmitting(true)
+    setAttempted(true)
     try {
       const signedIn = await login({ email: form.email.trim(), password: form.password })
+
+      if (!entryMatchesRole(entryId, signedIn?.role)) {
+        // Wrong door. End the session before anything else happens, then go
+        // back to the chooser. The account's real role is not shown.
+        await logout()
+        navigate('/login', { replace: true, state: { rejected: entryId } })
+        return
+      }
+
       navigate(homeFor(signedIn), { replace: true })
     } catch (requestError) {
-      setError(requestError.message ?? 'Could not sign in. Please try again.')
+      setErrorKey(requestError?.status === 401 ? 'auth.invalidCredentials' : 'auth.signInError')
+      setAttempted(false)
       setSubmitting(false)
     }
   }
 
   return (
-    <div className="auth-page">
-      <section className="auth-brand-panel">
-        <Link to="/login" className="auth-brand">
-          <span className="brand-mark" aria-hidden="true">
-            <ShieldCheck size={24} />
-          </span>
-          <span>
-            <strong>Samadhan</strong>
-            <small>AI Grievance Redressal System</small>
-          </span>
+    <AuthShell>
+      <div className="auth-flow">
+        <Link to="/login" className="btn btn-secondary auth-back">
+          <ArrowLeft size={18} aria-hidden="true" /> {t('auth.back')}
         </Link>
 
-        <div className="auth-hero">
-          <span className="auth-kicker">
-            <Landmark size={14} /> Citizen Grievance Portal
-          </span>
-          <h1>Your voice reaches the right department, faster.</h1>
-          <p>
-            Register civic complaints, track progress, and receive verified updates from your
-            municipality — in English, हिंदी or मराठी.
+        <div className="auth-card card">
+          <p className={`role-badge role-${entryId}`}>
+            <span className="role-badge-icon">
+              <RoleIcon name={entry.icon} size={18} />
+            </span>
+            <span>
+              {t('auth.signingInAs')} <strong>{t(`auth.role.${entryId}.short`)}</strong>
+            </span>
           </p>
 
-          <ul className="auth-benefits">
-            <li>
-              <CheckCircle2 size={16} /> AI-assisted complaint intake and routing
-            </li>
-            <li>
-              <CheckCircle2 size={16} /> Live ticket status and department updates
-            </li>
-            <li>
-              <CheckCircle2 size={16} /> Secure access to your own complaints only
-            </li>
-          </ul>
-        </div>
-
-        <div className="auth-trust">
-          <Sparkles size={15} />
-          <span>
-            Every complaint gets a unique ticket ID and an SLA-backed response target.
-          </span>
-        </div>
-      </section>
-
-      <section className="auth-form-panel">
-        <div className="auth-card card">
           <div className="auth-card-head">
-            <span className="auth-icon">
-              <LogIn size={19} />
-            </span>
             <div>
-              <h2>Welcome back</h2>
-              <p>Sign in to your Samadhan account.</p>
+              <h1 className="auth-form-title">{t(`auth.role.${entryId}.name`)}</h1>
+              <p>{t(`auth.role.${entryId}.hint`)}</p>
             </div>
           </div>
 
-          <form className="auth-form" onSubmit={handleSubmit}>
+          <form className="auth-form" onSubmit={handleSubmit} noValidate>
             <div className="form-field">
-              <label htmlFor="login-email">Email address</label>
-              <div className="auth-input">
-                <Mail size={15} aria-hidden="true" />
+              <label htmlFor="login-email">{t('auth.email')}</label>
+              <div className="auth-input" data-invalid={fieldErrors.email ? 'true' : undefined}>
+                <Mail size={18} aria-hidden="true" />
                 <input
                   id="login-email"
                   name="email"
                   type="email"
+                  inputMode="email"
                   autoComplete="email"
                   value={form.email}
                   onChange={handleChange}
-                  placeholder="citizen@example.com"
+                  placeholder="name@example.com"
+                  aria-invalid={fieldErrors.email ? 'true' : undefined}
+                  aria-describedby={fieldErrors.email ? 'login-email-error' : undefined}
                   required
                 />
               </div>
+              {fieldErrors.email && (
+                <span className="field-error" id="login-email-error" role="alert">
+                  {t(fieldErrors.email)}
+                </span>
+              )}
             </div>
 
             <div className="form-field">
-              <label htmlFor="login-password">Password</label>
-              <div className="auth-input">
-                <Lock size={15} aria-hidden="true" />
+              <label htmlFor="login-password">{t('auth.password')}</label>
+              <div className="auth-input" data-invalid={fieldErrors.password ? 'true' : undefined}>
+                <Lock size={18} aria-hidden="true" />
                 <input
                   id="login-password"
                   name="password"
@@ -131,38 +164,53 @@ export default function Login() {
                   autoComplete="current-password"
                   value={form.password}
                   onChange={handleChange}
-                  placeholder="Enter your password"
+                  placeholder={t('auth.passwordPlaceholder')}
+                  aria-invalid={fieldErrors.password ? 'true' : undefined}
+                  aria-describedby={fieldErrors.password ? 'login-password-error' : undefined}
                   required
                 />
                 <button
                   type="button"
                   className="auth-eye"
                   onClick={() => setShowPassword((value) => !value)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-label={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
+                  aria-pressed={showPassword}
                 >
-                  {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                  {showPassword ? (
+                    <EyeOff size={18} aria-hidden="true" />
+                  ) : (
+                    <Eye size={18} aria-hidden="true" />
+                  )}
                 </button>
               </div>
+              {fieldErrors.password && (
+                <span className="field-error" id="login-password-error" role="alert">
+                  {t(fieldErrors.password)}
+                </span>
+              )}
             </div>
 
-            {error && <div className="form-error">{error}</div>}
+            {errorKey && (
+              <div className="form-error" role="alert">
+                {t(errorKey)}
+              </div>
+            )}
 
             <button type="submit" className="btn btn-primary auth-submit" disabled={submitting}>
-              {submitting ? 'Signing in…' : 'Sign in'}
-              {!submitting && <ArrowRight size={15} />}
+              {submitting ? t('auth.signingIn') : t('auth.signIn')}
+              {!submitting && <ArrowRight size={18} aria-hidden="true" />}
             </button>
           </form>
 
-          <div className="auth-switch">
-            New to Samadhan? <Link to="/register">Create a citizen account</Link>
-          </div>
-
-          <p className="auth-note">
-            Government officers use their official admin credentials. Citizens can only see their
-            own complaints.
-          </p>
+          {/* Only citizens register themselves. Officer and administrator
+              accounts are issued, so no registration is offered for them. */}
+          {entry.canRegister && (
+            <div className="auth-switch">
+              {t('auth.newHere')} <Link to="/register">{t('auth.createAccount')}</Link>
+            </div>
+          )}
         </div>
-      </section>
-    </div>
+      </div>
+    </AuthShell>
   )
 }

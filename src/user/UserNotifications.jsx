@@ -14,7 +14,9 @@ import {
 import PageHeader from '../components/PageHeader'
 import EmptyState from '../components/EmptyState'
 import { api } from '../api/client'
-import { formatDateTime, timeAgo } from '../utils/format'
+import { dateTimeText, timeAgoText } from '../i18n/relative.js'
+import { useLang } from '../i18n/useLang'
+import { notificationMessage, notificationTitle } from './notificationText.js'
 
 const TYPE_ICONS = {
   submitted: CheckCircle2,
@@ -25,10 +27,13 @@ const TYPE_ICONS = {
 }
 
 export default function UserNotifications() {
+  const { language, t } = useLang()
   const [items, setItems] = useState([])
   const [unread, setUnread] = useState(0)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  // The KEY of the problem, not its sentence, so it is worded in whichever
+  // language is selected when it is read.
+  const [errorKey, setErrorKey] = useState('')
   const [working, setWorking] = useState(false)
 
   const load = useCallback(async () => {
@@ -37,9 +42,9 @@ export default function UserNotifications() {
       const result = await api.listMyNotifications()
       setItems(result.items ?? [])
       setUnread(result.unread ?? 0)
-      setError('')
-    } catch (requestError) {
-      setError(requestError.message ?? 'Could not load your notifications.')
+      setErrorKey('')
+    } catch {
+      setErrorKey('notif.loadError')
     } finally {
       setLoading(false)
     }
@@ -60,8 +65,8 @@ export default function UserNotifications() {
       )
       setUnread(result.unread ?? Math.max(0, unread - 1))
       window.dispatchEvent(new Event('samadhan:notifications-changed'))
-    } catch (requestError) {
-      setError(requestError.message ?? 'Could not update the notification.')
+    } catch {
+      setErrorKey('notif.updateError')
     }
   }
 
@@ -73,8 +78,8 @@ export default function UserNotifications() {
       setItems((current) => current.map((row) => ({ ...row, readAt: row.readAt ?? now })))
       setUnread(0)
       window.dispatchEvent(new Event('samadhan:notifications-changed'))
-    } catch (requestError) {
-      setError(requestError.message ?? 'Could not mark notifications as read.')
+    } catch {
+      setErrorKey('notif.markAllError')
     } finally {
       setWorking(false)
     }
@@ -82,12 +87,10 @@ export default function UserNotifications() {
 
   return (
     <div className="page-stack">
-      <PageHeader
-        title="Notifications"
-        subtitle="Status changes, escalations, and department responses on your complaints."
-      >
+      <PageHeader title={t('notif.title')} subtitle={t('notif.subtitle')}>
         <button type="button" className="btn btn-secondary" onClick={load} disabled={loading}>
-          <RefreshCw size={14} className={loading ? 'spin' : undefined} /> Refresh
+          <RefreshCw size={16} className={loading ? 'spin' : undefined} aria-hidden="true" />{' '}
+          {t('common.refresh')}
         </button>
         <button
           type="button"
@@ -95,40 +98,39 @@ export default function UserNotifications() {
           onClick={markAll}
           disabled={working || unread === 0}
         >
-          <CheckCheck size={14} /> {working ? 'Updating…' : 'Mark all as read'}
+          <CheckCheck size={16} aria-hidden="true" />{' '}
+          {working ? t('notif.updating') : t('notif.markAll')}
         </button>
       </PageHeader>
 
-      {error && (
+      {errorKey && (
         <div className="api-banner" role="alert">
-          <TriangleAlert size={15} aria-hidden="true" />
-          <span>{error}</span>
+          <TriangleAlert size={16} aria-hidden="true" />
+          <span>{t(errorKey)}</span>
           <button type="button" className="link-button" onClick={load}>
-            Try again
+            {t('common.tryAgain')}
           </button>
         </div>
       )}
 
       <section className="card">
         <div className="results-bar">
-          <span>
-            <strong>{items.length}</strong> notifications · <strong>{unread}</strong> unread
-          </span>
-          <span className="results-hint">Newest first</span>
+          <span>{t('notif.count', { total: items.length, unread })}</span>
+          <span className="results-hint">{t('notif.newest')}</span>
         </div>
 
         {loading && items.length === 0 ? (
-          <div className="loading-block">
-            <Loader2 size={18} className="spin" /> Loading notifications…
+          <div className="loading-block" role="status">
+            <Loader2 size={18} className="spin" aria-hidden="true" /> {t('notif.loading')}
           </div>
         ) : items.length === 0 ? (
           <EmptyState
             icon={Bell}
-            title="No notifications yet"
-            description="When a department updates one of your complaints, the update will appear here."
+            title={t('notif.emptyTitle')}
+            description={t('notif.emptyBody')}
             action={
               <Link to="/user/complaints" className="btn btn-secondary">
-                View my complaints
+                {t('notif.viewComplaints')}
               </Link>
             }
           />
@@ -143,16 +145,18 @@ export default function UserNotifications() {
                   className={`notification-item ${isUnread ? 'unread' : 'read'}`}
                 >
                   <span className={`notification-icon type-${item.type}`} aria-hidden="true">
-                    <Icon size={16} />
+                    <Icon size={18} />
                   </span>
                   <div className="notification-content">
                     <div className="notification-title-row">
-                      <strong>{item.title}</strong>
-                      {isUnread && <span className="unread-pill">New</span>}
+                      <strong>{notificationTitle(item.title, t)}</strong>
+                      {isUnread && <span className="unread-pill">{t('notif.new')}</span>}
                     </div>
-                    <p>{item.message}</p>
+                    <p>{notificationMessage(item.message, t)}</p>
                     <div className="notification-meta">
-                      <span title={formatDateTime(item.createdAt)}>{timeAgo(item.createdAt)}</span>
+                      <span title={dateTimeText(item.createdAt, language)}>
+                        {timeAgoText(item.createdAt, t)}
+                      </span>
                       {item.grievanceId && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -161,7 +165,7 @@ export default function UserNotifications() {
                             className="link"
                             onClick={() => markRead(item)}
                           >
-                            {item.grievanceId} <ArrowRight size={12} />
+                            {item.grievanceId} <ArrowRight size={14} aria-hidden="true" />
                           </Link>
                         </>
                       )}
@@ -173,7 +177,7 @@ export default function UserNotifications() {
                       className="btn btn-secondary btn-sm notification-read"
                       onClick={() => markRead(item)}
                     >
-                      Mark read
+                      {t('notif.markRead')}
                     </button>
                   )}
                 </li>

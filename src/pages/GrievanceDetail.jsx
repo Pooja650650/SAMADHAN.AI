@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
   Bot,
   CheckCircle2,
   Clock3,
+  ExternalLink,
   Mail,
   MapPin,
   MessageSquare,
@@ -35,6 +36,23 @@ const TIMELINE_ICONS = {
   system: Clock3,
 }
 
+/**
+ * Only an https URL with no embedded credentials is ever turned into an href.
+ *
+ * The server already enforces this in traceUrl(); repeating the check at the
+ * render boundary means a link is never clickable on the strength of a value
+ * that merely arrived in a response. Anything else renders as plain text.
+ */
+function isSafeTraceUrl(value) {
+  if (typeof value !== 'string' || value === '') return false
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && url.username === '' && url.password === ''
+  } catch {
+    return false
+  }
+}
+
 export default function GrievanceDetail() {
   const { id } = useParams()
   const { grievances, loading, updateStatus, addNote, runTriage } = useGrievances()
@@ -43,8 +61,102 @@ export default function GrievanceDetail() {
   const [actionError, setActionError] = useState('')
   const [draft, setDraft] = useState('')
   const [draftLoading, setDraftLoading] = useState(false)
+  // Keyed by case id so the result is matched to the case it was fetched for.
+  const [trace, setTrace] = useState({ id: null, url: null })
+  // Possible duplicates. Admin-only by mount on the server. Keyed by case id
+  // for the same reason as the trace: so one case can never show another's.
+  const [duplicates, setDuplicates] = useState({ id: null, rows: [], failed: false })
+  const [decisions, setDecisions] = useState({ id: null, bySuggestion: new Map() })
 
   const grievance = grievances.find((item) => item.id === id)
+
+  // The newest audit record that carries a usable trace location. Admin-only
+  // by mount on the server. Failures are swallowed on purpose: observability
+  // is never allowed to break the case view, and the card simply reports the
+  // trace as unavailable.
+  useEffect(() => {
+    let cancelled = false
+    if (!id) return undefined
+
+    api
+      .getAuditRecords(id)
+      .then((response) => {
+        if (cancelled) return
+        // The client unwraps { data }, so `response` IS the records array.
+        const records = Array.isArray(response) ? response : []
+        const latest = [...records]
+          .reverse()
+          .find((record) => isSafeTraceUrl(record?.traceUrl))
+        setTrace({ id, url: latest ? latest.traceUrl : null })
+      })
+      .catch(() => {
+        if (!cancelled) setTrace({ id, url: null })
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [id])
+
+  // Possible duplicates for this case. Read-only and informational: this panel
+  // offers no action, because confirming or dismissing a duplicate does not
+  // exist yet. Failures are swallowed exactly as the trace lookup swallows
+  // them - a suggestion panel must never break the case view.
+  useEffect(() => {
+    let cancelled = false
+    if (!id) return undefined
+
+    api
+      .getDuplicateSuggestions(id)
+      .then((response) => {
+        if (cancelled) return
+        const rows = Array.isArray(response) ? response : []
+        setDuplicates({ id, rows, failed: false })
+      })
+      .catch(() => {
+        if (!cancelled) setDuplicates({ id, rows: [], failed: true })
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [id])
+
+  // Stage 2B-3: what a human decided about each suggestion. READ-ONLY here.
+  // An admin may see decisions and may not make them - there is no control on
+  // this page and no client method an admin could call that would succeed.
+  // Fetched separately so the Stage 2B-2 suggestions call is left untouched.
+  useEffect(() => {
+    let cancelled = false
+    if (!id) return undefined
+
+    api
+      .listDuplicateDecisionsFor(id)
+      .then((response) => {
+        if (cancelled) return
+        const rows = Array.isArray(response) ? response : []
+        setDecisions({
+          id,
+          bySuggestion: new Map(rows.map((row) => [row.id, row.decision])),
+        })
+      })
+      .catch(() => {
+        if (!cancelled) setDecisions({ id, bySuggestion: new Map() })
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [id])
+
+  // Derived during render rather than reset inside the effect, so navigating
+  // between cases can never show the previous case's trace for a frame.
+  const traceLink = trace.id === id ? trace.url : null
+  const decisionFor = (suggestionId) =>
+    decisions.id === id ? (decisions.bySuggestion.get(suggestionId) ?? null) : null
+  // Same rule for duplicates: only ever show rows fetched for THIS case.
+  const duplicateRows = duplicates.id === id ? duplicates.rows : []
+  const duplicatesFailed = duplicates.id === id && duplicates.failed
 
   if (loading) {
     return (
@@ -155,6 +267,17 @@ export default function GrievanceDetail() {
           <div className="detail-badges">
             <PriorityBadge priority={grievance.priority} />
             <StatusBadge status={grievance.status} />
+            {/*
+              Shown for an automatically escalated case, whose status is
+              deliberately left as 'open' or 'in-progress'. Suppressed when the
+              status itself already reads 'Escalated', so nothing is doubled.
+            */}
+            {grievance.escalated === true && grievance.status !== 'escalated' && (
+              <span className="badge badge-escalated" title="Escalated for priority review">
+                <span className="badge-dot" aria-hidden="true" />
+                Escalated
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -172,7 +295,17 @@ export default function GrievanceDetail() {
                   <p className="card-subtitle">Generated by {grievance.assignedAgent}</p>
                 </div>
               </div>
-              <span className="confidence">{grievance.aiConfidence}% confidence</span>
+              {/*
+                Rendered only when a confidence was actually measured. The
+                rule engine reports none, and showing "null% confidence" - or
+                quietly substituting a number - would tell an officer that
+                something was assessed when nothing was.
+              */}
+              <span className="confidence">
+                {typeof grievance.aiConfidence === 'number'
+                  ? `${grievance.aiConfidence}% confidence`
+                  : 'confidence not assessed'}
+              </span>
             </div>
             <div className="card-body">
               <p className="ai-summary">{grievance.aiSummary}</p>
@@ -193,6 +326,39 @@ export default function GrievanceDetail() {
                 <div>
                   <span className="meta-label">Assigned agent</span>
                   <div className="meta-value">{grievance.assignedAgent}</div>
+                </div>
+                <div>
+                  <span className="meta-label">Policy gate</span>
+                  <div className="meta-value">
+                    {grievance.policyDecision
+                      ? `${grievance.policyDecision}${grievance.policyReason ? ` (${grievance.policyReason})` : ''}`
+                      : 'Not evaluated'}
+                  </div>
+                </div>
+                <div>
+                  <span className="meta-label">Official category</span>
+                  <div className="meta-value">
+                    {grievance.categoryId
+                      ? `${grievance.categoryId}${grievance.slaDays ? ` · ${grievance.slaDays}-day SLA` : ''}`
+                      : 'Unresolved'}
+                  </div>
+                </div>
+                <div>
+                  <span className="meta-label">Observability</span>
+                  <div className="meta-value">
+                    {traceLink ? (
+                      <a
+                        className="trace-link"
+                        href={traceLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <ExternalLink size={12} aria-hidden="true" /> View Langfuse trace
+                      </a>
+                    ) : (
+                      'Trace unavailable'
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -350,6 +516,60 @@ export default function GrievanceDetail() {
             </div>
           </section>
 
+          {/*
+            Possible duplicates - INFORMATIONAL ONLY.
+
+            Deliberately offers no control. There is no confirm, dismiss, link
+            or merge button here because no such operation exists: the wording
+            and the absence of actions are the same statement. Nothing on this
+            card has changed either case, and neither reference number moves.
+          */}
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Possible duplicates</h2>
+                <p className="card-subtitle">Suggested for review · nothing has been linked</p>
+              </div>
+            </div>
+            <div className="card-body">
+              {duplicatesFailed ? (
+                <p className="muted-text">Duplicate suggestions are unavailable right now.</p>
+              ) : duplicateRows.length === 0 ? (
+                <p className="muted-text">No similar cases were suggested for this complaint.</p>
+              ) : (
+                <>
+                  <p className="muted-text">
+                    These cases use similar wording in the same category and area. They have
+                    <strong> not </strong>
+                    been linked or merged, and no case has been changed. Open each one and judge
+                    for yourself.
+                  </p>
+                  <div className="side-list">
+                    {duplicateRows.map((row) => {
+                      const other =
+                        row.candidateId === grievance.id ? row.grievanceId : row.candidateId
+                      return (
+                        <div key={row.id} className="side-item">
+                          <Link to={`/grievances/${encodeURIComponent(other)}`}>{other}</Link>
+                          <span>
+                            {Math.round(row.similarity * 100)}% similar wording ·{' '}
+                            {row.sharedTerms} shared terms
+                          </span>
+                          {decisionFor(row.id) ? (
+                            <span>
+                              Officer recorded: {decisionFor(row.id).decision}. Neither case was
+                              changed.
+                            </span>
+                          ) : null}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+
           <section className="card">
             <div className="card-header">
               <div>
@@ -383,7 +603,13 @@ export default function GrievanceDetail() {
                     >
                       <CheckCircle2 size={14} /> Resolve case
                     </button>
-                    {grievance.status !== 'escalated' && (
+                    {/*
+                      Gated on the derived flag, not the status column. An
+                      automatically escalated case keeps status 'open', so
+                      testing the status alone would offer "Escalate" on a case
+                      that is already escalated.
+                    */}
+                    {grievance.escalated !== true && (
                       <button
                         type="button"
                         className="btn btn-danger"

@@ -30,11 +30,24 @@ const PLAYBOOKS = {
 }
 
 export function draftResolution(grievance) {
-  const playbook = PLAYBOOKS[grievance.category] ?? [
-    'Review the complaint with the responsible department.',
-    'Agree on a fix and a timeline with the citizen.',
-    'Verify the outcome before closing the case.',
-  ]
+  // Own-property lookup only.
+  //
+  // A plain PLAYBOOKS[grievance.category] read also reaches INHERITED members
+  // of Object.prototype, so a stored category of 'constructor', '__proto__',
+  // 'toString', 'valueOf' or 'hasOwnProperty' returned a function instead of a
+  // step list. `??` never fired, because the value was not nullish, and
+  // playbook.map() then rejected it with a TypeError.
+  //
+  // Same fix as agents/triage.js, llm.js, routes/chat.js and repository.js:
+  // an own-property check is the only thing that makes a lookup table an
+  // actual allowlist.
+  const playbook = Object.hasOwn(PLAYBOOKS, grievance.category)
+    ? PLAYBOOKS[grievance.category]
+    : [
+        'Review the complaint with the responsible department.',
+        'Agree on a fix and a timeline with the citizen.',
+        'Verify the outcome before closing the case.',
+      ]
 
   const steps = playbook.map((step, index) => `${index + 1}. ${step}`).join('\n')
 

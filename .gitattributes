@@ -55,9 +55,11 @@
 *.sqlite3 binary
 
 # ---------------------------------------------------------------------------
-# Generated files - collapse in review, exclude from language statistics
+# Generated files - excluded from language statistics.
+# NOTE: `-diff` is deliberately NOT set. It would make Git treat the lockfile as
+# binary, hiding dependency changes during review - exactly what must stay visible.
 # ---------------------------------------------------------------------------
-package-lock.json linguist-generated=true -diff
+package-lock.json linguist-generated=true
 
 # ---------------------------------------------------------------------------
 # Official HackFusion 4 datasets - synthetic reference data, not hand-edited.

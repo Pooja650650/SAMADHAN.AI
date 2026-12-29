@@ -1,35 +1,41 @@
 import { NavLink, useNavigate } from 'react-router-dom'
 import {
   Bell,
-  Bot,
   FileText,
-  LayoutDashboard,
   LogOut,
+  MessageCircle,
   PlusCircle,
   ShieldCheck,
   UserRound,
   X,
 } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
+import { useLang } from '../i18n/useLang'
 import { getInitials } from '../utils/format'
 
-function SidebarLink({ to, icon: Icon, label, end = false, badge, onNavigate }) {
+function SidebarLink({ to, icon: Icon, label, end = false, badge, onNavigate, badgeLabel }) {
   return (
     <NavLink
       to={to}
       end={end}
       onClick={onNavigate}
       className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+      aria-label={badge > 0 ? `${label}, ${badgeLabel}` : undefined}
     >
-      <Icon size={18} aria-hidden="true" />
+      <Icon size={20} aria-hidden="true" />
       <span>{label}</span>
-      {badge > 0 && <span className="nav-badge">{badge > 9 ? '9+' : badge}</span>}
+      {badge > 0 && (
+        <span className="nav-badge" aria-hidden="true">
+          {badge > 9 ? '9+' : badge}
+        </span>
+      )}
     </NavLink>
   )
 }
 
 export default function UserSidebar({ open, onClose, unread = 0 }) {
   const { user, logout } = useAuth()
+  const { t } = useLang()
   const navigate = useNavigate()
 
   async function handleLogout() {
@@ -44,82 +50,75 @@ export default function UserSidebar({ open, onClose, unread = 0 }) {
           <ShieldCheck size={23} />
         </span>
         <div>
-          <strong>Samadhan</strong>
-          <span>Citizen Grievance Portal</span>
+          <strong>{t('common.appName')}</strong>
+          <span>{t('common.tagline')}</span>
         </div>
-        <button className="icon-btn sidebar-close" onClick={onClose} aria-label="Close menu">
+        <button
+          type="button"
+          className="icon-btn sidebar-close"
+          onClick={onClose}
+          aria-label={t('nav.closeMenu')}
+        >
           <X size={17} />
         </button>
       </div>
 
-      <nav className="sidebar-nav" aria-label="Citizen navigation">
-        <p className="nav-section-label">My portal</p>
-        <SidebarLink
-          to="/user"
-          icon={LayoutDashboard}
-          label="Overview"
-          end
-          onNavigate={onClose}
-        />
+      <nav className="sidebar-nav" aria-label={t('nav.aria')}>
+        <p className="nav-section-label">{t('nav.sectionPortal')}</p>
+        <SidebarLink to="/user" icon={MessageCircle} label={t('nav.home')} end onNavigate={onClose} />
         <SidebarLink
           to="/user/complaints"
           icon={FileText}
-          label="My Complaints"
+          label={t('nav.complaints')}
           onNavigate={onClose}
         />
         <SidebarLink
           to="/user/new"
           icon={PlusCircle}
-          label="New Complaint"
-          onNavigate={onClose}
-        />
-        <SidebarLink
-          to="/user/assistant"
-          icon={Bot}
-          label="AI Assistant"
+          label={t('nav.newLong')}
           onNavigate={onClose}
         />
 
-        <p className="nav-section-label">Account</p>
+        <p className="nav-section-label">{t('nav.sectionAccount')}</p>
         <SidebarLink
           to="/user/notifications"
           icon={Bell}
-          label="Notifications"
+          label={t('nav.notifications')}
           badge={unread}
+          badgeLabel={t('nav.unread', { n: unread })}
           onNavigate={onClose}
         />
         <SidebarLink
           to="/user/profile"
           icon={UserRound}
-          label="Profile"
+          label={t('nav.profile')}
           onNavigate={onClose}
         />
       </nav>
 
-      <div className="sidebar-status">
-        <span className="pulse-dot" aria-hidden="true" />
-        <div>
-          <strong>Citizen session secure</strong>
-          <span>Tickets are private to your account</span>
-        </div>
-      </div>
+      {/*
+        THE "citizen session secure / pulsing dot" PANEL WAS REMOVED. A pulsing
+        green dot reads as a live service-health indicator, and nothing measured
+        one. What is TRUE and useful here is a single plain sentence.
+      */}
+      <p className="sidebar-note">{t('nav.privacy')}</p>
 
       <div className="sidebar-user">
         <span className="avatar" aria-hidden="true">
           {getInitials(user?.name)}
         </span>
         <div className="user-sidebar-identity">
-          <strong>{user?.name ?? 'Citizen'}</strong>
+          <strong>{user?.name ?? ''}</strong>
           <span>{user?.email ?? ''}</span>
         </div>
         <button
           type="button"
           className="user-logout"
           onClick={handleLogout}
-          title="Sign out"
-          aria-label="Sign out"
+          title={t('nav.signOut')}
+          aria-label={t('nav.signOut')}
         >
-          <LogOut size={15} />
+          <LogOut size={18} />
         </button>
       </div>
     </aside>

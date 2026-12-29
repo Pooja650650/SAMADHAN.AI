@@ -1,356 +1,417 @@
-import { useEffect, useState } from 'react'
-import { Bot, CheckCircle2, Clock3, ShieldCheck } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
+  Activity,
+  Clock,
+  Gauge,
+  HelpCircle,
+  Inbox,
+  RefreshCw,
+  Siren,
+  TrendingUp,
+  TriangleAlert,
+} from 'lucide-react'
 import PageHeader from '../components/PageHeader'
 import StatCard from '../components/StatCard'
-import { api } from '../api/client'
-import {
-  categoryBreakdown,
-  dashboardStats,
-  departmentPerformance,
-  priorityBreakdown,
-  resolutionTrend,
-} from '../data/mockData'
+import { useGrievances } from '../context/useGrievances'
+import { PRIORITY_LABELS, STATUS_LABELS } from '../utils/constants'
 import { formatNumber } from '../utils/format'
+import { api } from '../api/client'
 
-const tooltipStyle = {
-  border: '1px solid #e6eaf2',
-  borderRadius: 10,
-  boxShadow: '0 8px 24px rgba(15, 23, 42, 0.08)',
-  fontSize: 11,
+// ---------------------------------------------------------------------------
+// Analytics over what the system actually holds.
+//
+// WHAT WAS REMOVED, AND WHY IT IS NOT COMING BACK.
+//
+// This page used to render a resolution-rate trend line, department
+// performance bars and a priority split from a mockData module. None of it
+// was measured. A month-over-month "resolution trend" is the clearest case:
+// nothing in this system records a daily or weekly time series, so there is no
+// honest way to draw one, and a drawn one would be read as evidence.
+//
+// What replaced it is narrower and true: counts the server computed, a
+// department ranking the risk model produced from the official history, and a
+// category split counted from the cases in the database.
+//
+// THE DISTINCTION THIS PAGE INSISTS ON. "No history is loaded" and "no
+// department has a problem" produce the same empty ranking and mean opposite
+// things. meta.historyLoaded separates them, and the empty state says which
+// one applies.
+// ---------------------------------------------------------------------------
+
+const LEVEL_LABEL = {
+  HIGH: 'High',
+  ELEVATED: 'Elevated',
+  LOW: 'Low',
+  INSUFFICIENT_DATA: 'Not enough history',
+}
+
+const PRIORITY_TONE = {
+  critical: '#dc2626',
+  high: '#d97706',
+  medium: '#2563eb',
+  low: '#16a34a',
+}
+
+const STATUS_TONE = {
+  open: '#2563eb',
+  'in-progress': '#d97706',
+  resolved: '#16a34a',
+  escalated: '#dc2626',
+}
+
+const CATEGORY_COLOURS = ['#2563eb', '#7c3aed', '#16a34a', '#d97706', '#dc2626', '#0891b2', '#db2777']
+
+const PLACEHOLDER = '--'
+
+function LevelPill({ level }) {
+  const tone =
+    level === 'HIGH' ? 'danger' : level === 'ELEVATED' ? 'warn' : level === 'LOW' ? 'ok' : 'muted'
+  return <span className={`risk-pill risk-${tone}`}>{LEVEL_LABEL[level] ?? level}</span>
+}
+
+/** A horizontal count breakdown. Shares are of the total shown, never invented. */
+function Breakdown({ rows, emptyText }) {
+  const total = rows.reduce((sum, row) => sum + row.count, 0)
+  if (total === 0) return <p className="muted-text">{emptyText}</p>
+  return (
+    <ul className="meter-list">
+      {rows.map((row) => {
+        const share = Math.round((row.count / total) * 100)
+        return (
+          <li key={row.key} className="meter-row">
+            <span className="meter-label">{row.label}</span>
+            <span className="meter-track" aria-hidden="true">
+              <span className="meter-fill" style={{ width: `${share}%`, background: row.colour }} />
+            </span>
+            <span className="meter-value">
+              {formatNumber(row.count)}
+              <small>{share}%</small>
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
 }
 
 export default function Analytics() {
-  // The charts stay as realistic demo history, while this snapshot is computed
-  // live from the SQLite database via GET /api/analytics/summary.
-  const [live, setLive] = useState(null)
+  const { grievances, loading: listLoading } = useGrievances()
+
+  const [summary, setSummary] = useState(null)
+  const [departments, setDepartments] = useState({ ranked: [], unknown: [] })
+  const [meta, setMeta] = useState({})
+  const [state, setState] = useState('loading')
+  const [error, setError] = useState('')
+
+  // `announce` is false on mount: the component already starts in the loading
+  // state, so re-announcing it inside the effect would start a second render
+  // for nothing. Refresh and retry pass true.
+  const load = useCallback((announce = false) => {
+    if (announce) {
+      setState('loading')
+      setError('')
+    }
+    return Promise.all([api.getSummary(), api.getDepartmentInsights()])
+      .then(([summaryData, insights]) => {
+        setSummary(summaryData)
+        setDepartments(insights?.data ?? { ranked: [], unknown: [] })
+        setMeta(insights?.meta ?? {})
+        setState('ready')
+      })
+      .catch((caught) => {
+        setSummary(null)
+        setError(caught?.message ?? 'Analytics could not be loaded.')
+        setState('failed')
+      })
+  }, [])
 
   useEffect(() => {
-    let cancelled = false
-    api
-      .getSummary()
-      .then((summary) => {
-        if (!cancelled) setLive(summary)
-      })
-      .catch(() => {
-        // The static demo numbers remain visible when the API is offline.
-      })
-    return () => {
-      cancelled = true
+    load()
+  }, [load])
+
+  const statusRows = useMemo(() => {
+    if (!summary?.byStatus) return []
+    return Object.entries(summary.byStatus).map(([key, count]) => ({
+      key,
+      label: STATUS_LABELS[key] ?? key,
+      count,
+      colour: STATUS_TONE[key] ?? '#64748b',
+    }))
+  }, [summary])
+
+  const priorityRows = useMemo(() => {
+    if (!summary?.byPriority) return []
+    return Object.entries(summary.byPriority).map(([key, count]) => ({
+      key,
+      label: PRIORITY_LABELS[key] ?? key,
+      count,
+      colour: PRIORITY_TONE[key] ?? '#64748b',
+    }))
+  }, [summary])
+
+  const categoryRows = useMemo(() => {
+    const counts = new Map()
+    for (const grievance of grievances) {
+      const name = grievance.category || 'Uncategorised'
+      counts.set(name, (counts.get(name) ?? 0) + 1)
     }
-  }, [])
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, count], index) => ({
+        key: name,
+        label: name,
+        count,
+        colour: CATEGORY_COLOURS[index % CATEGORY_COLOURS.length],
+      }))
+  }, [grievances])
+
+  const loading = state === 'loading'
+  const failed = state === 'failed'
+  const figure = (value) => (loading ? PLACEHOLDER : failed ? 'Unavailable' : formatNumber(value))
 
   return (
     <div className="page-stack">
       <PageHeader
-        title="Analytics & insights"
-        subtitle="Understand demand, resolution speed, and department performance across the city."
+        title="Analytics"
+        subtitle="Counts and measures taken from the database. No trend is shown, because none is recorded."
       >
-        <span className="date-pill">
-          <Clock3 size={14} /> Last 8 weeks
-        </span>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => load(true)}
+          disabled={loading}
+        >
+          <RefreshCw size={14} aria-hidden="true" />
+          {loading ? 'Refreshing' : 'Refresh'}
+        </button>
       </PageHeader>
 
-      {live && (
-        <section className="card">
-          <div className="card-header">
+      {failed && (
+        <div className="card alert-card" role="alert">
+          <div className="card-body alert-body">
+            <TriangleAlert size={16} aria-hidden="true" />
             <div>
-              <h2 className="card-title">Live database snapshot</h2>
-              <p className="card-subtitle">
-                Computed from the {live.total} grievances stored by the API right now
-              </p>
+              <strong>Analytics could not be loaded.</strong>
+              <p className="muted-text">{error}</p>
             </div>
-            <span className="live-pill">
-              <span className="live-dot" aria-hidden="true" />
-              Live
-            </span>
+            <button type="button" className="btn btn-secondary" onClick={() => load(true)}>
+              <RefreshCw size={14} aria-hidden="true" /> Try again
+            </button>
           </div>
-          <div className="card-body">
-            <div className="preview-grid">
-              <div>
-                <span className="meta-label">Active cases</span>
-                <div className="meta-value">{live.active}</div>
-              </div>
-              <div>
-                <span className="meta-label">Resolved</span>
-                <div className="meta-value">{live.resolved}</div>
-              </div>
-              <div>
-                <span className="meta-label">Past SLA</span>
-                <div className="meta-value">{live.overdue}</div>
-              </div>
-              <div>
-                <span className="meta-label">Escalated</span>
-                <div className="meta-value">{live.escalated}</div>
-              </div>
-              <div>
-                <span className="meta-label">Avg resolution</span>
-                <div className="meta-value">{live.avgResolutionHours}h</div>
-              </div>
-              <div>
-                <span className="meta-label">Avg AI confidence</span>
-                <div className="meta-value">{live.avgAiConfidence}%</div>
-              </div>
-            </div>
-          </div>
-        </section>
+        </div>
       )}
 
-      <section className="stat-grid" aria-label="Analytics highlights">
+      <section className="stat-grid" aria-label="Headline figures">
         <StatCard
-          label="Average resolution"
-          value={`${dashboardStats.avgResolutionHours}h`}
-          hint="From intake to closure"
-          trend="-22%"
-          direction="down"
-          icon={Clock3}
+          label="Total grievances"
+          value={figure(summary?.total)}
+          hint="Every case on record"
+          icon={Inbox}
           tone="blue"
         />
         <StatCard
-          label="SLA compliance"
-          value={`${dashboardStats.slaCompliance}%`}
-          hint="Across all departments"
-          trend={`+${dashboardStats.slaChange}%`}
-          icon={ShieldCheck}
+          label="Resolved"
+          value={figure(summary?.resolved)}
+          hint={
+            loading || failed
+              ? 'Share of all cases'
+              : summary.total > 0
+                ? `${Math.round((summary.resolved / summary.total) * 100)}% of all cases`
+                : 'No cases yet'
+          }
+          icon={TrendingUp}
           tone="green"
         />
         <StatCard
-          label="Citizen satisfaction"
-          value="4.6/5"
-          hint="Based on 842 feedback responses"
-          trend="+0.3"
-          icon={CheckCircle2}
-          tone="violet"
+          label="Past their deadline"
+          value={figure(summary?.overdue)}
+          hint="Active cases already overdue"
+          icon={Clock}
+          tone="red"
         />
         <StatCard
-          label="AI deflection rate"
-          value={`${dashboardStats.autoResolved}%`}
-          hint="Cases closed without an officer"
-          trend={`+${dashboardStats.autoResolvedChange}%`}
-          icon={Bot}
-          tone="amber"
+          label="Escalated"
+          value={figure(summary?.escalated)}
+          hint="Raised by the SLA monitor"
+          icon={Siren}
+          tone="violet"
         />
       </section>
 
-      <section className="card chart-card">
+      <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Intake vs. resolution</h2>
-            <p className="card-subtitle">Eight-week operating trend</p>
-          </div>
-          <div className="chart-legend">
-            <span>
-              <i className="legend-dot" style={{ background: '#2563eb' }} />
-              Created
-            </span>
-            <span>
-              <i className="legend-dot" style={{ background: '#16a34a' }} />
-              Resolved
-            </span>
+            <h2 className="card-title">
+              <Gauge size={16} aria-hidden="true" /> Resolution measures
+            </h2>
+            <p className="card-subtitle">
+              A value the server did not measure is reported as such. It is never shown as zero.
+            </p>
           </div>
         </div>
         <div className="card-body">
-          <div className="chart-wrap chart-wrap--tall">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={resolutionTrend} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="analyticsCreated" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#2563eb" stopOpacity={0.2} />
-                    <stop offset="100%" stopColor="#2563eb" stopOpacity={0} />
-                  </linearGradient>
-                  <linearGradient id="analyticsResolved" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#16a34a" stopOpacity={0.18} />
-                    <stop offset="100%" stopColor="#16a34a" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e9eef6" />
-                <XAxis
-                  dataKey="week"
-                  tickLine={false}
-                  axisLine={false}
-                  dy={8}
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                />
-                <YAxis
-                  tickLine={false}
-                  axisLine={false}
-                  width={48}
-                  tick={{ fontSize: 11, fill: '#94a3b8' }}
-                />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Area
-                  type="monotone"
-                  dataKey="created"
-                  name="Created"
-                  stroke="#2563eb"
-                  strokeWidth={2}
-                  fill="url(#analyticsCreated)"
-                />
-                <Area
-                  type="monotone"
-                  dataKey="resolved"
-                  name="Resolved"
-                  stroke="#16a34a"
-                  strokeWidth={2}
-                  fill="url(#analyticsResolved)"
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </section>
-
-      <section className="analytics-grid">
-        <div className="card chart-card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Priority mix</h2>
-              <p className="card-subtitle">Active caseload by urgency</p>
-            </div>
-          </div>
-          <div className="card-body">
-            <div className="chart-wrap">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={priorityBreakdown}
-                  layout="vertical"
-                  margin={{ top: 4, right: 16, left: 4, bottom: 4 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#e9eef6" />
-                  <XAxis
-                    type="number"
-                    tickLine={false}
-                    axisLine={false}
-                    tick={{ fontSize: 10, fill: '#94a3b8' }}
-                  />
-                  <YAxis
-                    type="category"
-                    dataKey="name"
-                    tickLine={false}
-                    axisLine={false}
-                    width={70}
-                    tick={{ fontSize: 11, fill: '#64748b' }}
-                  />
-                  <Tooltip contentStyle={tooltipStyle} />
-                  <Bar dataKey="value" name="Grievances" barSize={18} radius={[0, 6, 6, 0]}>
-                    {priorityBreakdown.map((entry) => (
-                      <Cell key={entry.name} fill={entry.color} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-        </div>
-
-        <div className="card chart-card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Category share</h2>
-              <p className="card-subtitle">Where complaints come from</p>
-            </div>
-          </div>
-          <div className="card-body">
-            <div className="donut-wrap donut-wrap--short">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={categoryBreakdown}
-                    dataKey="value"
-                    nameKey="name"
-                    innerRadius={58}
-                    outerRadius={82}
-                    paddingAngle={2}
-                    stroke="none"
-                  >
-                    {categoryBreakdown.map((entry) => (
-                      <Cell key={entry.name} fill={entry.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip contentStyle={tooltipStyle} formatter={(value) => `${value}%`} />
-                </PieChart>
-              </ResponsiveContainer>
-              <div className="donut-center">
-                <strong>{formatNumber(dashboardStats.total)}</strong>
-                <span>grievances</span>
+          {loading ? (
+            <p className="muted-text" role="status" aria-live="polite">
+              Loading measures
+            </p>
+          ) : failed ? (
+            <p className="muted-text">Unavailable.</p>
+          ) : (
+            <dl className="measure-grid">
+              <div className="measure">
+                <dt>Average time to resolve</dt>
+                <dd>
+                  {summary.resolved > 0 ? `${summary.avgResolutionHours} h` : 'No resolved cases'}
+                </dd>
+                <span>Created to last update</span>
               </div>
+              <div className="measure">
+                <dt>Closed by the Resolution Agent</dt>
+                <dd>{formatNumber(summary.autoResolved)}</dd>
+                <span>Each one approved by an officer</span>
+              </div>
+              <div className="measure">
+                <dt>Average AI confidence</dt>
+                <dd>
+                  {summary.avgAiConfidence === null
+                    ? 'Not measured'
+                    : `${formatNumber(summary.avgAiConfidence)}%`}
+                </dd>
+                <span>Only cases that carry one</span>
+              </div>
+              <div className="measure">
+                <dt>Active cases</dt>
+                <dd>{formatNumber(summary.active)}</dd>
+                <span>Anything not resolved</span>
+              </div>
+            </dl>
+          )}
+        </div>
+      </section>
+
+      <section className="dashboard-grid">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">By status</h2>
+              <p className="card-subtitle">Counted across the whole database</p>
             </div>
-            <div className="legend-list">
-              {categoryBreakdown.map((entry) => (
-                <div className="legend-row" key={entry.name}>
-                  <span
-                    className="legend-dot"
-                    style={{ background: entry.color }}
-                    aria-hidden="true"
-                  />
-                  <span>{entry.name}</span>
-                  <span className="value">{entry.value}%</span>
-                </div>
-              ))}
+          </div>
+          <div className="card-body">
+            {loading ? (
+              <p className="muted-text">Loading</p>
+            ) : failed ? (
+              <p className="muted-text">Unavailable.</p>
+            ) : (
+              <Breakdown rows={statusRows} emptyText="No cases have been recorded yet." />
+            )}
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">By priority</h2>
+              <p className="card-subtitle">As assigned at triage</p>
             </div>
+          </div>
+          <div className="card-body">
+            {loading ? (
+              <p className="muted-text">Loading</p>
+            ) : failed ? (
+              <p className="muted-text">Unavailable.</p>
+            ) : (
+              <Breakdown rows={priorityRows} emptyText="No cases have been recorded yet." />
+            )}
           </div>
         </div>
       </section>
 
-      <section className="card table-card">
+      <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Department scorecard</h2>
-            <p className="card-subtitle">Resolution rate, speed, and SLA compliance</p>
+            <h2 className="card-title">By category</h2>
+            <p className="card-subtitle">Counted from the cases currently in the database</p>
           </div>
         </div>
-        <div className="table-scroll">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Department</th>
-                <th>Grievances</th>
-                <th>Resolved</th>
-                <th>Resolution rate</th>
-                <th>Avg. days</th>
-                <th>SLA</th>
-              </tr>
-            </thead>
-            <tbody>
-              {departmentPerformance.map((row) => {
-                const rate = Math.round((row.resolved / row.total) * 100)
-                const slaTone = row.sla >= 95 ? 'sla-ok' : row.sla >= 90 ? 'sla-warning' : 'sla-danger'
+        <div className="card-body">
+          {listLoading ? (
+            <p className="muted-text">Loading the case list</p>
+          ) : (
+            <Breakdown rows={categoryRows} emptyText="No cases to categorise yet." />
+          )}
+        </div>
+      </section>
 
-                return (
-                  <tr className="static-row" key={row.department}>
-                    <td className="cell-owner">{row.department}</td>
-                    <td className="cell-muted">{formatNumber(row.total)}</td>
-                    <td className="cell-muted">{formatNumber(row.resolved)}</td>
-                    <td>
-                      <div className="rate-cell">
-                        <span>{rate}%</span>
-                        <div className="progress">
-                          <span style={{ width: `${rate}%` }} />
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">
+              <Activity size={16} aria-hidden="true" /> Where the delays are
+            </h2>
+            <p className="card-subtitle">
+              Median time to resolve against the window each case was held to, measured over the
+              official history. This is arithmetic, not a forecast.
+            </p>
+          </div>
+        </div>
+        <div className="card-body">
+          {loading ? (
+            <p className="muted-text" role="status" aria-live="polite">
+              Loading department measures
+            </p>
+          ) : failed ? (
+            <p className="muted-text">Unavailable.</p>
+          ) : meta.historyLoaded === false ? (
+            <p className="muted-text">
+              The official grievance history is not loaded, so there is nothing to measure.{' '}
+              <strong>This is not the same as every department performing well.</strong>
+            </p>
+          ) : departments.ranked.length === 0 && departments.unknown.length === 0 ? (
+            <p className="muted-text">No department has enough resolved history yet.</p>
+          ) : (
+            <>
+              <div className="insight-list">
+                {departments.ranked.map((row) => (
+                  <div key={row.departmentId} className="insight-row">
+                    <div className="insight-main">
+                      <strong>{row.departmentId}</strong>
+                      <LevelPill level={row.level} />
+                    </div>
+                    <div className="muted-text">
+                      median <strong>{row.medianDays} days</strong> against a{' '}
+                      <strong>{row.slaDays}-day</strong> window, over {row.sampleSize} resolved
+                      cases
+                      {typeof row.breachRate === 'number' && (
+                        <>, {Math.round(row.breachRate * 100)}% missed it</>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {departments.unknown.length > 0 && (
+                <div className="insight-unknown">
+                  <p className="muted-text">
+                    <HelpCircle size={13} aria-hidden="true" /> Not enough history to judge yet
+                    (fewer than {meta.minSample ?? 5} resolved cases). These are{' '}
+                    <strong>not</strong> reported as performing well:
+                  </p>
+                  <div className="insight-list">
+                    {departments.unknown.map((row) => (
+                      <div key={row.departmentId} className="insight-row">
+                        <div className="insight-main">
+                          <strong>{row.departmentId}</strong>
+                          <LevelPill level={row.level} />
                         </div>
+                        <div className="muted-text">{row.sampleSize} resolved cases on record</div>
                       </div>
-                    </td>
-                    <td className="cell-muted">{row.avgDays}</td>
-                    <td>
-                      <span className={`sla ${slaTone}`}>{row.sla}%</span>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
       </section>
     </div>

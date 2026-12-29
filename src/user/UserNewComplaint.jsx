@@ -1,413 +1,572 @@
-import { useMemo, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
 import {
   ArrowLeft,
   ArrowRight,
   Bot,
   CheckCircle2,
-  Clock3,
+  Copy,
+  Loader2,
   MapPin,
+  Mic,
   Send,
-  ShieldCheck,
-  Sparkles,
   TriangleAlert,
 } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
 import { api } from '../api/client'
-import { useAuth } from '../context/useAuth'
-import { CATEGORY_OPTIONS, SLA_BY_PRIORITY } from '../utils/constants'
+import { dateText } from '../i18n/relative.js'
+import { useLang } from '../i18n/useLang'
+import { MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES } from '../utils/constants'
+import EvidencePicker from './EvidencePicker'
+import { STAGED_STATUS } from './evidenceStatus'
+import { uploadStagedEvidence } from './evidenceUpload'
+import { deriveTitle, isKnownKind, KIND_VALUES, labelFor } from './portalLogic.js'
+import { LOCATION_STATES, useEvidenceLocation } from './useEvidenceLocation'
+import VoiceComplaintModal from './VoiceComplaintModal'
+import { appendTranscript } from './voiceLogic.js'
 
-const PRIORITY_CHOICES = [
-  { value: 'critical', label: 'Critical · 12h SLA' },
-  { value: 'high', label: 'High · 24h SLA' },
-  { value: 'medium', label: 'Medium · 48h SLA' },
-  { value: 'low', label: 'Low · 72h SLA' },
-]
-
-function initialForm(user, draft) {
-  const category =
-    draft?.category && CATEGORY_OPTIONS.some((item) => item.value === draft.category)
-      ? draft.category
-      : 'Infrastructure'
-  const department =
-    CATEGORY_OPTIONS.find((item) => item.value === category)?.department ?? 'Public Works'
-
-  return {
-    title: draft?.title ?? '',
-    description: draft?.description ?? '',
-    location: draft?.location ?? '',
-    category,
-    department,
-    priority: draft?.priority ?? 'medium',
-    email: user?.email ?? '',
-    phone: user?.phone ?? '',
-  }
-}
+// ---------------------------------------------------------------------------
+// Registering a complaint, in two plain steps: say it, then check it.
+//
+// THE FORM LOST ITS CATEGORY PICKER, ITS PRIORITY PICKER, ITS "SUGGESTED
+// DEPARTMENT" FIELD, ITS CONTACT BLOCK AND ITS TITLE FIELD. None of those were
+// questions a citizen could answer better than the system:
+//
+//   * The five-option category list was a hint the server did not rely on, and
+//     it pre-selected 'Infrastructure' - so an inattentive citizen filed
+//     against the wrong department without being asked.
+//   * The "suggested department" showed labels that disagree with the official
+//     department directory.
+//   * Priority was shown beside "12h SLA" while the official windows are 1-15
+//     days.
+//   * Name, phone and e-mail were already known; the server uses the account's
+//     own details when none are sent.
+//   * A title is a second answer to the same question; it is made from the
+//     description now.
+//
+// WHAT TAKES THE CATEGORY'S PLACE. When the citizen presses Review, the
+// description is put to the server's own classifier - the same one the
+// assistant uses (POST /api/chat/message, which writes nothing). If it comes
+// back with a kind of problem, that is shown for checking. IF IT COMES BACK
+// WITH NOTHING, THE CITIZEN IS ASKED. Nothing is ever selected silently: the
+// server would otherwise file an unspecified complaint under 'Infrastructure'
+// (routes/my.js falls back to it), which is exactly the failure this avoids.
+//
+// WHAT IS NOT CLAIMED. The official category and department are decided by the
+// server AFTER the complaint exists, and no endpoint previews them. The review
+// step therefore shows the kind of problem and says that the department and
+// target date appear on the ticket; the success screen then shows what the
+// server actually recorded.
+// ---------------------------------------------------------------------------
 
 export default function UserNewComplaint() {
-  const { user } = useAuth()
-  const location = useLocation()
-  const navigate = useNavigate()
-  const draft = location.state?.draft ?? null
+  const routerLocation = useLocation()
+  const draft = routerLocation.state?.draft ?? null
+  const { language, t } = useLang()
 
-  const [form, setForm] = useState(() => initialForm(user, draft))
+  const [form, setForm] = useState({
+    description: draft?.description ?? '',
+    location: draft?.location ?? '',
+  })
+  // The kind of problem, and the exact description it was worked out from. A
+  // kind is trusted only for the text it came from: edit the description and it
+  // is asked for again.
+  const [kind, setKind] = useState(isKnownKind(draft?.category) ? draft.category : null)
+  const [classifiedFor, setClassifiedFor] = useState(
+    isKnownKind(draft?.category) ? (draft?.description ?? '').trim() : null,
+  )
+  const [needsChoice, setNeedsChoice] = useState(false)
+  const [phase, setPhase] = useState('edit') // 'edit' | 'checking' | 'review'
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [created, setCreated] = useState(null)
-
-  const slaHours = SLA_BY_PRIORITY[form.priority] ?? 48
-  const draftFromAi = Boolean(draft)
-
-  const actions = useMemo(
-    () => [
-      { title: 'Triage Agent', text: 'Classifies the report and re-scores urgency from the description.' },
-      { title: 'Routing Agent', text: 'Assigns the responsible department, ward, and officer.' },
-      { title: 'Escalation Agent', text: 'Starts the SLA clock and watches for breach risk.' },
-      { title: 'Resolution Agent', text: 'Prepares a playbook and a citizen-ready response draft.' },
-    ],
-    [],
+  const [copied, setCopied] = useState(false)
+  // A lazy initialiser runs once, outside render's purity rules, and is stable.
+  const [sessionId] = useState(
+    () => `form-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
   )
+
+  // EVIDENCE IS ENTIRELY OPTIONAL AND IS NEVER PART OF REGISTERING THE
+  // COMPLAINT. Photos are staged in the browser and uploaded AFTERWARDS,
+  // against the complaint that now exists, so a slow connection or a failed
+  // photo can never cost a citizen the complaint they came to make.
+  const [evidence, setEvidence] = useState([])
+  const [uploadState, setUploadState] = useState({ phase: 'idle', attached: 0, failed: 0 })
+  // Named `geo` rather than `location`: the form field is called location too.
+  const geo = useEvidenceLocation()
+  const [voiceOpen, setVoiceOpen] = useState(false)
+
+  const draftFromAi = Boolean(draft)
+  const readyPhotos = evidence.filter((item) => item.status === STAGED_STATUS.READY).length
+
+  useEffect(() => {
+    if (!copied) return undefined
+    const timer = window.setTimeout(() => setCopied(false), 2500)
+    return () => window.clearTimeout(timer)
+  }, [copied])
 
   function handleChange(event) {
     const { name, value } = event.target
-
-    if (name === 'category') {
-      const option = CATEGORY_OPTIONS.find((item) => item.value === value)
-      setForm((current) => ({
-        ...current,
-        category: value,
-        department: option?.department ?? current.department,
-      }))
-      return
-    }
-
     setForm((current) => ({ ...current, [name]: value }))
   }
 
-  async function handleSubmit(event) {
+  /** Ask the server's classifier what kind of problem this is. Writes nothing. */
+  async function classify(description) {
+    const response = await api.sendChatMessage({
+      message: description,
+      language,
+      sessionId,
+      history: [],
+      draft: null,
+    })
+    const found = response?.draft?.category
+    return isKnownKind(found) ? found : null
+  }
+
+  async function handleReview(event) {
     event.preventDefault()
     setError('')
 
-    if (!form.title.trim() || !form.location.trim() || !form.description.trim()) {
-      setError('Please complete the title, location, and description.')
+    const description = form.description.trim()
+    if (!description || !form.location.trim()) {
+      setError(t('form.err.required'))
       return
     }
-    if (form.description.trim().length < 20) {
-      setError('Please describe the problem in at least 20 characters so it can be routed correctly.')
+    if (description.length < 10) {
+      setError(t('form.err.short'))
       return
     }
 
+    // The kind already worked out for exactly this text needs no second trip.
+    if (kind && classifiedFor === description) {
+      setPhase('review')
+      return
+    }
+
+    setPhase('checking')
+    try {
+      const found = await classify(description)
+      setKind(found)
+      setNeedsChoice(found === null)
+      setClassifiedFor(description)
+      setPhase('review')
+    } catch {
+      setPhase('edit')
+      setError(t('form.err.classify'))
+    }
+  }
+
+  function chooseKind(value) {
+    setKind(value)
+    setNeedsChoice(false)
+  }
+
+  async function handleSubmit() {
+    // THE KIND IS NEVER SUPPLIED BY DEFAULT. Without one there is nothing to
+    // send, and the button that calls this is not shown.
+    if (!kind) return
+    setError('')
     setSubmitting(true)
+
+    const description = form.description.trim()
     try {
       const result = await api.createMyGrievance({
-        title: form.title.trim(),
-        description: form.description.trim(),
+        // The title is made from the description, except where the assistant
+        // already wrote one for exactly this text.
+        title:
+          draft?.title && (draft.description ?? '').trim() === description
+            ? draft.title
+            : deriveTitle(description),
+        description,
         location: form.location.trim(),
-        category: form.category,
-        priority: form.priority,
-        email: form.email.trim(),
-        phone: form.phone.trim(),
+        category: kind,
         channel: draftFromAi ? 'AI Assistant' : 'Citizen Portal',
       })
 
       window.dispatchEvent(new Event('samadhan:notifications-changed'))
       setCreated(result)
 
-      window.setTimeout(() => {
-        navigate(`/user/complaints/${result.id}`, { replace: true })
-      }, 1600)
+      // THE COMPLAINT IS REGISTERED. Everything below is optional extra, and
+      // nothing here can undo it.
+      const ready = evidence.filter((item) => item.status === STAGED_STATUS.READY)
+      if (ready.length > 0) {
+        setUploadState({ phase: 'uploading', attached: 0, failed: 0 })
+        const outcome = await uploadStagedEvidence({
+          grievanceId: result.id,
+          items: evidence,
+          location: geo.location,
+          onItemUpdate: (key, patch) =>
+            setEvidence((current) =>
+              current.map((item) => (item.key === key ? { ...item, ...patch } : item)),
+            ),
+        })
+        setUploadState({ phase: 'done', ...outcome })
+      }
     } catch (requestError) {
-      setError(requestError.message ?? 'Could not submit the complaint. Please try again.')
+      setError(requestError.message ?? t('form.err.submit'))
+    } finally {
       setSubmitting(false)
     }
   }
 
+  /** Back to an empty form, for a citizen with a second problem to report. */
+  function startAnother() {
+    setCreated(null)
+    setForm({ description: '', location: '' })
+    setKind(null)
+    setClassifiedFor(null)
+    setNeedsChoice(false)
+    setPhase('edit')
+    setError('')
+    setCopied(false)
+    setEvidence([])
+    setUploadState({ phase: 'idle', attached: 0, failed: 0 })
+    geo.clear()
+  }
+
+  async function copyTicket() {
+    try {
+      await navigator.clipboard.writeText(created.id)
+      setCopied(true)
+    } catch {
+      // Clipboard refused (insecure context, permissions). The number is still
+      // on screen and selectable; nothing is claimed as copied.
+      setCopied(false)
+    }
+  }
+
+  // ---- the success screen: stays until the citizen leaves ------------------
+  //
+  // IT USED TO REDIRECT AFTER 1.6 SECONDS. That is not long enough to read a
+  // ticket number, let alone write it down, and a timed redirect is a barrier
+  // for anyone who reads slowly or uses a screen reader. The citizen now
+  // decides when to move on.
   if (created) {
     return (
       <div className="page-stack">
         <div className="card submit-success">
           <span className="submit-success-icon" aria-hidden="true">
-            <CheckCircle2 size={30} />
+            <CheckCircle2 size={34} />
           </span>
-          <h1>Complaint registered</h1>
-          <p>Your complaint has been submitted and routed to the responsible department.</p>
+          <h1>{t('form.success.title')}</h1>
+          <p>{t('form.success.body')}</p>
+
           <div className="ticket-box">
-            <span>Your ticket ID</span>
-            <code>{created.id}</code>
+            <span>{t('form.success.ticket')}</span>
+            <code className="ticket-code">{created.id}</code>
+            {typeof navigator !== 'undefined' && navigator.clipboard && (
+              <button type="button" className="btn btn-secondary" onClick={copyTicket}>
+                <Copy size={16} aria-hidden="true" /> {copied ? t('common.copied') : t('common.copy')}
+              </button>
+            )}
           </div>
-          <div className="detail-meta submit-success-meta">
-            <span>{created.department}</span>
-            <span>SLA target: {SLA_BY_PRIORITY[created.priority] ?? 48} hours</span>
-            <span>{created.category}</span>
+          <p className="muted-text">{t('form.success.keep')}</p>
+
+          {/* WHAT THE SERVER ACTUALLY RECORDED, not what was predicted. */}
+          <dl className="success-facts">
+            <div>
+              <dt>{t('form.success.dept')}</dt>
+              <dd>{labelFor('dept', created.department, t)}</dd>
+            </div>
+            <div>
+              <dt>{t('form.success.kind')}</dt>
+              <dd>{labelFor('kind', created.category, t)}</dd>
+            </div>
+            {created.dueAt && (
+              <div>
+                <dt>{t('form.success.due')}</dt>
+                <dd>{dateText(created.dueAt, language)}</dd>
+              </div>
+            )}
+          </dl>
+          {created.dueAt && <p className="muted-text">{t('form.success.dueNote')}</p>}
+
+          {uploadState.phase === 'uploading' && (
+            <p className="muted-text" role="status" aria-live="polite">
+              <Loader2 size={14} className="spin" aria-hidden="true" /> {t('form.success.uploading')}
+            </p>
+          )}
+          {uploadState.phase === 'done' && (
+            <p className="muted-text" role="status" aria-live="polite">
+              {uploadState.attached > 0 &&
+                `${t('form.success.attached', { n: uploadState.attached })} `}
+              {uploadState.failed > 0 &&
+                `${t('form.success.failed', { n: uploadState.failed })} `}
+              {t('form.success.either')}
+            </p>
+          )}
+          <p className="muted-text">{t('form.success.updates')}</p>
+
+          <div className="success-actions">
+            <Link to={`/user/complaints/${created.id}`} className="btn btn-primary">
+              {t('form.success.view')} <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+            <button type="button" className="btn btn-secondary" onClick={startAnother}>
+              {t('form.success.another')}
+            </button>
+            <Link to="/user" className="btn btn-secondary">
+              {t('form.success.home')}
+            </Link>
           </div>
-          <p className="muted-text">Opening your complaint details…</p>
-          <Link to={`/user/complaints/${created.id}`} className="btn btn-primary">
-            View complaint <ArrowRight size={14} />
-          </Link>
         </div>
       </div>
     )
   }
 
+  // ---- step two: check it ---------------------------------------------------
+  if (phase === 'review') {
+    return (
+      <div className="page-stack">
+        <PageHeader title={t('form.review.title')} subtitle={t('form.review.routing')} />
+
+        <section className="card complaint-review">
+          <dl className="review-facts">
+            <div>
+              <dt>{t('form.review.problem')}</dt>
+              <dd>{form.description.trim()}</dd>
+            </div>
+            <div>
+              <dt>{t('form.review.place')}</dt>
+              <dd>{form.location.trim()}</dd>
+            </div>
+            <div>
+              <dt>{t('form.review.photos')}</dt>
+              <dd>
+                {readyPhotos > 0
+                  ? t('form.review.photosCount', { n: readyPhotos })
+                  : t('form.review.noPhotos')}
+              </dd>
+            </div>
+            {kind && (
+              <div>
+                <dt>{t('form.review.kind')}</dt>
+                <dd>{labelFor('kind', kind, t)}</dd>
+              </div>
+            )}
+          </dl>
+
+          {/* THE SERVER COULD NOT TELL, so the citizen is asked - in words, with
+              no choice made for them. Only the kinds the server accepts are
+              offered, and "go back and add words" is always the other way out. */}
+          {needsChoice && (
+            <div className="clarify-block" role="group" aria-label={t('form.clarify.title')}>
+              <h2>{t('form.clarify.title')}</h2>
+              <p>{t('form.clarify.body')}</p>
+              <div className="clarify-options">
+                {KIND_VALUES.map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className="btn btn-secondary clarify-option"
+                    onClick={() => chooseKind(value)}
+                  >
+                    {labelFor('kind', value, t)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div className="form-error" role="alert">
+              <TriangleAlert size={16} aria-hidden="true" /> {error}
+            </div>
+          )}
+
+          <div className="form-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setPhase('edit')}
+              disabled={submitting}
+            >
+              <ArrowLeft size={16} aria-hidden="true" /> {t('form.edit')}
+            </button>
+            {kind && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleSubmit}
+                disabled={submitting}
+              >
+                <Send size={16} aria-hidden="true" />{' '}
+                {submitting ? t('form.registering') : t('form.submit')}
+              </button>
+            )}
+          </div>
+        </section>
+      </div>
+    )
+  }
+
+  // ---- step one: say it -----------------------------------------------------
   return (
     <div className="page-stack">
       <div>
         <Link to="/user/complaints" className="back-link">
-          <ArrowLeft size={14} /> Back to my complaints
+          <ArrowLeft size={16} aria-hidden="true" /> {t('form.back')}
         </Link>
-        <PageHeader
-          title="Register a new complaint"
-          subtitle="Describe the issue once. The agent pipeline handles classification, routing, and SLA setup."
-        />
+        <PageHeader title={t('form.title')} subtitle={t('form.subtitle')} />
       </div>
 
       {draftFromAi && (
         <div className="info-callout info-callout--violet">
-          <Bot size={17} aria-hidden="true" />
+          <Bot size={18} aria-hidden="true" />
           <p>
-            <strong>Draft from the AI assistant.</strong> Review and edit the details below before
-            submitting. Nothing is registered until you press submit.
+            <strong>{t('form.fromAi.title')}</strong> {t('form.fromAi.body')}
           </p>
         </div>
       )}
 
-      <div className="form-layout">
-        <form className="card" onSubmit={handleSubmit}>
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Complaint details</h2>
-              <p className="card-subtitle">Fields marked * are required</p>
-            </div>
-          </div>
-
-          <div className="card-body">
-            <p className="form-section-title">Your contact details</p>
-            <div className="form-grid">
-              <div className="form-field">
-                <label>Full name</label>
-                <input value={user?.name ?? ''} readOnly />
-                <span className="form-hint">Taken from your verified account.</span>
-              </div>
-
-              <div className="form-field">
-                <label htmlFor="complaint-phone">Phone number (optional)</label>
-                <input
-                  id="complaint-phone"
-                  name="phone"
-                  value={form.phone}
-                  onChange={handleChange}
-                  placeholder="+91 98765 43210"
-                  autoComplete="tel"
-                />
-              </div>
-
-              <div className="form-field full">
-                <label htmlFor="complaint-email">Email address</label>
-                <input
-                  id="complaint-email"
-                  name="email"
-                  type="email"
-                  value={form.email}
-                  onChange={handleChange}
-                  autoComplete="email"
-                />
-                <span className="form-hint">
-                  Used for status updates. You must be signed in to track this complaint.
-                </span>
-              </div>
-            </div>
-
-            <p className="form-section-title form-section-gap">Complaint details</p>
-            <div className="form-grid">
-              <div className="form-field">
-                <label htmlFor="complaint-category">
-                  Category <span className="required">*</span>
-                </label>
-                <select
-                  id="complaint-category"
-                  name="category"
-                  value={form.category}
-                  onChange={handleChange}
-                >
-                  {CATEGORY_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.value}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="form-field">
-                <label htmlFor="complaint-department">Suggested department</label>
-                <input
-                  id="complaint-department"
-                  name="department"
-                  value={form.department}
-                  readOnly
-                />
-                <span className="form-hint">Auto-selected from the category.</span>
-              </div>
-
-              <div className="form-field">
-                <label htmlFor="complaint-priority">Initial priority</label>
-                <select
-                  id="complaint-priority"
-                  name="priority"
-                  value={form.priority}
-                  onChange={handleChange}
-                >
-                  {PRIORITY_CHOICES.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-                <span className="form-hint">The Triage Agent re-scores urgency from the description.</span>
-              </div>
-
-              <div className="form-field">
-                <label htmlFor="complaint-location">
-                  Location <span className="required">*</span>
-                </label>
-                <input
-                  id="complaint-location"
-                  name="location"
-                  value={form.location}
-                  onChange={handleChange}
-                  placeholder="Ward / sector / street landmark"
-                />
-              </div>
-
-              <div className="form-field full">
-                <label htmlFor="complaint-title">
-                  Complaint title <span className="required">*</span>
-                </label>
-                <input
-                  id="complaint-title"
-                  name="title"
-                  value={form.title}
-                  onChange={handleChange}
-                  placeholder="One-line summary of the problem"
-                  maxLength={120}
-                />
-                <div className="field-meta">
-                  <span>A clear title helps officers find your case.</span>
-                  <span>{form.title.length}/120</span>
-                </div>
-              </div>
-
-              <div className="form-field full">
-                <label htmlFor="complaint-description">
-                  Description <span className="required">*</span>
-                </label>
-                <textarea
-                  id="complaint-description"
-                  name="description"
-                  value={form.description}
-                  onChange={handleChange}
-                  rows={6}
-                  maxLength={4000}
-                  placeholder="What happened, when, and who is affected? Include any safety risk or previous complaint reference."
-                />
-                <div className="field-meta">
-                  <span>Clear details help the agents route the case faster.</span>
-                  <span>{form.description.length}/4000</span>
-                </div>
-              </div>
-            </div>
-
-            {error && (
-              <div className="form-error" role="alert">
-                <TriangleAlert size={14} /> {error}
-              </div>
-            )}
-
-            <div className="form-actions">
-              <Link to="/user/complaints" className="btn btn-secondary">
-                Cancel
-              </Link>
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
-                <Send size={14} /> {submitting ? 'Registering complaint…' : 'Submit complaint'}
+      <form className="card complaint-form" onSubmit={handleReview}>
+        <div className="card-body">
+          <div className="form-field">
+            <div className="form-label-row">
+              <label htmlFor="complaint-description">
+                {t('form.describe.label')} <span className="required" aria-hidden="true">*</span>
+              </label>
+              <button
+                type="button"
+                className="btn btn-secondary voice-trigger-btn"
+                onClick={() => setVoiceOpen(true)}
+                disabled={phase === 'checking'}
+              >
+                <Mic size={15} aria-hidden="true" /> {t('voice.open')}
               </button>
             </div>
+            <textarea
+              id="complaint-description"
+              name="description"
+              value={form.description}
+              onChange={handleChange}
+              rows={6}
+              maxLength={4000}
+              aria-required="true"
+              aria-describedby="complaint-description-hint"
+              placeholder={t('form.describe.placeholder')}
+            />
+            <span className="form-hint" id="complaint-description-hint">
+              {t('form.describe.hint')}
+            </span>
           </div>
-        </form>
 
-        <aside className="form-side">
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">What happens next</h2>
-                <p className="card-subtitle">Agent intake preview</p>
-              </div>
-              <span className="live-pill">
-                <span className="live-dot" aria-hidden="true" /> Live
-              </span>
-            </div>
-            <div className="card-body">
-              <div className="preview-grid">
-                <div>
-                  <span className="meta-label">Department</span>
-                  <div className="meta-value">{form.department}</div>
-                </div>
-                <div>
-                  <span className="meta-label">SLA target</span>
-                  <div className="meta-value">{slaHours} hours</div>
-                </div>
-                <div>
-                  <span className="meta-label">Priority</span>
-                  <div className="meta-value sentiment-value">{form.priority}</div>
-                </div>
-                <div>
-                  <span className="meta-label">Channel</span>
-                  <div className="meta-value">{draftFromAi ? 'AI Assistant' : 'Citizen Portal'}</div>
-                </div>
-              </div>
+          <div className="form-field">
+            <label htmlFor="complaint-location">
+              {t('form.location.label')} <span className="required" aria-hidden="true">*</span>
+            </label>
+            <input
+              id="complaint-location"
+              name="location"
+              value={form.location}
+              onChange={handleChange}
+              aria-required="true"
+              placeholder={t('form.location.placeholder')}
+              autoComplete="street-address"
+            />
+          </div>
 
-              <div className="process-list">
-                {actions.map((item, index) => (
-                  <div className="process-step" key={item.title}>
-                    <span
-                      className={`process-icon process-${['blue', 'violet', 'amber', 'green'][index]}`}
-                      aria-hidden="true"
-                    >
-                      {index === 0 ? <Bot size={14} /> : <Sparkles size={14} />}
-                    </span>
-                    <div>
-                      <strong>{item.title}</strong>
-                      <p>{item.text}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
+          {/*
+            OPTIONAL LOCATION. The address field above stays exactly as it
+            was and is still the only required way of saying where the
+            problem is. Nothing below is read until a button is pressed, and
+            a refusal is a complete answer that the form carries on from.
+          */}
+          <section className="evidence-location-block" aria-label={t('form.pin.title')}>
+            <p className="form-section-title form-section-gap">{t('form.pin.title')}</p>
+            <p className="evidence-hint">{t('form.pin.hint')}</p>
+
+            <div className="evidence-location-actions">
+              {geo.state !== LOCATION_STATES.GRANTED && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={geo.request}
+                  disabled={
+                    phase === 'checking' ||
+                    geo.state === LOCATION_STATES.REQUESTING ||
+                    geo.state === LOCATION_STATES.UNAVAILABLE
+                  }
+                >
+                  <MapPin size={16} aria-hidden="true" />{' '}
+                  {geo.state === LOCATION_STATES.REQUESTING
+                    ? t('form.pin.asking')
+                    : geo.canRetry
+                      ? t('form.pin.retry')
+                      : t('form.pin.use')}
+                </button>
+              )}
+
+              {geo.state === LOCATION_STATES.GRANTED && geo.location && (
+                <>
+                  <span className="evidence-location-value">
+                    <MapPin size={14} aria-hidden="true" /> {geo.location.latitude.toFixed(5)},{' '}
+                    {geo.location.longitude.toFixed(5)}
+                    {geo.location.accuracyM !== null &&
+                      ` · ${t('form.pin.accurate', { m: Math.round(geo.location.accuracyM) })}`}
+                  </span>
+                  <button type="button" className="btn btn-secondary" onClick={geo.clear}>
+                    {t('form.pin.remove')}
+                  </button>
+                </>
+              )}
             </div>
+
+            {geo.messageKey && (
+              <p className="evidence-hint evidence-hint-muted" role="status" aria-live="polite">
+                {t(geo.messageKey)}
+              </p>
+            )}
+
+            {geo.state === LOCATION_STATES.GRANTED && (
+              <p className="evidence-hint evidence-hint-muted">{t('form.pin.attachedNote')}</p>
+            )}
           </section>
 
-          <div className="info-callout">
-            <ShieldCheck size={17} aria-hidden="true" />
-            <p>
-              <strong>Saved to your account.</strong> Your complaint is stored against your verified
-              citizen account, so only you and the grievance officers can view it.
-            </p>
-          </div>
+          <EvidencePicker
+            items={evidence}
+            onItemsChange={setEvidence}
+            maxBytes={MAX_EVIDENCE_BYTES}
+            maxFiles={MAX_EVIDENCE_FILES}
+            disabled={phase === 'checking'}
+            busy={uploadState.phase === 'uploading'}
+          />
 
-          <div className="info-callout info-callout--soft">
-            <Clock3 size={17} aria-hidden="true" />
-            <p>
-              You will receive a notification whenever the status changes or an officer adds a
-              response.
-            </p>
-          </div>
+          {error && (
+            <div className="form-error" role="alert">
+              <TriangleAlert size={16} aria-hidden="true" /> {error}
+            </div>
+          )}
 
-          <div className="info-callout info-callout--soft">
-            <MapPin size={17} aria-hidden="true" />
-            <p>
-              Include a landmark, ward number, or street name so the field team can locate the
-              issue quickly.
-            </p>
+          <div className="form-actions">
+            <Link to="/user" className="btn btn-secondary">
+              {t('common.cancel')}
+            </Link>
+            <button type="submit" className="btn btn-primary" disabled={phase === 'checking'}>
+              {phase === 'checking' ? (
+                <>
+                  <Loader2 size={16} className="spin" aria-hidden="true" /> {t('form.checking')}
+                </>
+              ) : (
+                <>
+                  <ArrowRight size={16} aria-hidden="true" /> {t('form.review')}
+                </>
+              )}
+            </button>
           </div>
-        </aside>
-      </div>
+        </div>
+      </form>
+
+      <VoiceComplaintModal
+        open={voiceOpen}
+        onClose={() => setVoiceOpen(false)}
+        actionLabelKey="voice.useInForm"
+        onUseTranscript={(transcript) =>
+          setForm((current) => ({
+            ...current,
+            description: appendTranscript(current.description, transcript),
+          }))
+        }
+      />
     </div>
   )
 }

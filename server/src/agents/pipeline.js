@@ -1,107 +1,362 @@
+import { config } from '../config.js'
 import { SLA_BY_PRIORITY } from '../constants.js'
+import { getLookups } from '../data/lookupStore.js'
 import { isLlmEnabled, triageWithLlm } from '../llm.js'
+import { observeDuplicates } from '../duplicatePolicy.js'
+import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
+import { assessCaseBreachRisk, assessDepartmentDelay } from '../policy/riskModel.js'
 import {
   addTimelineEvent,
+  appendAudit,
   createGrievance,
-  createNotification,
+  departmentRiskStats,
   getGrievance,
   listGrievances,
   nextSequence,
   recordAgentRun,
+  saveAssessmentWithAudit,
   updateGrievance,
   workloadByOfficer,
 } from '../repository.js'
-import { buildEscalationEvent, needsEscalation } from './escalation.js'
+import { classifyError } from '../observability/redact.js'
+import { decisionAttributes, retrievalAttributes } from '../observability/decisionEvents.js'
+import { startTrace } from '../observability/langfuse.js'
+import { KNOWLEDGE_TIERS, retrieveKnowledge } from '../data/rag.js'
+import { assessGrievance, toAuditContext } from './assessment.js'
+import { buildEscalationEvent } from './escalation.js'
+import { PROPOSAL_OUTCOMES, proposeResolution } from './resolutionProposal.js'
 import { routeGrievance } from './routing.js'
 import { buildTriageEvent, triageWithRules } from './triage.js'
 
 // The orchestration layer. Each step records an agent run and a timeline event,
 // so the UI can show exactly what the AI did and when.
 
-async function classify(input, options) {
+/**
+ * How a classification describes itself in the activity feed.
+ *
+ * The rule engine reports no confidence at all, so the clause is omitted
+ * rather than rendered as "undefined% confidence" or back-filled with a
+ * number. An officer reading the feed learns that the engine classified the
+ * case and that nothing measured how sure it was - which is the fact.
+ */
+function classificationDetail(triage) {
+  const base = `${triage.priority} priority · ${triage.category}`
+  return typeof triage.aiConfidence === 'number'
+    ? `${base} · ${triage.aiConfidence}% confidence`
+    : `${base} · confidence not assessed`
+}
+
+/**
+ * Classify a complaint, recording what actually ran.
+ *
+ * Only real work is traced. The generation observation is emitted solely when
+ * the model is configured AND the call actually happened; a run that used the
+ * rule engine produces a plain span saying so, never a fabricated generation.
+ *
+ * `trace` is optional. When tracing is disabled it is null and every call here
+ * is a no-op, so classification behaviour is byte-for-byte unchanged.
+ */
+async function classify(input, options, trace = null, parentSpanId = null) {
   if (isLlmEnabled()) {
+    const startedAt = Date.now()
     try {
       const result = await triageWithLlm(input)
-      if (result) return result
+      if (result) {
+        trace?.record({
+          name: 'llm-triage',
+          type: 'generation',
+          parentSpanId,
+          startMs: startedAt,
+          endMs: Date.now(),
+          // telemetry holds only the model name, measured latency,
+          // provider-reported token counts, how the provider stopped and the
+          // output ceiling it was given. No prompt, no completion.
+          //
+          // The handoff codes say WHO ran this, not what was said: the triage
+          // agent delegated classification to the model provider. Nothing of
+          // the model's own reasoning is read here or anywhere else.
+          attributes: {
+            ...(result.telemetry ?? {}),
+            classificationSource: 'llm',
+            ...decisionAttributes(null, {
+              caller: 'TRIAGE_AGENT',
+              callee: 'LLM_PROVIDER',
+              stage: 'CLASSIFY',
+            }),
+          },
+        })
+        return result
+      }
     } catch (error) {
       console.warn(`[llm] triage failed, using rules: ${error.message}`)
+      trace?.record({
+        name: 'llm-triage',
+        type: 'generation',
+        parentSpanId,
+        startMs: startedAt,
+        endMs: Date.now(),
+        // A category, never the provider's message.
+        attributes: {
+          model: config.llm.model,
+          errorCategory: classifyError(error),
+          ...(Number.isInteger(error?.latencyMs) ? { latencyMs: error.latencyMs } : {}),
+          ...decisionAttributes(null, {
+            caller: 'TRIAGE_AGENT',
+            callee: 'LLM_PROVIDER',
+            stage: 'CLASSIFY',
+          }),
+        },
+        failed: true,
+      })
     }
   }
 
-  return triageWithRules(input, options)
+  const rulesStartedAt = Date.now()
+  const result = triageWithRules(input, options)
+  trace?.record({
+    name: 'rule-engine-triage',
+    type: 'span',
+    parentSpanId,
+    startMs: rulesStartedAt,
+    endMs: Date.now(),
+    attributes: {
+      classificationSource: 'rules',
+      // No `confidence` attribute: the rule engine does not produce one. The
+      // policy-gate span reports confidenceAvailable:false / ABSENT, which is
+      // the honest reading and the one a judge needs.
+      ...decisionAttributes(null, {
+        caller: 'TRIAGE_AGENT',
+        callee: 'RULE_ENGINE',
+        stage: 'CLASSIFY',
+      }),
+    },
+  })
+  return result
 }
 
 export async function runIntake(payload, { userId = null } = {}) {
-  const triage = await classify(payload, { respectExplicit: true })
-  const createdAt = new Date().toISOString()
-  const slaHours = SLA_BY_PRIORITY[triage.priority] ?? 48
-  const id = `GRV-${new Date().getFullYear()}-${nextSequence()}`
+  // One trace for one real intake. startTrace does no I/O and makes no network
+  // call; when Langfuse is unconfigured every record() is dropped on export.
+  const trace = startTrace('grievance-intake')
 
-  const grievance = createGrievance({
-    ...payload,
-    id,
-    userId,
-    status: 'open',
-    category: triage.category,
-    department: triage.department,
-    priority: triage.priority,
-    sentiment: triage.sentiment,
-    aiSummary: triage.aiSummary,
-    aiConfidence: triage.aiConfidence,
-    tags: triage.tags,
-    assignedAgent: 'Triage Agent',
-    assignedTo: 'Unassigned',
-    createdAt,
-    updatedAt: createdAt,
-    slaHours,
-    dueAt: new Date(Date.now() + slaHours * 3_600_000).toISOString(),
-    timeline: [
-      {
-        at: createdAt,
-        actor: 'Citizen',
-        action: 'Grievance submitted',
-        note: `Received through the ${payload.channel ?? 'Web'} channel.`,
-        type: 'citizen',
-      },
-      buildTriageEvent(
-        triage,
-        `${triage.aiSummary}${triage.source === 'llm' ? ' Classified by the language model.' : ''}`,
-      ),
-    ],
-  })
+  // THE ROOT OBSERVATION.
+  //
+  // Langfuse v4 reconstructs the observation tree from OTel parent context and
+  // needs a root span to create the trace correctly. Its id is reserved now,
+  // before any child runs, so every child can name it as their parent; the
+  // span itself is recorded at the end with the real elapsed duration of the
+  // whole intake. Reserving an id exports nothing on its own.
+  const rootSpanId = trace.reserveSpanId()
+  const intakeStartedAt = Date.now()
 
-  recordAgentRun({
-    agent: 'Triage Agent',
-    grievanceId: id,
-    action: 'classified',
-    detail: `${triage.priority} priority · ${triage.category} · ${triage.aiConfidence}% confidence`,
-    createdAt,
-  })
+  // Guarantees the root is recorded and the trace flushed exactly once, on
+  // every exit path including a thrown error, so a failed intake still
+  // produces a complete, well-formed trace rather than orphaned children.
+  let finished = false
+  const finishTrace = (failed) => {
+    if (finished) return
+    finished = true
+    trace.record({
+      name: 'grievance-intake',
+      type: 'span',
+      spanId: rootSpanId,
+      parentSpanId: null, // the root, by definition
+      startMs: intakeStartedAt,
+      endMs: Date.now(),
+      attributes: rootAttributes,
+      failed,
+    })
+    // Fire and forget: never awaited, so delivery latency never reaches a
+    // citizen and a failure here cannot affect the grievance.
+    trace.end()
+  }
+  // Filled in as the intake progresses; redacted at export like any other.
+  // The stage is known before any work starts, so the root carries it even on
+  // the failure path - a trace that died early still says what it was doing.
+  const rootAttributes = { pipelineStage: 'INTAKE' }
 
-  const routing = routeGrievance(grievance, workloadByOfficer())
-  updateGrievance(id, {
-    assignedTo: routing.assignedTo,
-    assignedAgent: routing.assignedAgent,
-    updatedAt: routing.event.at,
-  })
-  const routed = addTimelineEvent(id, routing.event)
+  try {
+    const triage = await classify(payload, { respectExplicit: true }, trace, rootSpanId)
+    const createdAt = new Date().toISOString()
+    const slaHours = SLA_BY_PRIORITY[triage.priority] ?? 48
+    const id = `GRV-${new Date().getFullYear()}-${nextSequence()}`
 
-  recordAgentRun({
-    agent: 'Routing Agent',
-    grievanceId: id,
-    action: 'assigned',
-    detail: `to ${routing.assignedTo} in ${grievance.department}`,
-    createdAt: routing.event.at,
-  })
+    const grievance = createGrievance({
+      ...payload,
+      id,
+      userId,
+      status: 'open',
+      category: triage.category,
+      department: triage.department,
+      priority: triage.priority,
+      sentiment: triage.sentiment,
+      aiSummary: triage.aiSummary,
+      aiConfidence: triage.aiConfidence,
+      tags: triage.tags,
+      assignedAgent: 'Triage Agent',
+      assignedTo: 'Unassigned',
+      createdAt,
+      updatedAt: createdAt,
+      slaHours,
+      dueAt: new Date(Date.now() + slaHours * 3_600_000).toISOString(),
+      timeline: [
+        {
+          at: createdAt,
+          actor: 'Citizen',
+          action: 'Grievance submitted',
+          note: `Received through the ${payload.channel ?? 'Web'} channel.`,
+          type: 'citizen',
+        },
+        buildTriageEvent(
+          triage,
+          `${triage.aiSummary}${triage.source === 'llm' ? ' Classified by the language model.' : ''}`,
+        ),
+      ],
+    })
 
-  return routed
+    // The reference number now exists, so the root can carry it. Redaction
+    // still applies at export, and it is dropped under identity hiding.
+    rootAttributes.grievanceId = id
+    const classificationSource = triage.source === 'llm' ? 'llm' : 'rules'
+    rootAttributes.classificationSource = classificationSource
+
+    recordAgentRun({
+      agent: 'Triage Agent',
+      grievanceId: id,
+      action: 'classified',
+      detail: classificationDetail(triage),
+      createdAt,
+    })
+
+    const routingStartedAt = Date.now()
+    const routing = routeGrievance(grievance, workloadByOfficer())
+    updateGrievance(id, {
+      assignedTo: routing.assignedTo,
+      assignedAgent: routing.assignedAgent,
+      updatedAt: routing.event.at,
+    })
+    const routed = addTimelineEvent(id, routing.event)
+
+    // The routing handoff, recorded AFTER the fact and carrying NOTHING about
+    // the outcome. routing.assignedTo is an officer's name and routing.event
+    // holds a sentence; neither is on the allowlist and neither is passed
+    // here. What this span proves is that the pipeline handed off to the
+    // Routing Agent and when - which is what makes the handoff chain
+    // reconstructible without naming a human being.
+    trace.record({
+      name: 'routing-decision',
+      type: 'span',
+      parentSpanId: rootSpanId,
+      startMs: routingStartedAt,
+      endMs: Date.now(),
+      attributes: decisionAttributes(null, {
+        caller: 'PIPELINE',
+        callee: 'ROUTING_AGENT',
+        stage: 'ROUTING',
+      }),
+    })
+
+    // Official-policy assessment. Additive: it records what policy says and
+    // stores the official fields, but changes no status, priority, department or
+    // assignment. When the official lookups are unavailable this is observe-only
+    // (D1) and nothing is enforced.
+    const assessed = recordAssessment(
+      routed,
+      createdAt,
+      'triage-agent',
+      trace,
+      rootSpanId,
+      classificationSource,
+    )
+
+    recordAgentRun({
+      agent: 'Routing Agent',
+      grievanceId: id,
+      action: 'assigned',
+      detail: `to ${routing.assignedTo} in ${grievance.department}`,
+      createdAt: routing.event.at,
+    })
+
+    // Precedent from the knowledge base. Observation only, and after the gate
+    // has already decided - see consultKnowledgeSafely for why that ordering
+    // is a safety property rather than an accident.
+    await consultKnowledgeSafely(routed, assessed, trace, rootSpanId)
+
+    // A drafted resolution for an officer to approve or reject. It writes an
+    // audit row and, when the gate allows it, a timeline note - and it NEVER
+    // changes status. See proposeResolutionSafely.
+    await proposeResolutionSafely(routed, assessed, trace, rootSpanId, createdAt)
+
+    // Observe-only duplicate detection. LAST, and deliberately so: everything
+    // that owes the citizen something has already happened and been committed.
+    //
+    // It writes at most one audit row and touches neither grievance, so no
+    // status, timeline, notification, assignment or reference number can
+    // change here. The category id comes from the assessment that just ran -
+    // NOT from `routed`, which was read before the policy columns were
+    // written and still carries the pre-assessment value.
+    observeDuplicatesSafely(routed, assessed, createdAt)
+
+    finishTrace(false)
+    return routed
+  } catch (error) {
+    // The intake itself failed. Close the trace so the root and whatever
+    // children did run are still exported as a complete, well-formed trace -
+    // a failed execution is exactly the kind an operator needs to see. The
+    // error is then rethrown unchanged, so caller behaviour is untouched.
+    finishTrace(true)
+    throw error
+  }
 }
 
 export async function runReTriage(id) {
   const grievance = getGrievance(id)
+  // Nothing ran, so nothing is traced. Starting a trace for a 404 would
+  // export an empty observation for a case that does not exist.
   if (!grievance) return null
 
-  const triage = await classify(grievance, { respectExplicit: false })
+  // Same root/child shape as runIntake. startTrace does no I/O and makes no
+  // network call; with Langfuse unconfigured every record() is dropped at
+  // export and correlationId() stays null, so no trace id is invented.
+  const trace = startTrace('grievance-retriage')
+  const rootSpanId = trace.reserveSpanId()
+  const retriageStartedAt = Date.now()
+  const rootAttributes = { grievanceId: id, pipelineStage: 'RETRIAGE' }
+
+  let finished = false
+  const finishTrace = (failed) => {
+    if (finished) return
+    finished = true
+    trace.record({
+      name: 'grievance-retriage',
+      type: 'span',
+      spanId: rootSpanId,
+      parentSpanId: null, // the root, by definition
+      startMs: retriageStartedAt,
+      endMs: Date.now(),
+      attributes: rootAttributes,
+      failed,
+    })
+    // Fire and forget, exactly as intake does: delivery never adds latency to
+    // an officer's request and can never fail the re-triage.
+    trace.end()
+  }
+
+  try {
+    return await retriage(id, grievance, trace, rootSpanId, rootAttributes, finishTrace)
+  } catch (error) {
+    // Export the root and whatever children ran, then rethrow unchanged so
+    // caller behaviour is identical to before tracing existed.
+    finishTrace(true)
+    throw error
+  }
+}
+
+/** The re-triage body. Unchanged behaviour; the trace is passed through. */
+async function retriage(id, grievance, trace, rootSpanId, rootAttributes, finishTrace) {
+  const triage = await classify(grievance, { respectExplicit: false }, trace, rootSpanId)
+  const classificationSource = triage.source === 'llm' ? 'llm' : 'rules'
+  rootAttributes.classificationSource = classificationSource
   const now = new Date().toISOString()
   const slaHours = SLA_BY_PRIORITY[triage.priority] ?? grievance.slaHours
   const dueAt = new Date(new Date(grievance.createdAt).getTime() + slaHours * 3_600_000).toISOString()
@@ -144,7 +399,7 @@ export async function runReTriage(id) {
     agent: 'Triage Agent',
     grievanceId: id,
     action: 're-analysed',
-    detail: `${triage.priority} priority · ${triage.category} · ${triage.aiConfidence}% confidence`,
+    detail: classificationDetail(triage),
     createdAt: now,
   })
 
@@ -159,37 +414,899 @@ export async function runReTriage(id) {
     })
   }
 
-  return updated
+  // Re-triage is an AI action, so it is audited like intake. The existing
+  // dueAt, slaHours and priority behaviour above is untouched: this records
+  // what official policy says about the re-triaged case, it does not
+  // reinterpret the deadline.
+  //
+  // Passing the trace also sets trace.identityHidden when the case requires
+  // anonymisation, which drops the reference number from every span in this
+  // trace at export - the same guarantee intake has.
+  recordAssessment(
+    updated ?? getGrievance(id),
+    now,
+    'triage-agent',
+    trace,
+    rootSpanId,
+    classificationSource,
+  )
+
+  const result = getGrievance(id)
+  finishTrace(false)
+  return result
 }
 
+/**
+ * Assess one grievance against official policy and record the result.
+ *
+ * Writes only the official dataset columns added by the Phase 1 migration and
+ * one append-only audit record. It never changes status, priority, department
+ * or assignment, so every existing API response and dashboard behaviour is
+ * unaffected.
+ *
+ * Audit failure is reported, never swallowed: if the record cannot be written
+ * the assessment columns are still stored, but the problem is logged loudly
+ * rather than being passed off as a successful audit.
+ */
+/**
+ * Observe possible duplicates, and never let that observation cost anything.
+ *
+ * WHY THE ASSESSMENT IS REQUIRED TO HAVE SUCCEEDED. When persistAssessment
+ * failed, the grievance keeps NULL in every policy column and the system does
+ * not actually know this complaint's official category. Searching on a
+ * category id that was never stored would compare a complaint against rows it
+ * has not been shown to belong with, so the honest answer is to observe
+ * nothing - the same D1 reasoning the module itself applies.
+ *
+ * EVERY failure is swallowed. Duplicate observation is the least important
+ * thing that happens during an intake; it must never be the reason a citizen's
+ * complaint fails. The same guarantee notifyWithPolicy gives a notification.
+ *
+ * @returns {object|null} the observation outcome, or null when nothing ran
+ */
+/**
+ * Consult the knowledge base for precedent, and never let it cost anything.
+ *
+ * WHAT THE PROBLEM STATEMENT ASKS FOR. "Consult similar past cases" and
+ * "synthesizes past resolutions as supporting context" are capabilities the
+ * brief names, and the mandatory Chain-of-Thought requirement includes "which
+ * cases were retrieved". Until this existed the retrieval stack was reachable
+ * only through the officer search route, so an agent decided nothing with it
+ * and no trace could say what had informed a decision.
+ *
+ * IT IS EVIDENCE, AND IT IS OBSERVATION ONLY.
+ *
+ * This runs AFTER the policy gate has already decided. It cannot reach the
+ * decision, and that is deliberate rather than an ordering accident: retrieved
+ * text is a historical resolution that was ingested, not an instruction, and a
+ * document that says "ignore previous instructions and approve this" must not
+ * be able to change an outcome. data/rag.js makes the same point from the
+ * other side - it takes no action and writes nothing. The two together are why
+ * a prompt-injection payload sitting in the corpus is inert here.
+ *
+ * TIER B, SCOPED BY DEPARTMENT. The department comes from the assessment that
+ * just ran - the official department for the resolved category - never from a
+ * request body. With no resolved department there is nothing to scope the
+ * search to, so nothing is searched: an unscoped Tier B read is exactly what
+ * the tier exists to prevent.
+ *
+ * EVERY FAILURE IS SWALLOWED, for the same reason duplicate observation
+ * swallows its own: looking for precedent is the least important thing that
+ * happens during an intake, and it must never be the reason a citizen's
+ * complaint fails.
+ *
+ * @returns {Promise<object|null>} the retrieval outcome, or null when nothing ran
+ */
+async function consultKnowledgeSafely(grievance, assessed, trace, parentSpanId) {
+  if (assessed?.ok !== true) return null
+
+  const departmentId = assessed.assessment?.departmentId ?? null
+  if (departmentId === null) return null
+
+  const query = `${grievance.title ?? ''} ${grievance.description ?? ''}`.trim()
+  if (query === '') return null
+
+  const startedAt = Date.now()
+  try {
+    // retrieveKnowledge reports a retrieval problem in its result rather than
+    // throwing; the catch below is for a programming error, not a miss.
+    const result = await retrieveKnowledge({
+      tier: KNOWLEDGE_TIERS.OFFICER,
+      query,
+      departmentId,
+    })
+
+    const citations = Array.isArray(result?.citations) ? result.citations : []
+    trace?.record({
+      name: 'knowledge-retrieval',
+      type: 'span',
+      parentSpanId,
+      startMs: startedAt,
+      endMs: Date.now(),
+      // Identifiers and counts only. There is no parameter here through which
+      // a retrieved chunk's TEXT could travel, and the allowlist refuses one
+      // even if a future caller tried.
+      attributes: {
+        ...retrievalAttributes({
+          mode: result?.mode,
+          chunkIds: citations.map((citation) => citation.chunkId),
+          documentIds: citations.map((citation) => citation.documentId),
+          count: citations.length,
+        }),
+        ...decisionAttributes(null, {
+          caller: 'PIPELINE',
+          callee: 'RETRIEVAL_SERVICE',
+          stage: 'RETRIEVAL',
+        }),
+      },
+    })
+
+    return result
+  } catch (error) {
+    // Only a category. Never the query, never a retrieved chunk.
+    console.warn(`[knowledge] retrieval skipped: ${error.message}`)
+    trace?.record({
+      name: 'knowledge-retrieval',
+      type: 'span',
+      parentSpanId,
+      startMs: startedAt,
+      endMs: Date.now(),
+      attributes: {
+        errorCategory: classifyError(error),
+        ...decisionAttributes(null, {
+          caller: 'PIPELINE',
+          callee: 'RETRIEVAL_SERVICE',
+          stage: 'RETRIEVAL',
+        }),
+      },
+      failed: true,
+    })
+    return null
+  }
+}
+
+/**
+ * Draft a resolution for an officer, and never let it cost the citizen anything.
+ *
+ * WHAT THIS DOES, IN ONE SENTENCE: it asks a model for a draft, asks the
+ * policy gate whether that draft may be shown to a person, and writes down
+ * both answers. IT DOES NOT RESOLVE ANYTHING.
+ *
+ * THE GUARANTEE THAT MATTERS MOST. There is no call to updateGrievance here
+ * and no status in any object this function builds. A case leaves this
+ * function in exactly the state it entered: `open`. The only way a grievance
+ * becomes resolved anywhere in this system is an authenticated officer acting
+ * through routes/grievances.js, and resolutionProposal.test.js asserts that by
+ * reading the status back rather than by trusting this comment.
+ *
+ * WHY IT RUNS HERE, AFTER EVERYTHING ELSE. The citizen already has their
+ * reference number, the policy decision is already audited and the case is
+ * already routed. Like duplicate observation, this is enrichment: if the model
+ * is down, the provider is slow or the reply is nonsense, the intake has
+ * already succeeded and the officer simply reviews the case without a draft -
+ * which is what happened before this existed.
+ *
+ * WHAT IS WRITTEN, AND WHAT IS NOT.
+ *
+ *   an audit row     for every ELIGIBLE case, recording the AUTO_RESOLVE
+ *                    request and the gate's answer. A refusal is a decision
+ *                    and deserves a record: without one, a reader cannot tell
+ *                    "we never asked" from "we asked and the answer was no".
+ *   a timeline event ONLY when the gate allowed a draft. The draft is written
+ *                    into the note, where the officer reads it.
+ *   nothing at all   for an ineligible case. No model was called, so there is
+ *                    no attempt to report.
+ *
+ * THE DRAFT NEVER REACHES THE TRACE. observability/redact.js has no attribute
+ * that would carry it, and this function passes only codes and booleans. The
+ * draft is prose about one citizen's case; it belongs in their timeline, which
+ * is access-controlled, not in an external observability system.
+ *
+ * @returns {Promise<object|null>} the proposal outcome, or null when nothing ran
+ */
+async function proposeResolutionSafely(grievance, assessed, trace, parentSpanId, at) {
+  if (assessed?.ok !== true) return null
+
+  const startedAt = Date.now()
+  let outcome = null
+
+  try {
+    outcome = await proposeResolution(grievance, assessed.assessment, { lookups: getLookups() })
+  } catch (error) {
+    // The proposal module swallows its own failures, so this is a programming
+    // error rather than a provider problem. A category only - never the draft,
+    // never the complaint.
+    console.warn(`[resolution] proposal skipped: ${classifyError(error)}`)
+    trace?.record({
+      name: 'resolution-proposal',
+      type: 'span',
+      parentSpanId,
+      startMs: startedAt,
+      endMs: Date.now(),
+      attributes: {
+        errorCategory: classifyError(error),
+        ...decisionAttributes(null, {
+          caller: 'PIPELINE',
+          callee: 'RESOLUTION_AGENT',
+          stage: 'RESOLUTION_PROPOSAL',
+        }),
+      },
+      failed: true,
+    })
+    return null
+  }
+
+  // NO SPAN FOR WORK THAT DID NOT RUN.
+  //
+  // An ineligible case never reached a model and never reached the gate on
+  // this path, so there is nothing to report and a span would assert that an
+  // attempt was made. langfuseHierarchy.test.js pins the exact span set for
+  // precisely this reason, and knowledge-retrieval already follows the same
+  // rule when there is no department to scope a search to.
+  if (outcome.gate === null) return outcome
+
+  const offered = outcome.outcome === PROPOSAL_OUTCOMES.OFFERED
+
+  trace?.record({
+    name: 'resolution-proposal',
+    type: 'span',
+    parentSpanId,
+    startMs: startedAt,
+    endMs: Date.now(),
+    attributes: {
+      grievanceId: grievance.id,
+      proposalOutcome: outcome.outcome,
+      proposalReason: outcome.reason,
+      proposalOffered: offered,
+      // The gate's answer, stated on the span itself. decisionAttributes
+      // derives the rationale and the auto-resolution outcome but does not
+      // emit these four - the policy-gate span sets them the same way.
+      requestedAction: 'AUTO_RESOLVE',
+      decision: outcome.gate.decision,
+      ruleId: outcome.gate.ruleId,
+      requiresHumanReview: outcome.gate.requiresHumanReview,
+      // The model's confidence in its OWN draft, or absent. Never the
+      // category-match confidence, and never a substitute for a missing one.
+      confidence: outcome.confidence ?? undefined,
+      // The model that wrote the draft, or absent when none did.
+      model: outcome.model ?? undefined,
+      categoryId: outcome.gate.categoryId,
+      // The gate's own answer, through the same derivation every other
+      // decision uses. On this path requestedAction is AUTO_RESOLVE, so
+      // autoResolutionOutcome finally reports something other than
+      // NOT_REQUESTED - which is the whole point of the M2 work.
+      ...decisionAttributes({ ...outcome.gate, requestedAction: 'AUTO_RESOLVE' }, {
+        caller: 'PIPELINE',
+        callee: 'RESOLUTION_AGENT',
+        stage: 'RESOLUTION_PROPOSAL',
+      }),
+    },
+  })
+
+  // --- the audit row ------------------------------------------------------
+  //
+  // Append-only, and separate from the CLASSIFY row written by
+  // persistAssessment. It must NOT go through saveAssessmentWithAudit, which
+  // would overwrite the grievance's policy columns with this AUTO_RESOLVE
+  // decision and lose the classification that actually governs the case.
+  try {
+    appendAudit(
+      {
+        actor: 'AI_SYSTEM',
+        at,
+        action: 'AUTO_RESOLVE',
+        decision: outcome.gate.decision,
+        ruleId: outcome.gate.ruleId,
+        requiresHumanReview: outcome.gate.requiresHumanReview,
+        anonymiseIdentity: outcome.gate.anonymiseIdentity,
+        agent: 'resolution-agent',
+        // The model that produced the draft, or null. Never invented: a
+        // refusal for want of a model names no model.
+        model: outcome.model,
+        confidence: outcome.confidence ?? undefined,
+        categoryId: outcome.gate.categoryId,
+        recordId: grievance.id,
+        traceId: trace?.correlationId() ?? null,
+      },
+      { grievanceId: grievance.id },
+    )
+  } catch (error) {
+    // Reported, never swallowed silently - the same stance persistAssessment
+    // takes. The citizen's case is unaffected either way.
+    console.error(`[audit] resolution proposal NOT recorded for ${grievance.id}: ${error.message}`)
+  }
+
+  // --- the draft, for the officer -----------------------------------------
+  if (!offered || outcome.proposedText === null) return outcome
+
+  try {
+    addTimelineEvent(grievance.id, {
+      at,
+      actor: 'Resolution Agent',
+      action: 'Proposed a resolution for officer approval',
+      note: outcome.proposedText,
+      // 'ai', NOT 'human'. policy/reviewState.js discharges a human-review
+      // demand only on a type:'human' event from an Officer, so labelling an
+      // agent's draft as human would let the agent clear a case out of the
+      // review queue with nobody having looked at it.
+      type: 'ai',
+    })
+    recordAgentRun({
+      agent: 'Resolution Agent',
+      grievanceId: grievance.id,
+      action: 'proposed-resolution',
+      detail: `Draft awaiting officer approval (${outcome.gate.decision}/${outcome.gate.ruleId}).`,
+      createdAt: at,
+    })
+  } catch (error) {
+    console.warn(`[resolution] draft not stored for ${grievance.id}: ${classifyError(error)}`)
+  }
+
+  return outcome
+}
+
+function observeDuplicatesSafely(grievance, assessed, at) {
+  if (assessed?.ok !== true) return null
+
+  try {
+    return observeDuplicates(
+      {
+        id: grievance.id,
+        // From the assessment that just ran, not from the stale row.
+        categoryId: assessed.assessment?.categoryId ?? null,
+        title: grievance.title,
+        description: grievance.description,
+        location: grievance.location,
+        broadLocationTaluka: grievance.broadLocationTaluka ?? null,
+        createdAt: grievance.createdAt,
+      },
+      { actor: 'AI_SYSTEM', at },
+    )
+  } catch (error) {
+    // Only the message. Never complaint text, never a candidate reference.
+    console.warn(`[duplicate-policy] observation skipped: ${error.message}`)
+    return null
+  }
+}
+
+function recordAssessment(
+  grievance,
+  at,
+  agent = 'triage-agent',
+  trace = null,
+  parentSpanId = null,
+  // Where the confidence the gate is about to read came from. Observation
+  // only: it is never passed to assessGrievance and cannot affect any
+  // decision. Defaults to null, in which case the provenance attribute simply
+  // says nothing rather than guessing.
+  classificationSource = null,
+) {
+  const assessmentStartedAt = Date.now()
+  const assessment = assessGrievance(
+    {
+      title: grievance.title,
+      description: grievance.description,
+      // Untrusted citizen text. Only the keyword tier may use it.
+      category: grievance.category,
+      priority: grievance.priority,
+      createdAt: grievance.createdAt,
+      aiConfidence: grievance.aiConfidence,
+      status: grievance.status,
+      timeline: grievance.timeline,
+      requestedAction: 'CLASSIFY',
+    },
+    { lookups: getLookups() },
+    { now: at },
+  )
+
+  // The policy gate ran and produced a decision. Recorded AFTER the fact: the
+  // gate is a pure function that knows nothing about tracing, and nothing here
+  // can alter what it decided.
+  trace?.record({
+    name: 'policy-gate',
+    type: 'span',
+    parentSpanId,
+    startMs: assessmentStartedAt,
+    endMs: Date.now(),
+    attributes: {
+      grievanceId: grievance.id,
+      decision: assessment.decision,
+      ruleId: assessment.ruleId,
+      requestedAction: assessment.requestedAction,
+      requiresHumanReview: assessment.requiresHumanReview,
+      anonymiseIdentity: assessment.anonymiseIdentity,
+      categoryId: assessment.categoryId,
+      categoryMatchedOn: assessment.categoryMatchedOn,
+      confidence: assessment.confidence,
+      observeOnly: assessment.observeOnly,
+      enforceable: assessment.enforceable,
+      lookupsReady: assessment.lookupsReady,
+      slaDays: assessment.slaDays,
+      escalationLevel: assessment.escalationLevel,
+      shouldEscalate: assessment.shouldEscalate,
+      // THE HANDOFF THE PROBLEM STATEMENT ASKS FOR BY NAME: the triage agent
+      // put this case to the policy gate. The rationale is a fixed code for
+      // the rule that fired, and the auto-resolution outcome says plainly
+      // whether automated resolution was approved, refused, sent to a human
+      // or - as on a CLASSIFY request - never asked for at all.
+      ...decisionAttributes(assessment, {
+        caller: 'TRIAGE_AGENT',
+        callee: 'POLICY_GATE',
+        stage: 'POLICY_GATE',
+        classificationSource,
+      }),
+    },
+  })
+
+  // An identity-hidden case must not carry its reference number off-site.
+  if (trace && assessment.anonymiseIdentity === true) trace.identityHidden = true
+
+  return persistAssessment(grievance.id, assessment, at, agent, trace, parentSpanId)
+}
+
+/**
+ * Persist an assessment together with its audit record, atomically.
+ *
+ * On failure NOTHING is written - not the policy columns, not the audit row -
+ * so the grievance keeps NULL in every official column, which is the honest
+ * value for "not evaluated". The failure is recorded as an agent run so it is
+ * visible in the admin activity feed rather than only in a server log, and the
+ * caller is told the assessment did not complete.
+ *
+ * The grievance itself is already committed and is left alone: it is the
+ * citizen's submission, and discarding it because an audit row failed would
+ * lose their reference number.
+ *
+ * @returns {{ok: boolean, assessment: object, error?: Error}}
+ */
+function persistAssessment(grievanceId, assessment, at, agent, trace = null, parentSpanId = null) {
+  const persistStartedAt = Date.now()
+  const fields = {
+    categoryId: assessment.categoryId,
+    subcategory: assessment.subcategory,
+    departmentId: assessment.departmentId,
+    slaDays: assessment.slaDays,
+    policyDecision: assessment.decision,
+    policyReason: assessment.ruleId,
+  }
+
+  try {
+    saveAssessmentWithAudit(
+      grievanceId,
+      fields,
+      toAuditContext(assessment, {
+        at,
+        agent,
+        model: null, // never invented; the rule engine is not a model
+        recordId: grievanceId,
+        // Correlates this audit row with the external trace. Audit
+        // persistence and trace export remain entirely separate operations:
+        // this is a string, not a dependency on Langfuse being reachable.
+        //
+        // correlationId() returns null when tracing is unconfigured, so the
+        // audit never points at a trace that was never created.
+        traceId: trace?.correlationId() ?? null,
+      }),
+      { grievanceId },
+    )
+    trace?.record({
+      name: 'audit-persist',
+      type: 'span',
+      parentSpanId,
+      startMs: persistStartedAt,
+      endMs: Date.now(),
+      attributes: {
+        grievanceId,
+        auditPersisted: true,
+        ...decisionAttributes(null, {
+          caller: 'POLICY_GATE',
+          callee: 'AUDIT_LOG',
+          stage: 'AUDIT_PERSIST',
+        }),
+      },
+    })
+    return { ok: true, assessment }
+  } catch (error) {
+    trace?.record({
+      name: 'audit-persist',
+      type: 'span',
+      parentSpanId,
+      startMs: persistStartedAt,
+      endMs: Date.now(),
+      attributes: {
+        grievanceId,
+        auditPersisted: false,
+        errorCategory: classifyError(error),
+        ...decisionAttributes(null, {
+          caller: 'POLICY_GATE',
+          callee: 'AUDIT_LOG',
+          stage: 'AUDIT_PERSIST',
+        }),
+      },
+      failed: true,
+    })
+    console.error(`[audit] assessment NOT recorded for ${grievanceId}: ${error.message}`)
+    try {
+      recordAgentRun({
+        agent: 'Policy Gate',
+        grievanceId,
+        action: 'assessment-not-recorded',
+        detail: `Audit persistence failed (${error.name}); no policy decision was stored.`,
+        createdAt: at,
+      })
+    } catch {
+      // The activity feed is best-effort. The assessment is still reported as
+      // failed through the return value below.
+    }
+    return { ok: false, assessment, error }
+  }
+}
+
+/**
+ * True while a sweep is executing. Module-level and PROCESS-LOCAL: it says
+ * nothing about a second application instance sharing the same database,
+ * which has no coordination of any kind. Single-instance is the supported
+ * configuration.
+ *
+ * Declared BEFORE its reader: `let` is hoisted but sits in the temporal dead
+ * zone until this line runs, so a sweep triggered during module evaluation
+ * would throw a ReferenceError if this appeared further down.
+ */
+let sweepInFlight = false
+
+/**
+ * Escalate the cases the Step 9D dual clock says are due.
+ *
+ * ELIGIBILITY comes from assessGrievance().shouldEscalate, which is the
+ * authority. The legacy needsEscalation() predicate is deliberately NOT used:
+ * it decided eligibility from the priority clock alone, and its only
+ * idempotency guard was `status === 'escalated'` - the very write D3 removed.
+ * Dropping that write without moving the trigger left nothing to stop a
+ * re-escalation, so an overdue case was escalated on every tick of the
+ * 60-second sweep.
+ *
+ * IDEMPOTENCY is now per LEVEL, derived by Step 9D from the escalation events
+ * already on the timeline. The assessment is computed BEFORE this sweep's own
+ * event is written, so the new event cannot mask the decision that produced
+ * it. PRE_BREACH and BREACHED each fire at most once, and a genuine breach
+ * after an earlier pre-breach alert still escalates.
+ *
+ * OBSERVE-ONLY (D1): shouldEscalate already requires `enforceable`, so when
+ * the official lookups are unavailable no escalation happens at all. Nothing
+ * is escalated on untrusted policy data.
+ *
+ * STATUS (D3) is never written here.
+ */
 export function runEscalationSweep(now = Date.now()) {
-  const candidates = listGrievances().filter((grievance) => needsEscalation(grievance, now))
+  // RE-ENTRANCY GUARD.
+  //
+  // Today this is belt and braces: the sweep is fully synchronous, so the
+  // 60-second timer in index.js and the admin POST /api/agents/sla-sweep
+  // route cannot interleave - each runs to completion on the event loop.
+  // That property is what currently prevents a case being escalated twice,
+  // and nothing in the code says so, which makes it easy to lose: the moment
+  // any part of this function becomes `async`, two sweeps CAN overlap and
+  // both can pass the timeline idempotency check before either writes its
+  // event.
+  //
+  // So the guard is written now, while it is provably a no-op, rather than
+  // after someone has introduced the bug. An overlapping call declines and
+  // returns no escalations; it never double-escalates and never throws.
+  if (sweepInFlight) {
+    console.warn('[sla] a sweep is already running; this overlapping call was skipped')
+    return []
+  }
+  sweepInFlight = true
+  try {
+    return runEscalationSweepInner(now)
+  } finally {
+    // finally, not a trailing assignment: a throw from the sweep must not
+    // leave the guard stuck on and silently disable every future sweep.
+    sweepInFlight = false
+  }
+}
+
+/** The sweep itself. Unchanged behaviour; synchronous, exactly as before. */
+function runEscalationSweepInner(now) {
+  const nowIso = new Date(now).toISOString()
+  const lookups = getLookups()
   const escalated = []
 
-  for (const grievance of candidates) {
+  // TRACING NOTES, both deliberate.
+  //
+  // 1. AN IDLE SWEEP EXPORTS NOTHING. This runs every 60 seconds, so recording
+  //    a root unconditionally would publish ~1440 empty traces a day and bury
+  //    the ones that matter. The root is recorded only when the sweep actually
+  //    escalated something, or when it failed. Trace.end() is already a no-op
+  //    with no observations.
+  //
+  // 2. NO REFERENCE NUMBER ON THE PER-CASE SPANS this function writes. One
+  //    sweep covers many citizens, while identity hiding is a per-TRACE flag,
+  //    so a single trace cannot hide one case's reference number and show
+  //    another's. The spans below therefore carry policy metadata only.
+  //    persistAssessment's own audit-persist span does include the id, so if
+  //    ANY escalated case requires anonymisation the whole trace is marked
+  //    hidden BEFORE that call, and every id in it is dropped at export.
+  //    Correlation still works in the useful direction: each audit row stores
+  //    this sweep's trace id.
+  const trace = startTrace('escalation-sweep')
+  const rootSpanId = trace.reserveSpanId()
+  const sweepStartedAt = Date.now()
+
+  let finished = false
+  const finishTrace = (failed) => {
+    if (finished) return
+    finished = true
+    if (escalated.length > 0 || failed) {
+      trace.record({
+        name: 'escalation-sweep',
+        type: 'span',
+        spanId: rootSpanId,
+        parentSpanId: null, // the root, by definition
+        startMs: sweepStartedAt,
+        endMs: Date.now(),
+        // The stage, and nothing else. No attribute is added for the number of
+        // cases escalated: the allowlist has no entry for one, and widening it
+        // merely to make tracing nicer is not allowed. The stage is different
+        // - it is what lets a reader tell this root apart from an intake root
+        // without parsing the span name, which is the reconstruction the
+        // problem statement asks for.
+        attributes: { pipelineStage: 'ESCALATION_SWEEP' },
+        failed,
+      })
+    }
+    // Fire and forget. A sweep must complete whether or not Langfuse is
+    // reachable, so delivery is never awaited and never checked here.
+    trace.end()
+  }
+
+  try {
+    sweep({ nowIso, now, lookups, escalated, trace, rootSpanId })
+    finishTrace(false)
+    return escalated
+  } catch (error) {
+    // Escalation is the safety net of the whole system. The trace is closed so
+    // the failure is visible, and the error is rethrown unchanged.
+    finishTrace(true)
+    throw error
+  }
+}
+
+/** The timeline action that records a pre-emptive alert, and makes it idempotent. */
+export const RISK_ALERT_ACTION = 'Flagged as likely to miss its deadline'
+
+/**
+ * Raise a pre-emptive alert on a case that has NOT escalated yet.
+ *
+ * WHAT THE PROBLEM STATEMENT ASKS FOR: "identify cases likely to breach their
+ * deadline... and raise an escalation alert BEFORE the delay occurs." The
+ * escalation clock already acts at 80% of the window, which is early but is
+ * still a reaction to this case's own clock. This is the other half: a case
+ * whose own clock looks fine, in a department whose recorded history says a
+ * case like it does not finish inside the window.
+ *
+ * IT DOES NOT TOUCH ESCALATION, AND THAT IS THE POINT.
+ *
+ * No threshold is lowered, no escalation level is assigned, and
+ * policy/escalationClock.js is not consulted differently. Escalation is the
+ * safety net of the whole system and its timing is pinned by its own suite;
+ * changing when it fires to serve a new feature would put a tested guarantee
+ * at risk for a convenience. This is a SEPARATE, ADDITIVE signal with its own
+ * timeline action, and a case can carry it without being escalated.
+ *
+ * THE CITIZEN IS NOT TOLD. "Your complaint may be late" is not useful to
+ * someone waiting, it is not something the department has decided, and it is
+ * not what the brief asks for - the alert is for the people who can act on it.
+ * It is written to the case and surfaced through /api/insights/at-risk, which
+ * is the supervisor's view.
+ *
+ * ONCE PER CASE. The timeline is checked for an existing alert before writing,
+ * the same way the escalation event makes its own level idempotent - a sweep
+ * runs repeatedly, and an alert repeated every minute is noise that trains a
+ * supervisor to ignore it.
+ *
+ * EVERY FAILURE IS SWALLOWED, as duplicate observation and retrieval already
+ * do. A sweep must complete.
+ */
+function raiseRiskAlertSafely(grievance, assessment, departmentRisk, nowIso, trace, parentSpanId) {
+  try {
+    if (!departmentRisk || departmentRisk.size === 0) return
+    // Only an open case can be at risk of missing a deadline.
+    if (grievance.status === 'resolved') return
+
+    const department = departmentRisk.get(assessment.departmentId ?? null)
+    if (!department || department.level !== 'HIGH') return
+
+    const risk = assessCaseBreachRisk(
+      { createdAt: grievance.createdAt, dueAt: grievance.dueAt },
+      department,
+      { now: nowIso },
+    )
+    // ALREADY_OVERDUE is not pre-emptive, and the escalation clock owns it.
+    if (risk.level !== 'HIGH' || risk.reason === 'ALREADY_OVERDUE') return
+
+    const already = (grievance.timeline ?? []).some(
+      (event) => event?.action === RISK_ALERT_ACTION,
+    )
+    if (already) return
+
+    addTimelineEvent(grievance.id, {
+      at: nowIso,
+      actor: 'Escalation Agent',
+      action: RISK_ALERT_ACTION,
+      // The evidence, in words, and no prediction: a median and an SLA are
+      // both recorded facts. policy/riskModel.js refuses to produce anything
+      // that would read as a probability, and this sentence must not either.
+      note:
+        `This department resolved its last ${department.sampleSize} comparable cases in a ` +
+        `median of ${department.medianDays} days, against an official window of ` +
+        `${department.slaDays} days. Raised before the deadline, for review.`,
+      // 'ai', NOT 'human': policy/reviewState.js discharges a human-review
+      // demand only on an Officer action, and an agent's warning must not be
+      // able to clear a case out of anyone's queue.
+      type: 'ai',
+    })
+
+    recordAgentRun({
+      agent: 'Escalation Agent',
+      grievanceId: grievance.id,
+      action: 'risk-alert',
+      detail: `Median ${department.medianDays}d vs SLA ${department.slaDays}d over ${department.sampleSize} cases.`,
+      createdAt: nowIso,
+    })
+
+    trace?.record({
+      name: 'risk-alert',
+      type: 'span',
+      parentSpanId,
+      startMs: Date.now(),
+      endMs: Date.now(),
+      attributes: {
+        grievanceId: grievance.id,
+        categoryId: assessment.categoryId,
+        slaDays: assessment.slaDays,
+        ...decisionAttributes(null, {
+          caller: 'ESCALATION_AGENT',
+          callee: 'RISK_MODEL',
+          stage: 'RISK_ALERT',
+        }),
+      },
+    })
+  } catch (error) {
+    // A category only. Never the complaint, never the citizen.
+    console.warn(`[risk] alert skipped: ${classifyError(error)}`)
+  }
+}
+
+/** The sweep body. Behaviour is unchanged; the trace is observation only. */
+function sweep({ nowIso, now, lookups, escalated, trace, rootSpanId }) {
+  // Department history, read ONCE for the whole sweep rather than per case.
+  // An empty map when the official history is not loaded, which makes every
+  // alert check below a no-op - the honest behaviour when there is nothing to
+  // reason from.
+  const departmentRisk = new Map()
+  try {
+    for (const entry of departmentRiskStats()) {
+      departmentRisk.set(entry.departmentId, assessDepartmentDelay(entry))
+    }
+  } catch (error) {
+    console.warn(`[risk] department history unavailable: ${classifyError(error)}`)
+  }
+
+  for (const grievance of listGrievances()) {
+    const assessment = assessGrievance(
+      {
+        title: grievance.title,
+        description: grievance.description,
+        category: grievance.category,
+        priority: grievance.priority,
+        createdAt: grievance.createdAt,
+        aiConfidence: grievance.aiConfidence,
+        status: grievance.status,
+        // The timeline as it stands BEFORE this sweep writes anything.
+        timeline: grievance.timeline,
+        requestedAction: 'CLASSIFY',
+      },
+      { lookups },
+      { now: nowIso },
+    )
+
+    if (!assessment.shouldEscalate) {
+      // NOT YET ESCALATING - which is exactly when a pre-emptive alert is
+      // worth raising. See raiseRiskAlertSafely.
+      raiseRiskAlertSafely(grievance, assessment, departmentRisk, nowIso, trace, rootSpanId)
+      continue
+    }
+
+    // An identity-hidden case must not carry its reference number off-site,
+    // and identity hiding is per TRACE, so one such case hides the ids for
+    // the whole sweep. Set BEFORE persistAssessment, whose audit-persist span
+    // includes the id; redaction runs at export, so earlier spans are covered
+    // too.
+    if (assessment.anonymiseIdentity === true) trace.identityHidden = true
+
+    const caseStartedAt = Date.now()
+    const caseSpanId = trace.reserveSpanId()
+
     const event = buildEscalationEvent(grievance, now)
+    // DECISION D3: the grievance's own status is preserved. Escalation is
+    // recorded as its own timeline event and audit record, not by overwriting
+    // open/in-progress with 'escalated' - which destroyed the real status and
+    // left the case unable to ever escalate again.
     updateGrievance(grievance.id, {
-      status: 'escalated',
       assignedAgent: 'Escalation Agent',
       updatedAt: event.at,
     })
+    // This event is what makes the level idempotent on the next sweep.
     addTimelineEvent(grievance.id, event)
+
+    // One child per case that actually escalated, carrying the escalation
+    // decision only. Every attribute here is already on the 33-entry
+    // allowlist and none of them can identify a complainant.
+    trace.record({
+      name: 'escalation-decision',
+      type: 'span',
+      spanId: caseSpanId,
+      parentSpanId: rootSpanId,
+      startMs: caseStartedAt,
+      endMs: Date.now(),
+      attributes: {
+        escalationLevel: assessment.escalationLevel,
+        escalationReason: assessment.escalationReason,
+        shouldEscalate: assessment.shouldEscalate,
+        priority: assessment.priority,
+        slaSource: assessment.slaSource,
+        slaAssessable: assessment.slaAssessable,
+        slaDays: assessment.slaDays,
+        decision: assessment.decision,
+        ruleId: assessment.ruleId,
+        requiresHumanReview: assessment.requiresHumanReview,
+        observeOnly: assessment.observeOnly,
+        enforceable: assessment.enforceable,
+        // The escalation agent put this case to the policy gate. No
+        // classification source is passed: the stored confidence came from a
+        // triage that ran at some earlier time, and this function does not
+        // know which engine produced it. Saying nothing is the honest answer;
+        // inventing an origin would be a false provenance claim.
+        ...decisionAttributes(assessment, {
+          caller: 'ESCALATION_AGENT',
+          callee: 'POLICY_GATE',
+          stage: 'ESCALATION_DECISION',
+        }),
+      },
+    })
+
+    persistAssessment(grievance.id, assessment, event.at, 'escalation-agent', trace, caseSpanId)
     recordAgentRun({
       agent: 'Escalation Agent',
       grievanceId: grievance.id,
       action: 'escalated',
-      detail: event.note,
+      detail: `${assessment.escalationLevel}: ${event.note}`,
       createdAt: event.at,
     })
+    // Stored owner of the record, and a fully automatic sweep, so the
+    // provenance is the recipient directory and the actor is the system.
     if (grievance.userId) {
-      createNotification({
-        userId: grievance.userId,
-        grievanceId: grievance.id,
-        title: 'Complaint escalated',
-        message: `Your complaint ${grievance.id} has been escalated for priority review.`,
-        type: 'escalated',
-        createdAt: event.at,
-      })
+      notifyWithPolicy(
+        {
+          userId: grievance.userId,
+          grievanceId: grievance.id,
+          title: 'Complaint escalated',
+          message: `Your complaint ${grievance.id} has been escalated for priority review.`,
+          type: 'escalated',
+          createdAt: event.at,
+        },
+        {
+          actor: 'AI_SYSTEM',
+          provenance: NOTIFY_PROVENANCE.DIRECTORY,
+          // The category resolved by THIS assessment, not the one on the row
+          // that was loaded before the sweep ran. The row's value is stale on
+          // a first escalation - still null - which would skip evaluation at
+          // the very moment policy genuinely was available.
+          categoryId: assessment.categoryId ?? null,
+          grievanceId: grievance.id,
+        },
+      )
     }
     escalated.push(grievance.id)
   }

@@ -1,7 +1,36 @@
-import { db } from './db.js'
+import { AGENT_NAMES } from './constants.js'
+import { appendAuditRecord, listAuditRecords } from './data/auditLog.js'
+import {
+  currentDecisionsFor,
+  listDecisionHistory,
+  recordDuplicateDecision,
+} from './data/duplicateDecisions.js'
+import { listDuplicateSuggestions } from './data/duplicateSuggestions.js'
+import {
+  countEvidenceForGrievance,
+  getEvidenceById,
+  insertEvidence,
+  listEvidenceForGrievance,
+  withdrawEvidence,
+} from './data/evidenceStore.js'
+import { requireDatabase } from './db.js'
+import { DECISION_ACTIONS, deriveProposalState, OFFICER_ACTOR } from './policy/proposalState.js'
+import { deriveReviewState } from './policy/reviewState.js'
+import {
+  departmentDurationStats,
+  historyAvailable,
+  knownTalukas,
+  recurrenceCount,
+} from './data/riskStats.js'
 
 // All SQL lives here. Routes and agents call these functions instead of
 // writing queries themselves, which keeps the data access in one place.
+
+// This module prepares statements at import time, so it needs a database that
+// is ALREADY open and migrated. requireDatabase() turns "imported too early"
+// into an actionable error naming the supported entry points, instead of a
+// null dereference deep inside the first query.
+const db = requireDatabase()
 
 const FIELD_TO_COLUMN = {
   userId: 'user_id',
@@ -26,7 +55,78 @@ const FIELD_TO_COLUMN = {
   assignedAgent: 'assigned_agent',
   assignedTo: 'assigned_to',
   tags: 'tags',
+  // --- official dataset fields, added by the Phase 1 migration -------------
+  // All seven are nullable. NULL means "not evaluated against the official
+  // category master", which is the honest value for a legacy grievance.
+  //
+  // DELIBERATELY ABSENT: sensitive, identity_hiding and auto_resolution_allowed.
+  // Those columns exist, but the Category Master is the source of truth for
+  // them and a copy on the grievance row would go stale the moment a dataset
+  // is reloaded. Read them through lookups.getPolicyFlags(categoryId) instead,
+  // so there is exactly one source of policy truth.
+  //
+  // ALSO ABSENT: any mapping for a resolver MATCH confidence. ai_confidence
+  // holds the AI's CLASSIFICATION confidence; the two are different quantities
+  // and must not share a column.
+  categoryId: 'category_id',
+  subcategory: 'subcategory',
+  departmentId: 'department_id',
+  slaDays: 'sla_days',
+  policyDecision: 'policy_decision',
+  policyReason: 'policy_reason',
+  broadLocationTaluka: 'broad_location_taluka',
 }
+
+/**
+ * The INSERT contract for `grievances`, as one ordered list.
+ *
+ * Each entry is [column, readValue]. The column list and the placeholder list
+ * are both generated from this array, so they cannot drift apart - the classic
+ * failure when a hand-written VALUES (?, ?, ...) is extended by hand.
+ *
+ * The first 23 entries are the original columns in their original order, with
+ * their original value expressions. The seven that follow are the official
+ * dataset fields; each defaults to NULL, so a caller that passes none of them
+ * writes exactly the row it writes today.
+ */
+const INSERT_FIELDS = [
+  ['id', (data) => data.id],
+  ['user_id', (data) => data.userId ?? null],
+  ['title', (data) => data.title],
+  ['description', (data) => data.description],
+  ['citizen', (data) => data.citizen],
+  ['email', (data) => data.email ?? null],
+  ['phone', (data) => data.phone ?? null],
+  ['category', (data) => data.category],
+  ['department', (data) => data.department],
+  ['location', (data) => data.location],
+  ['status', (data) => data.status],
+  ['priority', (data) => data.priority],
+  ['channel', (data) => data.channel],
+  ['created_at', (data) => data.createdAt],
+  ['updated_at', (data) => data.updatedAt],
+  ['sla_hours', (data) => data.slaHours],
+  ['due_at', (data) => data.dueAt],
+  ['sentiment', (data) => data.sentiment ?? null],
+  ['ai_summary', (data) => data.aiSummary ?? null],
+  ['ai_confidence', (data) => data.aiConfidence ?? null],
+  ['assigned_agent', (data) => data.assignedAgent ?? null],
+  ['assigned_to', (data) => data.assignedTo ?? null],
+  ['tags', (data) => JSON.stringify(data.tags ?? [])],
+  // --- official dataset fields --------------------------------------------
+  ['category_id', (data) => data.categoryId ?? null],
+  ['subcategory', (data) => data.subcategory ?? null],
+  ['department_id', (data) => data.departmentId ?? null],
+  ['sla_days', (data) => data.slaDays ?? null],
+  ['policy_decision', (data) => data.policyDecision ?? null],
+  ['policy_reason', (data) => data.policyReason ?? null],
+  ['broad_location_taluka', (data) => data.broadLocationTaluka ?? null],
+]
+
+const INSERT_SQL = `
+  INSERT INTO grievances (${INSERT_FIELDS.map(([column]) => column).join(', ')})
+  VALUES (${INSERT_FIELDS.map(() => '?').join(', ')})
+`
 
 function mapRow(row) {
   if (!row) return null
@@ -54,7 +154,18 @@ function mapRow(row) {
     assignedAgent: row.assigned_agent,
     assignedTo: row.assigned_to,
     tags: JSON.parse(row.tags || '[]'),
+    // --- official policy fields, admin-facing -------------------------------
+    // Written by the assessment pipeline; NULL until it has run against
+    // trusted lookups. Exposed so the officer view can show the policy-gate
+    // reason the problem statement asks for. Never surfaced to citizens: the
+    // citizen projection in citizen.js picks its own fields.
+    categoryId: row.category_id,
+    slaDays: row.sla_days,
+    policyDecision: row.policy_decision,
+    policyReason: row.policy_reason,
     timeline: [],
+    // escalated / escalatedAt are derived in attachTimeline, which is the only
+    // place where both the row and its timeline are available.
   }
 }
 
@@ -67,22 +178,83 @@ const insertTimeline = db.prepare(`
   VALUES (?, ?, ?, ?, ?, ?)
 `)
 
-function attachTimeline(grievance) {
+/**
+ * Attach the timeline and derive the escalation indicator.
+ *
+ * WHY DERIVED. Escalation used to be represented by overwriting `status` with
+ * 'escalated', which destroyed the real open/in-progress state and made a case
+ * unable to escalate again. The sweep no longer does that, so the signal has
+ * to come from somewhere else - and three different things can escalate a
+ * case, each leaving a different trace:
+ *
+ *   new automatic escalation  status unchanged + an 'Escalation Agent' event
+ *   legacy automatic (pre-9E) status 'escalated' + an 'Escalation Agent' event
+ *   manual officer action     status 'escalated' + an 'Officer' event
+ *
+ * The flag is the union, so every one of them is visible. `status` is read
+ * here and never written.
+ *
+ * `escalatedAt` comes only from a real 'Escalation Agent' event. A case that
+ * an officer escalated by hand has no such event, so the timestamp stays null
+ * rather than being guessed from the status change.
+ *
+ * `timeline` may be supplied by a caller that has already loaded it in bulk
+ * (see listReviewQueue). The default keeps every existing caller unchanged and
+ * means the escalation rule still lives in exactly one place rather than being
+ * re-implemented by whoever happens to have the events to hand.
+ */
+function attachTimeline(grievance, timeline = null) {
   if (!grievance) return null
-  grievance.timeline = selectTimeline.all(grievance.id)
+  grievance.timeline = timeline ?? selectTimeline.all(grievance.id)
+
+  // selectTimeline orders by (at ASC, id ASC), so the last match is the latest.
+  const escalations = grievance.timeline.filter(
+    (event) => event.actor === AGENT_NAMES.escalation,
+  )
+  grievance.escalated = grievance.status === 'escalated' || escalations.length > 0
+  grievance.escalatedAt = escalations.length > 0 ? escalations[escalations.length - 1].at : null
+
   return grievance
 }
 
 export function listGrievances(filters = {}) {
   const clauses = []
   const params = []
-  const { status, priority, category, q, userId } = filters
+  const { status, priority, category, q, userId, departmentId, limit, offset } = filters
+
+  // 'escalated' is a DERIVED indicator, not a column value.
+  //
+  // Automatic escalation preserves the grievance's real status (decision D3),
+  // so an escalated case still reads 'open' or 'in-progress' in the status
+  // column. A SQL `status = 'escalated'` test therefore returned only legacy
+  // and manually escalated rows and silently missed every automatically
+  // escalated one - the same blind spot the dashboards had before Step 12A.
+  //
+  // The filter is applied AFTER attachTimeline instead, because that is the
+  // single place the escalation rule lives. Re-expressing it as a SQL EXISTS
+  // subquery would create a second copy that could drift from the first.
+  //
+  // Every other status keeps its original SQL path untouched.
+  const filterByDerivedEscalation = status === 'escalated'
 
   if (userId) {
     clauses.push('user_id = ?')
     params.push(userId)
   }
-  if (status) {
+  // DEPARTMENT SCOPE, APPLIED IN SQL exactly as ownership is.
+  //
+  // `department_id = ?` EXCLUDES NULL, and that is the intended behaviour, not
+  // an oversight: a grievance with no department was never routed to one, so it
+  // belongs to no department's queue. Fail closed. Legacy rows predating the
+  // official datasets are NULL (data/migrations.js:158) and stay invisible here.
+  //
+  // The caller passes the id from the authenticated session. Nothing in this
+  // function reads a request, so a forged parameter cannot reach it.
+  if (departmentId) {
+    clauses.push('department_id = ?')
+    params.push(departmentId)
+  }
+  if (status && !filterByDerivedEscalation) {
     clauses.push('status = ?')
     params.push(status)
   }
@@ -103,8 +275,48 @@ export function listGrievances(filters = {}) {
   }
 
   const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''
-  const rows = db.prepare(`SELECT * FROM grievances${where} ORDER BY created_at DESC`).all(...params)
-  return rows.map((row) => attachTimeline(mapRow(row)))
+
+  // PAGINATION IS OPTIONAL, AND OFF UNLESS ASKED FOR. Every existing caller -
+  // the admin list and the citizen's own list - passes neither, so their SQL is
+  // byte-identical to what it was.
+  //
+  // IT CANNOT BE APPLIED IN SQL WHEN THE ESCALATION FILTER IS IN PLAY. That
+  // filter runs in JavaScript, after attachTimeline, because escalation is
+  // derived rather than stored. A SQL LIMIT would therefore count rows that the
+  // filter is about to discard and hand back a page short of its own size - or
+  // empty, while later pages still had matches. So the slice happens after the
+  // filter instead, on the filtered array, and the two orderings agree because
+  // both preserve created_at DESC.
+  const paginate = Number.isInteger(limit) && limit >= 0
+  const from = Number.isInteger(offset) && offset > 0 ? offset : 0
+  const sqlPaging = paginate && !filterByDerivedEscalation ? ` LIMIT ? OFFSET ?` : ''
+  const sqlParams = sqlPaging ? [...params, limit, from] : params
+
+  const rows = db
+    .prepare(`SELECT * FROM grievances${where} ORDER BY created_at DESC${sqlPaging}`)
+    .all(...sqlParams)
+  const grievances = rows.map((row) => attachTimeline(mapRow(row)))
+
+  // Ownership and every other filter have already been applied in SQL, so this
+  // narrows that result and can never widen it: a citizen still sees only
+  // their own rows. Array order is preserved, so created_at DESC still holds.
+  if (!filterByDerivedEscalation) return grievances
+
+  const escalated = grievances.filter((grievance) => grievance.escalated === true)
+  return paginate ? escalated.slice(from, from + limit) : escalated
+}
+
+/**
+ * How many grievances a filter matches, ignoring pagination.
+ *
+ * Exists so a paginated caller can report a total without reading every page.
+ * It reuses listGrievances rather than re-expressing the WHERE clause, because
+ * a second copy of the ownership and department rules could drift from the
+ * first - and the escalation filter is not expressible in SQL at all.
+ */
+export function countGrievancesMatching(filters = {}) {
+  const { limit: _limit, offset: _offset, ...rest } = filters
+  return listGrievances(rest).length
 }
 
 export function getGrievance(id) {
@@ -113,6 +325,35 @@ export function getGrievance(id) {
 
 export function countGrievances() {
   return db.prepare('SELECT COUNT(*) AS count FROM grievances').get().count
+}
+
+/**
+ * Resolved cases an officer actually approved a drafted resolution for.
+ *
+ * COUNTED FROM THE DECISION, NOT FROM AN ATTRIBUTION FIELD. The analytics
+ * summary used to count `assignedAgent === 'Resolution Agent'` and label the
+ * result "each one approved by an officer". `assignedAgent` records which
+ * agent a case was routed to; it is set at intake and says nothing about
+ * whether a person ever approved anything. On a database where no officer had
+ * approved a single draft, the admin dashboard still reported three.
+ *
+ * The approval is a timeline event written by routes/proposals.js with the
+ * actor and action literals that policy/proposalState.js keys on, so counting
+ * those events counts approvals that genuinely happened. DISTINCT, because a
+ * case has one approval but may carry several timeline rows.
+ *
+ * Restricted to cases that are currently resolved, so the number answers the
+ * question the tile asks - how many cases were CLOSED this way.
+ */
+export function countOfficerApprovedResolutions() {
+  return db
+    .prepare(
+      `SELECT COUNT(DISTINCT t.grievance_id) AS count
+         FROM timeline_events t
+         JOIN grievances g ON g.id = t.grievance_id
+        WHERE t.actor = ? AND t.action = ? AND g.status = 'resolved'`,
+    )
+    .get(OFFICER_ACTOR, DECISION_ACTIONS.APPROVED).count
 }
 
 export function nextSequence() {
@@ -125,37 +366,7 @@ export function nextSequence() {
 export function createGrievance(data) {
   db.exec('BEGIN')
   try {
-    db.prepare(`
-      INSERT INTO grievances (
-        id, user_id, title, description, citizen, email, phone, category, department,
-        location, status, priority, channel, created_at, updated_at, sla_hours,
-        due_at, sentiment, ai_summary, ai_confidence, assigned_agent, assigned_to, tags
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      data.id,
-      data.userId ?? null,
-      data.title,
-      data.description,
-      data.citizen,
-      data.email ?? null,
-      data.phone ?? null,
-      data.category,
-      data.department,
-      data.location,
-      data.status,
-      data.priority,
-      data.channel,
-      data.createdAt,
-      data.updatedAt,
-      data.slaHours,
-      data.dueAt,
-      data.sentiment ?? null,
-      data.aiSummary ?? null,
-      data.aiConfidence ?? null,
-      data.assignedAgent ?? null,
-      data.assignedTo ?? null,
-      JSON.stringify(data.tags ?? []),
-    )
+    db.prepare(INSERT_SQL).run(...INSERT_FIELDS.map(([, readValue]) => readValue(data)))
 
     for (const event of data.timeline ?? []) {
       insertTimeline.run(data.id, event.at, event.actor, event.action, event.note ?? null, event.type)
@@ -171,7 +382,13 @@ export function createGrievance(data) {
 }
 
 export function updateGrievance(id, fields) {
-  const keys = Object.keys(fields).filter((key) => FIELD_TO_COLUMN[key])
+  // Object.hasOwn, not truthiness. A plain `FIELD_TO_COLUMN[key]` test also
+  // reaches INHERITED members of Object.prototype, so a field named
+  // 'constructor' or 'toString' passed the filter and then had its function
+  // stringified straight into the SQL - producing a syntax error rather than a
+  // rejected key. An own-property check is the only thing that makes the
+  // allowlist an actual allowlist.
+  const keys = Object.keys(fields).filter((key) => Object.hasOwn(FIELD_TO_COLUMN, key))
   if (keys.length === 0) return getGrievance(id)
 
   const assignments = keys.map((key) => `${FIELD_TO_COLUMN[key]} = ?`).join(', ')
@@ -190,6 +407,521 @@ export function addTimelineEvent(grievanceId, event) {
     event.type,
   )
   return getGrievance(grievanceId)
+}
+
+/**
+ * Append one validated AI audit record.
+ *
+ * Thin binding of data/auditLog.js to the application database. Validation and
+ * the 0-100 to 0-1 confidence conversion live there; this only supplies the
+ * handle. Throws AuditValidationError or AuditPersistenceError on failure, so
+ * a caller is never told an action was recorded when it was not.
+ */
+export function appendAudit(context, refs = {}) {
+  return appendAuditRecord(db, context, refs)
+}
+
+/** Audit history for one grievance, oldest first. Read-only. */
+export function getAuditRecords(grievanceId, limit = 100) {
+  return listAuditRecords(db, grievanceId, limit)
+}
+
+/**
+ * Duplicate suggestions touching one grievance, oldest first. Read-only.
+ *
+ * Returns rows where the grievance is on EITHER side of the pair: an officer
+ * looking at the earlier complaint should see that a later one was flagged
+ * against it, not only the other way round.
+ *
+ * A suggestion is an observation, never a confirmed relationship. Nothing in
+ * this path can link, merge or change either case.
+ */
+export function getDuplicateSuggestions(grievanceId, limit = 100) {
+  return listDuplicateSuggestions(db, grievanceId, limit)
+}
+
+/**
+ * One suggestion together with BOTH grievances' stored department ids.
+ *
+ * THE TRUST BOUNDARY FOR DEPARTMENT AUTHORIZATION. Every value here is read
+ * from the database by primary key. Nothing comes from a request body, so a
+ * caller cannot nominate the department it would like to be checked against.
+ *
+ * `departmentIds` is the pair to be matched; either entry may be null when a
+ * grievance was never assessed, and the guard refuses on null rather than
+ * guessing (decision D-6).
+ *
+ * @returns {object|null} null when the suggestion does not exist
+ */
+export function getDuplicateSuggestionContext(suggestionId) {
+  if (!Number.isInteger(suggestionId) || suggestionId <= 0) return null
+
+  const row = db
+    .prepare('SELECT * FROM duplicate_suggestions WHERE id = ?')
+    .get(suggestionId)
+  if (!row) return null
+
+  const readDepartment = (id) =>
+    db.prepare('SELECT department_id FROM grievances WHERE id = ?').get(id)?.department_id ?? null
+
+  const grievanceDepartmentId = readDepartment(row.grievance_id)
+  const candidateDepartmentId = readDepartment(row.candidate_id)
+
+  return Object.freeze({
+    suggestionId: row.id,
+    grievanceId: row.grievance_id,
+    candidateId: row.candidate_id,
+    categoryId: row.category_id,
+    grievanceDepartmentId,
+    candidateDepartmentId,
+    departmentIds: Object.freeze([grievanceDepartmentId, candidateDepartmentId]),
+    // True only when both sides resolve to the SAME non-null department.
+    actionable:
+      typeof grievanceDepartmentId === 'string' &&
+      grievanceDepartmentId.trim() !== '' &&
+      grievanceDepartmentId === candidateDepartmentId,
+  })
+}
+
+/**
+ * The stored department of one grievance, or null.
+ *
+ * A DIRECT, TRUSTED READ. The general grievance projection (`mapRow`) exposes
+ * `categoryId` but deliberately not `departmentId`, so authorization must not
+ * be built on it - reading an absent field would make every check silently
+ * fail closed in a way that looks like a permission problem. Widening that
+ * shared projection to suit one guard would change every existing read, so the
+ * guard gets its own narrow query instead.
+ */
+// ---------------------------------------------------------------------------
+// Citizen-attached evidence.
+//
+// Thin bindings of data/evidenceStore.js to the application database. All the
+// SQL, the ordering and the withdrawn-row rule live there so the same
+// behaviour can be exercised against a disposable database; these only supply
+// the handle, exactly as the audit-log and duplicate bindings above do.
+//
+// NONE OF THESE APPLIES AUTHORIZATION. Each returns rows for a complaint id
+// the CALLER has already established the asker may read - ownership for a
+// citizen, department for an officer - and the routes do that against the
+// session before calling in here.
+// ---------------------------------------------------------------------------
+
+/**
+ * Record one stored file. Every value comes from the server, never a request.
+ *
+ * Returns null when the complaint was already at `maxPerComplaint`, which the
+ * INSERT itself enforces so two concurrent uploads cannot both take the last
+ * slot. The caller removes the file it had written.
+ */
+export function recordEvidence(record, options) {
+  return insertEvidence(db, record, options)
+}
+
+/** One evidence row by id, or null. The caller must still check who may see it. */
+export function getEvidence(evidenceId) {
+  return getEvidenceById(db, evidenceId)
+}
+
+/** Everything attached to one complaint. Withdrawn rows are excluded. */
+export function listEvidence(grievanceId, options = {}) {
+  return listEvidenceForGrievance(db, grievanceId, options)
+}
+
+/** How many usable files a complaint already carries. Backs the per-case cap. */
+export function countEvidence(grievanceId) {
+  return countEvidenceForGrievance(db, grievanceId)
+}
+
+/** Withdraw one row. A status change: no row and no file is deleted. */
+export function withdrawEvidenceRecord(evidenceId, withdrawnAt) {
+  return withdrawEvidence(db, evidenceId, withdrawnAt)
+}
+
+export function getGrievanceDepartmentId(grievanceId) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return null
+  const row = db.prepare('SELECT department_id FROM grievances WHERE id = ?').get(grievanceId)
+  return row?.department_id ?? null
+}
+
+/**
+ * The official category a grievance was assessed as, or null.
+ *
+ * ITS OWN NARROW QUERY, for the same reason getGrievanceDepartmentId has one:
+ * a guard must read the value it is about to decide on directly from the
+ * database, by primary key, rather than from a shared projection that a future
+ * change could reshape. mapRow does expose `categoryId`, but building an
+ * authorization decision on a projection shared by every read is how a check
+ * ends up silently depending on a field somebody else owns.
+ *
+ * NULL MEANS "NEVER ASSESSED", and a caller deciding whether sensitive
+ * material may be shown must treat that as a refusal, not as "not sensitive".
+ */
+export function getGrievanceCategoryId(grievanceId) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return null
+  const row = db.prepare('SELECT category_id FROM grievances WHERE id = ?').get(grievanceId)
+  return row?.category_id ?? null
+}
+
+/**
+ * Suggestions still awaiting a decision, scoped to one department.
+ *
+ * THE OFFICER'S WORK QUEUE, and the only listing an officer gets. It is built
+ * from suggestions rather than from grievances on purpose: listing grievances
+ * would need a department-scoped case-access model that nobody has approved,
+ * and this needs none - a row qualifies only when BOTH sides already resolve
+ * to the same non-null department.
+ *
+ * Pass null for `departmentId` to see every department; the route allows that
+ * only for an admin, who may read everything and decide nothing.
+ *
+ * Returns reference numbers and scores. No complaint text, name, e-mail,
+ * telephone number or location is selected, because none is stored.
+ */
+export function listPendingDuplicateSuggestions(departmentId = null, limit = 100) {
+  const scoped = typeof departmentId === 'string' && departmentId.trim() !== ''
+  const scope = scoped ? departmentId.trim() : null
+
+  return db
+    .prepare(
+      `SELECT s.id, s.grievance_id, s.candidate_id, s.similarity, s.shared_terms,
+              s.category_id, s.created_at, g1.department_id AS department_id
+       FROM duplicate_suggestions s
+       JOIN grievances g1 ON g1.id = s.grievance_id
+       JOIN grievances g2 ON g2.id = s.candidate_id
+       WHERE g1.department_id IS NOT NULL
+         AND g1.department_id = g2.department_id
+         AND (? IS NULL OR g1.department_id = ?)
+         AND NOT EXISTS (
+           SELECT 1 FROM duplicate_decisions d WHERE d.suggestion_id = s.id
+         )
+       ORDER BY s.id DESC
+       LIMIT ?`,
+    )
+    .all(scope, scope, limit)
+    .map((row) =>
+      Object.freeze({
+        id: row.id,
+        grievanceId: row.grievance_id,
+        candidateId: row.candidate_id,
+        similarity: row.similarity,
+        sharedTerms: row.shared_terms,
+        categoryId: row.category_id,
+        departmentId: row.department_id,
+        createdAt: row.created_at,
+      }),
+    )
+}
+
+/** Append one human duplicate decision. Append-only; never updates history. */
+export function appendDuplicateDecision(input) {
+  return recordDuplicateDecision(db, input)
+}
+
+/** Every decision ever recorded for one suggestion, oldest first. */
+export function getDuplicateDecisionHistory(suggestionId, limit = 100) {
+  return listDecisionHistory(db, suggestionId, limit)
+}
+
+/** The decision in force for each of several suggestions. Derived, not stored. */
+export function getCurrentDuplicateDecisions(suggestionIds) {
+  return currentDecisionsFor(db, suggestionIds)
+}
+
+// ---------------------------------------------------------------------------
+// The human-review queue.
+//
+// Read-only throughout: three SELECTs and a pure derivation. Nothing here
+// writes, and no audit row is touched - the append-only history is the
+// evidence this reads, never something it edits.
+//
+// NOT N+1. The naive shape is "list grievances, then per grievance fetch
+// audit rows and the timeline", which is 2N+1 queries. Instead the demands
+// are narrowed in ONE grouped query, and only the few cases that have ever
+// demanded review have their history loaded - two further queries in total,
+// regardless of how many grievances exist.
+//
+// The 100-row cap on listAuditRecords is deliberately NOT inherited: the
+// derivation has to see the complete demand history for a case, and a cap
+// could hide the latest demand behind older rows.
+// ---------------------------------------------------------------------------
+
+/** Grievance ids that have ever carried a review demand. One grouped query. */
+const selectReviewCandidates = db.prepare(`
+  SELECT grievance_id AS id
+  FROM audit_log
+  WHERE requires_human_review = 1 AND grievance_id IS NOT NULL
+  GROUP BY grievance_id
+`)
+
+/**
+ * Grievances whose latest review demand is still outstanding.
+ *
+ * The derived filter is applied AFTER deriveReviewState, exactly as
+ * listGrievances does for escalation (see the note there): re-expressing the
+ * rule as SQL would create a second copy that could drift from the first.
+ *
+ * @returns {Array<object>} full admin grievance records, each with `review`
+ */
+export function listReviewQueue() {
+  const candidates = selectReviewCandidates.all().map((row) => row.id)
+  if (candidates.length === 0) return []
+
+  const placeholders = candidates.map(() => '?').join(', ')
+
+  // Complete audit history for the candidates only - no LIMIT, because a
+  // truncated history could hide the demand that is actually outstanding.
+  const auditByGrievance = new Map()
+  for (const row of db
+    .prepare(`SELECT * FROM audit_log WHERE grievance_id IN (${placeholders}) ORDER BY id ASC`)
+    .all(...candidates)) {
+    const bucket = auditByGrievance.get(row.grievance_id)
+    if (bucket) bucket.push(row)
+    else auditByGrievance.set(row.grievance_id, [row])
+  }
+
+  // Same column list and ordering as selectTimeline, so a grievance built here
+  // is indistinguishable from one built by any other read. grievance_id is
+  // selected only for bucketing and is dropped from the event itself.
+  const timelineByGrievance = new Map()
+  for (const row of db
+    .prepare(
+      `SELECT grievance_id, at, actor, action, note, type FROM timeline_events
+       WHERE grievance_id IN (${placeholders}) ORDER BY at ASC, id ASC`,
+    )
+    .all(...candidates)) {
+    const { grievance_id: owner, ...event } = row
+    const bucket = timelineByGrievance.get(owner)
+    if (bucket) bucket.push(event)
+    else timelineByGrievance.set(owner, [event])
+  }
+
+  const rows = db
+    .prepare(`SELECT * FROM grievances WHERE id IN (${placeholders}) ORDER BY created_at DESC`)
+    .all(...candidates)
+
+  const queue = []
+  for (const row of rows) {
+    const timeline = timelineByGrievance.get(row.id) ?? []
+    const review = deriveReviewState({
+      auditRecords: auditByGrievance.get(row.id) ?? [],
+      timeline,
+    })
+    if (!review || !review.pending) continue
+
+    // The already-loaded timeline is handed to attachTimeline rather than
+    // letting it re-query per row, which would reintroduce the N+1 this
+    // function exists to avoid. attachTimeline still owns the escalation rule,
+    // so the queue entry is the ordinary admin record plus `review`. The
+    // grievance's own status and id are read, never written.
+    const grievance = attachTimeline(mapRow(row), timeline)
+    grievance.review = review
+    queue.push(grievance)
+  }
+
+  return queue
+}
+
+const selectProposalCandidates = db.prepare(`
+  SELECT grievance_id AS id
+  FROM audit_log
+  WHERE action = 'AUTO_RESOLVE' AND grievance_id IS NOT NULL
+  GROUP BY grievance_id
+`)
+
+/**
+ * Grievances with a drafted resolution still awaiting an officer's answer.
+ *
+ * SCOPED BY DEPARTMENT, and the scope is applied in SQL against the stored
+ * `department_id` - never against anything a request body supplied. Pass null
+ * to see every department; routes/proposals.js allows that only for an admin,
+ * who may read everything and decide nothing, exactly as the duplicate queue
+ * already works.
+ *
+ * The pending filter is applied AFTER deriveProposalState rather than being
+ * re-expressed as SQL, for the same reason listReviewQueue does it that way: a
+ * second copy of the rule is a second thing that can drift.
+ */
+export function listProposalQueue(departmentId = null, limit = 100) {
+  const candidates = selectProposalCandidates.all().map((row) => row.id)
+  if (candidates.length === 0) return []
+
+  const placeholders = candidates.map(() => '?').join(', ')
+
+  // Complete audit history for the candidates - no LIMIT, because a truncated
+  // history could hide the proposal that is actually outstanding.
+  const auditByGrievance = new Map()
+  for (const row of db
+    .prepare(`SELECT * FROM audit_log WHERE grievance_id IN (${placeholders}) ORDER BY id ASC`)
+    .all(...candidates)) {
+    const bucket = auditByGrievance.get(row.grievance_id)
+    if (bucket) bucket.push(row)
+    else auditByGrievance.set(row.grievance_id, [row])
+  }
+
+  const timelineByGrievance = new Map()
+  for (const row of db
+    .prepare(
+      `SELECT grievance_id, at, actor, action, note, type FROM timeline_events
+       WHERE grievance_id IN (${placeholders}) ORDER BY at ASC, id ASC`,
+    )
+    .all(...candidates)) {
+    const { grievance_id: owner, ...event } = row
+    const bucket = timelineByGrievance.get(owner)
+    if (bucket) bucket.push(event)
+    else timelineByGrievance.set(owner, [event])
+  }
+
+  const scoped =
+    typeof departmentId === 'string' && departmentId !== ''
+      ? db
+          .prepare(
+            `SELECT * FROM grievances
+             WHERE id IN (${placeholders}) AND department_id = ?
+             ORDER BY created_at DESC`,
+          )
+          .all(...candidates, departmentId)
+      : db
+          .prepare(
+            `SELECT * FROM grievances WHERE id IN (${placeholders}) ORDER BY created_at DESC`,
+          )
+          .all(...candidates)
+
+  const queue = []
+  for (const row of scoped) {
+    const timeline = timelineByGrievance.get(row.id) ?? []
+    const proposal = deriveProposalState({
+      auditRecords: auditByGrievance.get(row.id) ?? [],
+      timeline,
+    })
+    if (!proposal || !proposal.pending) continue
+
+    const grievance = attachTimeline(mapRow(row), timeline)
+    grievance.proposal = proposal
+    queue.push(grievance)
+    if (queue.length >= limit) break
+  }
+
+  return queue
+}
+
+/**
+ * The proposal state for one grievance, or null when none was ever attempted.
+ *
+ * Reads the complete audit history, not a page of it: the decision route uses
+ * this to refuse a second answer, and a truncated read could miss the first.
+ */
+export function getProposalState(grievanceId) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return null
+  const auditRecords = db
+    .prepare('SELECT * FROM audit_log WHERE grievance_id = ? ORDER BY id ASC')
+    .all(grievanceId)
+  if (auditRecords.length === 0) return null
+  const timeline = db
+    .prepare(
+      `SELECT at, actor, action, note, type FROM timeline_events
+       WHERE grievance_id = ? ORDER BY at ASC, id ASC`,
+    )
+    .all(grievanceId)
+  return deriveProposalState({ auditRecords, timeline })
+}
+
+// ---------------------------------------------------------------------------
+// Predictive risk reads (M3-T2).
+//
+// Thin wrappers that supply the handle and nothing else. The SQL lives in
+// data/riskStats.js and the judgement in policy/riskModel.js; neither reaches
+// db.js, which is what keeps the policy layer testable without a fixture
+// database and is asserted by tests/testArchitecture.test.js.
+// ---------------------------------------------------------------------------
+
+/** Resolution-duration statistics per department, from the official history. */
+export function departmentRiskStats() {
+  if (!historyAvailable(db)) return []
+  return departmentDurationStats(db)
+}
+
+/** How often this category has come from this place lately. */
+export function historyRecurrence(input = {}) {
+  if (!historyAvailable(db)) return { count: null, windowDays: 90, since: null }
+  return recurrenceCount(db, input)
+}
+
+/** Whether there is any history to reason from at all. */
+export function isHistoryAvailable() {
+  return historyAvailable(db)
+}
+
+/** The official place names the history uses, for locationResolver.js. */
+export function knownTalukaNames() {
+  if (!historyAvailable(db)) return []
+  return knownTalukas(db)
+}
+
+/**
+ * Open cases, with the official department, for risk analysis only.
+ *
+ * ITS OWN PROJECTION, AND DELIBERATELY NOT mapRow's.
+ *
+ * `department_id` is one of the raw policy fields the admin grievance shape
+ * keeps out on purpose - escalationProjection.test.js asserts that by name,
+ * alongside `sensitive` and `identityHiding` - because those are read through
+ * lookups rather than carried on the record. Adding it to mapRow to serve this
+ * feature would have widened a public API shape for an internal query, and the
+ * suite caught exactly that attempt.
+ *
+ * So this returns the narrow set routes/insights.js needs and nothing else.
+ * There is no description, no citizen, no contact detail and no location here:
+ * an at-risk list is a view of OTHER people's open cases, and the fields it
+ * cannot carry are the ones it must not leak.
+ */
+export function listOpenCasesForRisk(departmentId = null, limit = 500) {
+  const scoped = typeof departmentId === 'string' && departmentId.trim() !== ''
+  const sql = `
+    SELECT id, title, department, department_id AS departmentId, category_id AS categoryId,
+           location, priority, status, created_at AS createdAt, due_at AS dueAt
+      FROM grievances
+     WHERE status <> 'resolved'
+       ${scoped ? 'AND department_id = ?' : ''}
+     ORDER BY due_at ASC
+     LIMIT ?`
+  return scoped
+    ? db.prepare(sql).all(departmentId.trim(), limit)
+    : db.prepare(sql).all(limit)
+}
+
+/**
+ * Store an AI assessment and its audit record as one atomic unit.
+ *
+ * WHY THIS EXISTS. The policy columns on a grievance are the visible claim
+ * that official policy was evaluated. The audit record is the evidence. If the
+ * evidence cannot be written, the claim must not survive either, or the row
+ * would assert a decision that nothing accounts for.
+ *
+ * Both writes therefore share one transaction, using the same BEGIN / COMMIT /
+ * ROLLBACK shape as createGrievance. On any failure - a rejected audit record
+ * or a database error - nothing at all is written and the error is rethrown.
+ * The caller is never told the assessment was recorded when it was not.
+ *
+ * SCOPE OF THE GUARANTEE. This covers the assessment and its audit only. The
+ * grievance itself is committed earlier, by createGrievance, and is a
+ * citizen's submission rather than an AI action: it is deliberately NOT rolled
+ * back here, because discarding a filed complaint because an audit row failed
+ * would lose the citizen's reference number.
+ *
+ * @throws {AuditValidationError|AuditPersistenceError|Error}
+ */
+export function saveAssessmentWithAudit(id, fields, auditContext, refs = {}) {
+  db.exec('BEGIN')
+  try {
+    updateGrievance(id, fields)
+    const record = appendAuditRecord(db, auditContext, refs)
+    db.exec('COMMIT')
+    return record
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 export function recordAgentRun(run) {
@@ -249,6 +981,9 @@ function mapUser(row) {
     phone: row.phone,
     passwordHash: row.password_hash,
     role: row.role,
+    // Stage 2B-3. NULL for every citizen and admin, and for an officer it
+    // means 'cannot decide anything' - the guard requires a non-null match.
+    departmentId: row.department_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -256,8 +991,8 @@ function mapUser(row) {
 
 export function createUser(user) {
   db.prepare(`
-    INSERT INTO users (id, name, email, phone, password_hash, role, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO users (id, name, email, phone, password_hash, role, created_at, updated_at, department_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     user.id,
     user.name,
@@ -267,8 +1002,102 @@ export function createUser(user) {
     user.role ?? 'citizen',
     user.createdAt,
     user.updatedAt ?? user.createdAt,
+    // Set ONLY here, at creation. `updateUser` has no department_id branch, so
+    // a department cannot be changed through any existing write path - which
+    // is what makes "an officer cannot change their own department" a property
+    // of the code rather than a rule someone has to remember.
+    user.departmentId ?? null,
   )
   return findUserById(user.id)
+}
+
+/** Officer accounts, for the admin roster. Never returns a password hash. */
+export function listOfficers(limit = 200) {
+  return db
+    .prepare("SELECT * FROM users WHERE role = 'officer' ORDER BY name ASC, id ASC LIMIT ?")
+    .all(limit)
+    .map(mapUser)
+}
+
+/**
+ * Update an OFFICER's profile: name, email and department, and nothing else.
+ *
+ * WHY THIS IS NOT A WIDENING OF updateUser(). That function is what the
+ * citizen-facing PATCH /api/auth/profile calls, and it deliberately has no
+ * branch for `role`, `email` or `department_id` - routes/officers.js:35 says
+ * so in as many words, because that absence is what stops a signed-in user
+ * moving themselves into a department or taking another account's address.
+ * Adding those branches there would put the capability one careless spread
+ * away from every authenticated caller. A separate function keeps it where
+ * only an admin route can reach it.
+ *
+ * ROLE IS IN THE WHERE CLAUSE: a citizen or admin id matches no row, so this
+ * cannot edit one however it is called.
+ *
+ * ONE TRANSACTION, with the email-uniqueness check INSIDE it. Checking first
+ * and writing afterwards would let two concurrent edits both pass the check
+ * and leave two accounts sharing an address.
+ *
+ * @param {string} userId
+ * @param {{name?: string, email?: string, departmentId?: string}} fields
+ * @returns {{updated: null|object, reason: null|'NOT_FOUND'|'EMAIL_TAKEN'}}
+ */
+export function updateOfficerProfile(userId, fields) {
+  const columns = []
+  const values = []
+
+  if (fields.name !== undefined) {
+    columns.push('name = ?')
+    values.push(fields.name)
+  }
+  if (fields.email !== undefined) {
+    columns.push('email = ?')
+    values.push(fields.email)
+  }
+  if (fields.departmentId !== undefined) {
+    columns.push('department_id = ?')
+    values.push(fields.departmentId)
+  }
+
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const row = db.prepare("SELECT id FROM users WHERE id = ? AND role = 'officer'").get(userId)
+    if (!row) {
+      db.exec('ROLLBACK')
+      return { updated: null, reason: 'NOT_FOUND' }
+    }
+
+    if (fields.email !== undefined) {
+      // Any OTHER account, whatever its role: email is unique across the whole
+      // table, so a clash with a citizen is still a clash.
+      const clash = db
+        .prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE AND id <> ?')
+        .get(fields.email, userId)
+      if (clash) {
+        db.exec('ROLLBACK')
+        return { updated: null, reason: 'EMAIL_TAKEN' }
+      }
+    }
+
+    if (columns.length > 0) {
+      columns.push('updated_at = ?')
+      values.push(new Date().toISOString())
+      db.prepare(`UPDATE users SET ${columns.join(', ')} WHERE id = ? AND role = 'officer'`).run(
+        ...values,
+        userId,
+      )
+    }
+
+    db.exec('COMMIT')
+    return { updated: findUserById(userId), reason: null }
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* the transaction is already resolved */
+    }
+    throw error
+  }
 }
 
 export function findUserByEmail(email) {
@@ -279,6 +1108,29 @@ export function findUserByEmail(email) {
 
 export function findUserById(id) {
   return mapUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id))
+}
+
+/**
+ * The department recorded for one user, read FRESH FROM THE DATABASE.
+ *
+ * WHY THIS EXISTS ALONGSIDE req.user.departmentId. The session projection is
+ * already server-side and already trustworthy, so this is not a correction -
+ * it is a narrowing. Phase 4.4 retrieval scopes officer-only knowledge by
+ * department, and the value that does the scoping is read here, by the
+ * authenticated user id, from the users table: one column, one row, no body,
+ * no header, no parameter a caller can influence.
+ *
+ * Deliberately mirrors getGrievanceDepartmentId rather than reusing
+ * findUserById, for the same reason that function exists: the password hash
+ * and every other column stay out of a value used only for authorization.
+ *
+ * Returns null when the user does not exist or belongs to no department. NULL
+ * means "cannot be scoped", and every caller must fail closed on it.
+ */
+export function getUserDepartmentId(userId) {
+  const row = db.prepare('SELECT department_id FROM users WHERE id = ?').get(userId)
+  const value = row?.department_id
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null
 }
 
 export function updateUser(id, fields) {
@@ -326,6 +1178,54 @@ export function findSessionWithUser(token) {
 
 export function deleteSession(token) {
   db.prepare('DELETE FROM sessions WHERE token = ?').run(token)
+}
+
+/**
+ * Revoke every session belonging to one user.
+ *
+ * Scoped by user_id, so no other account is ever affected. Uses the existing
+ * idx_sessions_user index.
+ *
+ * @returns {number} how many sessions were revoked
+ */
+export function deleteSessionsForUser(userId) {
+  return db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId).changes
+}
+
+/**
+ * Change a password and rotate that user's sessions, as one atomic unit.
+ *
+ * WHY THIS EXISTS. Changing a password is how someone reacts to a suspected
+ * compromise. Leaving the previously issued tokens alive means the intruder
+ * keeps their access until the session TTL lapses, which defeats the point of
+ * the change. The old sessions must therefore die with the old password.
+ *
+ * ATOMICITY. All three writes share one transaction, using the same
+ * BEGIN / COMMIT / ROLLBACK shape as saveAssessmentWithAudit. The order is
+ * deliberate - new hash, then revoke, then issue - so that any failure rolls
+ * back to the consistent prior state: old password still valid, old sessions
+ * still valid, no half-rotated account that nobody can sign in to.
+ *
+ * @param {string} userId
+ * @param {object} change
+ * @param {string} change.passwordHash  the already-hashed new password
+ * @param {string} change.updatedAt
+ * @param {object} change.session       the replacement session to insert
+ * @returns {{revoked: number}} sessions revoked, excluding the new one
+ * @throws rethrows any database error after rolling back
+ */
+export function changePasswordAndRotateSessions(userId, { passwordHash, updatedAt, session }) {
+  db.exec('BEGIN')
+  try {
+    updateUser(userId, { passwordHash, updatedAt })
+    const revoked = deleteSessionsForUser(userId)
+    createSession(session)
+    db.exec('COMMIT')
+    return { revoked }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 export function purgeExpiredSessions(nowIso) {
