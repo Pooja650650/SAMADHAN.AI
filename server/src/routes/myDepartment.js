@@ -13,6 +13,7 @@ import {
 } from '../repository.js'
 import { receiveEvidence, sendEvidenceFile, toPublicEvidence } from '../evidence/service.js'
 import { HttpError } from '../errors.js'
+import { config } from '../config.js'
 import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
 import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import {
@@ -575,6 +576,7 @@ myDepartmentRouter.post('/grievances/:id/evidence', async (req, res) => {
     grievance: { id: grievanceId },
     uploaderId: req.user.id,
     allowedRoles: OFFICER_ROLES,
+    departmentEvidenceCap: config.evidence.maxPerComplaint,
     actor: 'Officer',
     // THE TASK IS CHECKED AGAINST THE DATABASE, NEVER AGAINST THE REQUEST.
     // A task id is only accepted if the task really exists AND really belongs

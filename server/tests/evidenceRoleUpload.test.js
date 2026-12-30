@@ -534,11 +534,7 @@ describe('a route that does not state its role rule', () => {
 // ===========================================================================
 
 describe('when the complaint is already full', () => {
-  it('THE OFFICER IS TOLD SOMETHING THEY CAN ACT ON', async () => {
-    // The cap counts every photograph on a case, whoever attached it, and that
-    // is unchanged. What changed is the sentence: an officer blocked from
-    // attaching the after photograph used to get wording written for a
-    // citizen, which named none of the things an officer can actually do.
+  it('the officer can attach after/before evidence beyond the citizen cap', async () => {
     const citizen = account('citizen')
     const officer = account('officer', WATER)
     const id = complaint(citizen.user.id)
@@ -550,17 +546,41 @@ describe('when the complaint is already full', () => {
         assert.equal(response.status, 201, `fill ${i}`)
       }
 
-      const refused = await officerUpload(base, officer.token, id, jpeg(LEGIBLE + 3100), {
+      const accepted = await officerUpload(base, officer.token, id, jpeg(LEGIBLE + 3100), {
+        role: 'after',
+      })
+      assert.equal(accepted.status, 201, await accepted.text())
+      assert.equal(storedRoles(id).length, 7)
+      assert.equal(storedRoles(id).at(-1).evidence_role, 'after')
+    })
+  })
+
+  it('the department before/after cap is separate and still enforced', async () => {
+    const citizen = account('citizen')
+    const officer = account('officer', WATER)
+    const id = complaint(citizen.user.id)
+    await withServer(async (base) => {
+      for (let i = 0; i < 6; i += 1) {
+        await citizenUpload(base, citizen.token, id, jpeg(LEGIBLE + 5000 + i))
+      }
+      for (let i = 0; i < 6; i += 1) {
+        const response = await officerUpload(
+          base,
+          officer.token,
+          id,
+          jpeg(LEGIBLE + 5100 + i),
+          { role: i % 2 === 0 ? 'after' : 'before' },
+        )
+        assert.equal(response.status, 201, `department fill ${i}: ${await response.text()}`)
+      }
+      const refused = await officerUpload(base, officer.token, id, jpeg(LEGIBLE + 5200), {
         role: 'after',
       })
       assert.equal(refused.status, 409)
       const body = await refused.json()
       assert.equal(body.code, 'EVIDENCE_CAP_REACHED')
-      assert.match(body.error, /including the citizen's/i, 'it explains WHY the case is full')
-      assert.match(body.error, /Ask the citizen to withdraw/i, 'and what the officer can do')
-
-      // THE CAP WAS NOT BYPASSED AND NOTHING WAS REPLACED.
-      assert.equal(storedRoles(id).length, 6, 'still exactly six, none deleted')
+      assert.match(body.error, /departmental before\/after/i)
+      assert.equal(storedRoles(id).length, 12)
     })
   })
 

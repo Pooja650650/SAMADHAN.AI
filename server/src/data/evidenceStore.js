@@ -214,6 +214,15 @@ const INSERT_SQL = `
     WHERE grievance_id = ? AND status = '${EVIDENCE_STATUS.STORED}'
   ) < ?`
 
+const INSERT_DEPARTMENT_SQL = `
+  INSERT INTO grievance_evidence (${INSERT_COLUMNS.join(', ')})
+  SELECT ${INSERT_COLUMNS.map(() => '?').join(', ')}
+  WHERE (
+    SELECT COUNT(*) FROM grievance_evidence
+    WHERE grievance_id = ? AND status = '${EVIDENCE_STATUS.STORED}'
+      AND evidence_role IN ('before', 'after')
+  ) < ?`
+
 /**
  * Record one stored file.
  *
@@ -232,12 +241,19 @@ const INSERT_SQL = `
  *          the database holds rather than what it hoped to write; null when the
  *          complaint was already at its ceiling.
  */
-export function insertEvidence(db, record, { maxPerComplaint } = {}) {
+export function insertEvidence(db, record, { maxPerComplaint, departmentEvidenceCap = null } = {}) {
   if (!Number.isInteger(maxPerComplaint) || maxPerComplaint < 1) {
     throw new TypeError('[evidenceStore] insertEvidence requires a positive maxPerComplaint')
   }
 
-  const result = db.prepare(INSERT_SQL).run(
+  const departmentRole = record.evidenceRole === 'before' || record.evidenceRole === 'after'
+  const useDepartmentCap = departmentEvidenceCap !== null && departmentRole
+  if (useDepartmentCap && (!Number.isInteger(departmentEvidenceCap) || departmentEvidenceCap < 1)) {
+    throw new TypeError('[evidenceStore] departmentEvidenceCap requires a positive integer')
+  }
+  const sql = useDepartmentCap ? INSERT_DEPARTMENT_SQL : INSERT_SQL
+  const cap = useDepartmentCap ? departmentEvidenceCap : maxPerComplaint
+  const result = db.prepare(sql).run(
     record.id,
     record.grievanceId,
     record.uploaderId,
@@ -261,7 +277,7 @@ export function insertEvidence(db, record, { maxPerComplaint } = {}) {
     record.taskId ?? null,
     // The guard's own parameters: which complaint to count, and the ceiling.
     record.grievanceId,
-    maxPerComplaint,
+    cap,
   )
 
   // Zero changed rows means the WHERE clause refused it: the complaint was

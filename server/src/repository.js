@@ -664,6 +664,16 @@ export function countEvidence(grievanceId) {
   return countEvidenceForGrievance(db, grievanceId)
 }
 
+export function countDepartmentEvidence(grievanceId) {
+  return db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM grievance_evidence
+       WHERE grievance_id = ? AND status = 'stored'
+         AND evidence_role IN ('before', 'after')`,
+    )
+    .get(grievanceId).count
+}
+
 /** Withdraw one row. A status change: no row and no file is deleted. */
 export function withdrawEvidenceRecord(evidenceId, withdrawnAt) {
   return withdrawEvidence(db, evidenceId, withdrawnAt)

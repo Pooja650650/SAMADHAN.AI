@@ -5,6 +5,7 @@ import { HttpError } from '../errors.js'
 import {
   addTimelineEvent,
   countEvidence,
+  countDepartmentEvidence,
   getEvidence,
   recordEvidence,
   withdrawEvidenceRecord,
@@ -84,8 +85,15 @@ const permittedRoles = (allowedRoles) => (Array.isArray(allowedRoles) ? allowedR
  * operational limit, not refactors, so neither was improvised. The constraint
  * and the reasoning are reported rather than worked around.
  */
-function capReached(actor) {
+function capReached(actor, { departmentEvidence = false } = {}) {
   const max = config.evidence.maxPerComplaint
+  if (departmentEvidence) {
+    const message =
+      actor === 'Citizen'
+        ? `This complaint already has the maximum of ${max} departmental photographs.`
+        : `This complaint already has the maximum of ${max} departmental before/after photographs. Withdraw one of the department's photographs or use the evidence already attached.`
+    return new HttpError(409, message, { code: 'EVIDENCE_CAP_REACHED' })
+  }
   const message =
     actor === 'Citizen'
       ? `This complaint already has the maximum of ${max} photos. Withdraw one of your own photographs if you need to attach another.`
@@ -284,6 +292,7 @@ export async function receiveEvidence({
   allowedRoles = NO_ROLES,
   actor = 'Citizen',
   verifyTaskId = null,
+  departmentEvidenceCap = null,
 }) {
   const mimeType = requireUploadType(req)
   const metadata = readMetadata(req.query, now, { allowedRoles })
@@ -298,8 +307,15 @@ export async function receiveEvidence({
     verifyTaskId(metadata.taskId)
   }
 
-  if (countEvidence(grievance.id) >= config.evidence.maxPerComplaint) {
-    throw capReached(actor)
+  const departmentCount =
+    departmentEvidenceCap === null ? null : countDepartmentEvidence(grievance.id)
+  const departmentRole = metadata.role === 'before' || metadata.role === 'after'
+  const reached =
+    departmentEvidenceCap === null || !departmentRole
+      ? countEvidence(grievance.id) >= config.evidence.maxPerComplaint
+      : departmentCount >= departmentEvidenceCap
+  if (reached) {
+    throw capReached(actor, { departmentEvidence: departmentEvidenceCap !== null })
   }
 
   let stored
@@ -339,7 +355,10 @@ export async function receiveEvidence({
       },
       // The ceiling is enforced inside the INSERT as well as in the early
       // check above, so two uploads racing for the last slot cannot both win.
-      { maxPerComplaint: config.evidence.maxPerComplaint },
+      {
+        maxPerComplaint: config.evidence.maxPerComplaint,
+        departmentEvidenceCap,
+      },
     )
   } catch (error) {
     await removeEvidence({ root: config.evidence.dir, storageKey: stored.storageKey }).catch(
@@ -356,7 +375,9 @@ export async function receiveEvidence({
     )
     // The same refusal as the early check, so losing a race and arriving late
     // read identically to whoever was refused.
-    throw capReached(actor)
+    throw capReached(actor, {
+      departmentEvidence: departmentEvidenceCap !== null && departmentRole,
+    })
   }
 
   // THE COMPLAINT'S OWN HISTORY, not an AI audit record.
