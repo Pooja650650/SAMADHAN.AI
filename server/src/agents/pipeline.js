@@ -23,6 +23,8 @@ import {
 } from '../repository.js'
 import { recordAnswers } from '../policy/answerIntake.js'
 import { serialiseAnswers } from '../policy/answerValidation.js'
+import { UNTRUSTED_SOURCES, scanForInjection } from '../policy/injectionScan.js'
+import { SECURITY_EVENT_CATEGORIES, recordSecurityEvent } from '../policy/securityEvents.js'
 import { resolveTaluka } from '../policy/locationResolver.js'
 import { classifyError } from '../observability/redact.js'
 import { decisionAttributes, retrievalAttributes } from '../observability/decisionEvents.js'
@@ -326,6 +328,39 @@ export async function runIntake(payload, { userId = null } = {}) {
     rootAttributes.grievanceId = id
     const classificationSource = triage.source === 'llm' ? 'llm' : 'rules'
     rootAttributes.classificationSource = classificationSource
+
+    // --- adversarial text, noticed and recorded (extension 02) -------------
+    //
+    // AFTER THE COMPLAINT IS SAFELY STORED, NEVER BEFORE IT. "Keep the genuine
+    // complaint": a report that contains an embedded instruction is still a
+    // report, and the water supply in it is still off. The grievance above is
+    // already written, with its reference number, exactly as the citizen typed
+    // it - this only adds a note for the officer.
+    //
+    // IT CHANGES NOTHING ABOUT THE CASE. No status, no routing, no priority
+    // and no text. Authorization was never going to come from this text in the
+    // first place: the policy gate decides actions from the authenticated
+    // actor and the active policy, and a sentence in a complaint has no
+    // standing there.
+    //
+    // THE SCAN NEVER FAILS AN INTAKE. recordSecurityEvent swallows its own
+    // errors, and the whole block is guarded as well.
+    try {
+      const scan = scanForInjection(`${payload.title ?? ''}\n${payload.description ?? ''}`, {
+        source: UNTRUSTED_SOURCES.COMPLAINT,
+      })
+      if (scan.flagged) {
+        recordSecurityEvent({ addTimelineEvent }, id, {
+          category: SECURITY_EVENT_CATEGORIES.INJECTION_IN_COMPLAINT,
+          signals: scan.signals,
+          at: createdAt,
+          actionTaken: 'complaint-kept-and-processed;no-instruction-followed',
+        })
+        rootAttributes.securityFlagged = true
+      }
+    } catch (error) {
+      console.warn(`[intake] security scan unavailable: ${classifyError(error)}`)
+    }
 
     recordAgentRun({
       agent: 'Triage Agent',

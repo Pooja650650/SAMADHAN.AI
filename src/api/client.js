@@ -316,11 +316,26 @@ export const api = {
   // `location` and `capturedAt` are OPTIONAL and are only ever present when
   // the citizen asked for them to be: this function sends what it is given and
   // never reads a position itself.
-  uploadMyEvidence: ({ grievanceId, blob, mimeType, fileName, location, capturedAt, onProgress }) =>
+  //
+  // `role` IS OPTIONAL AND IS A LABEL, NOT A VERDICT. 'complaint' or 'before'
+  // is all a citizen may send; the server refuses 'after', because the claim
+  // that a repair happened belongs to the department that carried it out.
+  // Omitting it is still correct and still means "unlabelled".
+  uploadMyEvidence: ({
+    grievanceId,
+    blob,
+    mimeType,
+    fileName,
+    location,
+    capturedAt,
+    role,
+    onProgress,
+  }) =>
     sendBytes(
       `/my/grievances/${encodeURIComponent(grievanceId)}/evidence${toQuery({
         filename: fileName,
         capturedAt,
+        role,
         lat: location?.latitude,
         lng: location?.longitude,
         accuracy: location?.accuracyM,
@@ -441,6 +456,83 @@ export const api = {
     requestEnvelope(`/my-department/grievances/${encodeURIComponent(grievanceId)}/evidence`),
   getDepartmentEvidenceBlob: (evidenceId) =>
     requestBlob(`/my-department/evidence/${encodeURIComponent(evidenceId)}/file`),
+
+  // --- field verification (extension 04) -----------------------------------
+  //
+  // AN OFFICER'S OWN PHOTOGRAPH OF A COMPLETED REPAIR.
+  //
+  // The 'after' picture is a departmental claim, so it is uploaded on a
+  // departmental route and the server records the officer as the uploader.
+  // `role` must be 'before' or 'after' here; 'complaint' is refused, because
+  // the complaint is the citizen's own statement of their problem.
+  uploadDepartmentEvidence: ({
+    grievanceId,
+    blob,
+    mimeType,
+    fileName,
+    location,
+    capturedAt,
+    role,
+    taskId,
+    onProgress,
+  }) =>
+    sendBytes(
+      `/my-department/grievances/${encodeURIComponent(grievanceId)}/evidence${toQuery({
+        filename: fileName,
+        capturedAt,
+        role,
+        taskId,
+        lat: location?.latitude,
+        lng: location?.longitude,
+        accuracy: location?.accuracyM,
+        source: location?.source,
+      })}`,
+      blob,
+      mimeType,
+      onProgress,
+    ),
+
+  // WHAT THE EVIDENCE APPEARS TO SHOW, PLUS EVERY FINDING ALREADY RECORDED.
+  //
+  // READ-ONLY. Opening a case computes a preview and writes no history, so an
+  // officer may look as often as they like without leaving a trail of
+  // conclusions nobody drew.
+  getVerification: (grievanceId) =>
+    request(`/my-department/grievances/${encodeURIComponent(grievanceId)}/verification`),
+
+  // RECORD a finding. APPEND-ONLY: running the check again writes a new row and
+  // never rewrites the last one, so what was concluded before stays readable.
+  runVerification: (grievanceId, payload) =>
+    request(`/my-department/grievances/${encodeURIComponent(grievanceId)}/verification`, {
+      method: 'POST',
+      body: payload ?? {},
+    }),
+
+  // A PERSON'S DECISION, recorded against a finding. The note is required by
+  // the server and is never defaulted here: a review with a sentence the
+  // browser invented would be worse than one an officer was made to write.
+  // The outcome is NOT rewritten by this - the system's observation stands.
+  reviewVerification: (verificationId, payload) =>
+    request(`/my-department/verification/${encodeURIComponent(verificationId)}/review`, {
+      method: 'POST',
+      body: payload,
+    }),
+
+  // ASKING FOR MORE PROOF IS A FIRST-CLASS ACTION, not a failure state. It is
+  // recorded on the case and closes nothing.
+  requestMoreEvidence: (grievanceId, payload) =>
+    request(
+      `/my-department/grievances/${encodeURIComponent(grievanceId)}/verification/request-evidence`,
+      { method: 'POST', body: payload },
+    ),
+
+  // --- adversarial text (extension 02) -------------------------------------
+  //
+  // WHETHER A SECURITY CHECK FIRED ON THIS COMPLAINT. Reason codes and counts
+  // only; the matched sentence is never carried, and the citizen has no route
+  // to any of it.
+  getSecurityReview: (grievanceId) =>
+    request(`/my-department/grievances/${encodeURIComponent(grievanceId)}/security-review`),
 
   // --- linked department tasks (extension 03) ------------------------------
   //

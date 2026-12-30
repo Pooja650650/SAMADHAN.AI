@@ -399,6 +399,10 @@ describe('evidence API: a citizen attaches, lists and reads their own photo', ()
       assert.ok(!/storage_key|storageKey|absolutePath/.test(body), body)
       assert.ok(!body.includes(evidenceRoot.replace(/\\/g, '\\\\')), 'no filesystem path')
       const { data } = JSON.parse(body)
+      // `role` and `taskId` were ADDED DELIBERATELY for field verification
+      // (extension 04) and are named here on purpose. This list is the whole
+      // point of the test: a field reaches a client only by being written down
+      // in two places, the projection and this assertion.
       assert.deepEqual(Object.keys(data).sort(), [
         'byteSize',
         'capturedAt',
@@ -407,8 +411,10 @@ describe('evidence API: a citizen attaches, lists and reads their own photo', ()
         'id',
         'location',
         'mimeType',
+        'role',
         'sha256',
         'status',
+        'taskId',
         'uploadedAt',
       ])
     })
@@ -572,28 +578,37 @@ describe('evidence API: an officer sees their own department and no other', () =
     })
   })
 
-  it('AN OFFICER CANNOT ATTACH OR WITHDRAW ANYTHING', async () => {
-    // Evidence is the citizen's own account of their complaint. There is no
-    // POST and no DELETE on the officer router at all.
+  it('AN OFFICER CANNOT WITHDRAW ANYTHING, AND CANNOT SPEAK AS THE CITIZEN', async () => {
+    // THIS TEST ONCE SAID AN OFFICER COULD NOT ATTACH ANYTHING EITHER, and
+    // that was right until field verification (extension 04) needed an "after"
+    // photograph - the claim that a repair was carried out, which belongs to
+    // the department that carried it out and to nobody else. So the officer
+    // router gained a POST, deliberately and narrowly.
+    //
+    // WHAT HAS NOT CHANGED, AND IS WHAT THIS TEST NOW DEFENDS:
+    //   an officer may not withdraw a citizen's photograph, and
+    //   an officer may not attach one AS the citizen's own complaint evidence.
+    // Both would make the citizen's account of their problem editable by the
+    // department the complaint is about.
     const citizen = account('citizen')
     const officer = account('officer', 'D002')
     const grievanceId = complaint(citizen.user.id, 'D002')
 
     await withServer(async (base) => {
       const { data } = await (await upload(base, citizen.token, grievanceId, JPEG)).json()
-      const posted = await send(base, `/api/my-department/grievances/${grievanceId}/evidence`, {
-        method: 'POST',
-        token: officer.token,
-        body: JPEG,
-        contentType: 'image/jpeg',
-      })
-      assert.equal(posted.status, 404, 'no such route exists')
+
+      const asComplaint = await send(
+        base,
+        `/api/my-department/grievances/${grievanceId}/evidence?role=complaint`,
+        { method: 'POST', token: officer.token, body: JPEG, contentType: 'image/jpeg' },
+      )
+      assert.equal(asComplaint.status, 403, 'the complaint is the citizen’s statement')
 
       const deleted = await send(base, `/api/my-department/evidence/${data.id}`, {
         method: 'DELETE',
         token: officer.token,
       })
-      assert.equal(deleted.status, 404, 'no such route exists')
+      assert.equal(deleted.status, 404, 'no withdraw route exists for an officer')
     })
   })
 })

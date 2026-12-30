@@ -176,6 +176,19 @@ const INSERT_COLUMNS = Object.freeze([
   'gps_source',
   'status',
   'withdrawn_at',
+  // --- schema version 5, written from version 6 onward --------------------
+  //
+  // THESE EXISTED AS COLUMNS BEFORE ANYTHING COULD WRITE THEM. The v5
+  // migration added `evidence_role` and `task_id` with their CHECK and
+  // foreign key, but this INSERT did not list them, so every row stored
+  // before this change carries NULL in both - which is why field
+  // verification could never find a before/after pair on real data.
+  //
+  // BOTH REMAIN NULLABLE. NULL is still the honest value for a citizen's
+  // ordinary attachment: it predates the before/after distinction and was
+  // never claimed to be either.
+  'evidence_role',
+  'task_id',
 ])
 
 /**
@@ -241,6 +254,11 @@ export function insertEvidence(db, record, { maxPerComplaint } = {}) {
     record.gps?.source ?? null,
     EVIDENCE_STATUS.STORED,
     null,
+    // The CHECK on the column refuses anything outside
+    // complaint|before|after, so an invented role cannot be stored even if a
+    // caller skipped the validator. NULL stays legal and is the default.
+    record.evidenceRole ?? null,
+    record.taskId ?? null,
     // The guard's own parameters: which complaint to count, and the ceiling.
     record.grievanceId,
     maxPerComplaint,

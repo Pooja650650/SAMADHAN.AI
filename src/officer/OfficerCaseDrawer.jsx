@@ -8,6 +8,7 @@ import {
   ListChecks,
   Loader2,
   RefreshCw,
+  ScanSearch,
   ShieldCheck,
   Sparkles,
   TriangleAlert,
@@ -20,7 +21,9 @@ import { api } from '../api/client'
 import { formatDateTime } from '../utils/format'
 import { isOverdue } from './departmentMetrics'
 import OfficerEvidencePanel from './OfficerEvidencePanel'
+import OfficerSecurityNotice from './OfficerSecurityNotice'
 import OfficerTaskPanel from './OfficerTaskPanel'
+import OfficerVerificationPanel from './OfficerVerificationPanel'
 import './officerTasks.css'
 
 // ---------------------------------------------------------------------------
@@ -463,6 +466,17 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
             </div>
           )}
 
+          {/*
+            THE SECURITY NOTE (extension 02), ABOVE EVERYTHING ELSE ON THE CASE.
+
+            It sits here because its whole purpose is to change how the officer
+            reads what follows. It renders NOTHING AT ALL for a case that was
+            not flagged, so there is no reassuring badge on a complaint nobody
+            examined - and it never quotes the text that matched, which is in
+            the complaint where it belongs and can be read in context.
+          */}
+          <OfficerSecurityNotice grievanceId={caseRow.id} announce={changed} />
+
           <section className="officer-case-section" aria-label="Photographs">
             <h3>
               <ShieldCheck size={14} aria-hidden="true" /> Photographs from the citizen
@@ -514,6 +528,29 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
                 setChanged((current) => current + 1)
                 // Completing a task can make the case closable, so the queue
                 // behind the drawer now holds a stale view of it.
+                onCaseChanged?.()
+              }}
+            />
+          </section>
+
+          {/*
+            FIELD VERIFICATION (extension 04). Its own panel, its own states,
+            beside the other four - and the only one on this drawer that can
+            attach a photograph, because the "after" picture is the
+            department's claim that work was done rather than the citizen's
+            account of a problem.
+          */}
+          <section className="officer-case-section" aria-label="Field verification">
+            <h3>
+              <ScanSearch size={14} aria-hidden="true" /> Field verification
+            </h3>
+            <OfficerVerificationPanel
+              grievanceId={caseRow.id}
+              announce={changed}
+              onChange={() => {
+                setChanged((current) => current + 1)
+                // Attaching evidence changes what the queue behind the drawer
+                // would show for this case.
                 onCaseChanged?.()
               }}
             />

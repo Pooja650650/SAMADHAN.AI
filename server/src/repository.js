@@ -15,6 +15,13 @@ import {
   transferTask,
 } from './data/taskQueries.js'
 import {
+  findHashReuse,
+  getVerification,
+  insertVerification,
+  listVerifications,
+  recordReview,
+} from './data/verificationQueries.js'
+import {
   currentDecisionsFor,
   listDecisionHistory,
   recordDuplicateDecision,
@@ -936,6 +943,57 @@ export function recordLoopStopped(taskId, { at, actorUserId, note }) {
     db.exec('ROLLBACK')
     throw error
   }
+}
+
+// ---------------------------------------------------------------------------
+// Evidence verification findings (schema version 5, HackFusion extension 04)
+//
+// The SIGNALS live in policy/evidenceSignals.js, which is pure; this is the
+// part that touches rows. A finding is appended and never rewritten - a
+// re-check writes a new row, so what the system concluded and when is
+// preserved.
+// ---------------------------------------------------------------------------
+
+/** A verification identifier this application generated. Matches GLOB 'VER-*'. */
+export function newVerificationId() {
+  return `VER-${crypto.randomBytes(12).toString('hex')}`
+}
+
+export function createVerification(record) {
+  return insertVerification(db, record)
+}
+
+export function getVerificationById(id) {
+  return getVerification(db, id)
+}
+
+export function listVerificationsFor(grievanceId, limit) {
+  return listVerifications(db, grievanceId, limit)
+}
+
+/**
+ * Record a human's review of a finding.
+ *
+ * @returns {{ok: true, verification}|{ok: false, reason: 'ALREADY_REVIEWED', verification}}
+ */
+export function reviewVerification(id, { reviewedBy, reviewedAt }) {
+  const won = recordReview(db, id, { reviewedBy, reviewedAt })
+  const current = getVerification(db, id)
+  return won ? { ok: true, verification: current } : { ok: false, reason: 'ALREADY_REVIEWED', verification: current }
+}
+
+/** Which OTHER grievances carry these exact bytes. Ids only, never rows. */
+export function findEvidenceReuse(grievanceId, hashes) {
+  try {
+    return findHashReuse(db, grievanceId, hashes)
+  } catch {
+    return []
+  }
+}
+
+/** Every evidence row on one grievance, including withdrawn ones. */
+export function listAllEvidence(grievanceId) {
+  return listEvidenceForGrievance(db, grievanceId, { includeWithdrawn: true })
 }
 
 // ---------------------------------------------------------------------------

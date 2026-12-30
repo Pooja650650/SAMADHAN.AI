@@ -1,0 +1,423 @@
+/* ---------------------------------------------------------------------------
+   FIELD VERIFICATION AND THE SECURITY NOTE (extensions 02 and 04).
+
+   COLOUR IS NEVER THE MESSAGE HERE, AND THAT IS A DESIGN DECISION, NOT AN
+   OVERSIGHT. A green tick beside a consistent comparison would be read as a
+   pass mark, and a red box beside a conflicting one as an accusation - neither
+   of which this feature is entitled to say. So the three outcomes are
+   distinguished by a left border and a word, every state carries its own text,
+   and nothing relies on a reader being able to tell two hues apart.
+
+   The variables are the ones the rest of the officer surface already uses, so
+   this panel follows the theme rather than inventing one.
+   --------------------------------------------------------------------------- */
+
+.verify-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.verify-scope {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-muted, #64748b);
+}
+
+.verify-subhead {
+  margin: 0.35rem 0 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-strong, #0f172a);
+}
+
+/* ---- the verdict card ---------------------------------------------------- */
+
+.verify-outcome {
+  border: 1px solid var(--border, #e2e8f0);
+  border-left-width: 4px;
+  border-radius: 8px;
+  padding: 0.7rem 0.8rem;
+  background: var(--surface-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+/* NEUTRAL, NOT SUCCESS. "The metadata does not contradict itself" is not a
+   pass, and must not be coloured like one. */
+.verify-tone-neutral {
+  border-left-color: #64748b;
+}
+.verify-tone-warning {
+  border-left-color: #d97706;
+}
+.verify-tone-muted {
+  border-left-color: #94a3b8;
+}
+
+.verify-outcome-head {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-strong, #0f172a);
+}
+
+.verify-outcome-code,
+.verify-reason-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.68rem;
+  letter-spacing: 0.02em;
+  background: rgba(100, 116, 139, 0.12);
+  border-radius: 4px;
+  padding: 0.05rem 0.3rem;
+  color: var(--text-muted, #475569);
+}
+
+.verify-outcome-headline {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text, #1e293b);
+}
+
+/* THE CEILING. Never hidden behind a disclosure, never smaller than the
+   finding it qualifies by more than a step. */
+.verify-outcome-caution {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--text-muted, #64748b);
+  font-style: italic;
+}
+
+.verify-reason-group {
+  margin-top: 0.3rem;
+}
+
+.verify-reason-heading {
+  margin: 0 0 0.25rem;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #64748b);
+  font-weight: 600;
+}
+
+.verify-reason-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.verify-reason {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.verify-reason-text {
+  flex: 1 1 auto;
+}
+
+.verify-next {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text, #1e293b);
+}
+
+/* ---- reuse --------------------------------------------------------------- */
+
+.verify-reuse {
+  border: 1px solid #fcd34d;
+  border-radius: 8px;
+  background: #fffbeb;
+  padding: 0.6rem 0.75rem;
+}
+
+.verify-reuse-head {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #92400e;
+}
+
+/* The "this is a reason to look, not a conclusion" line. It is part of the
+   warning, not a footnote to it. */
+.verify-reuse-caution {
+  margin: 0.3rem 0 0;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: #78350f;
+}
+
+/* ---- the photographs ----------------------------------------------------- */
+
+.verify-evidence-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.verify-evidence-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.77rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 6px;
+  background: var(--surface-subtle, #f8fafc);
+}
+
+.verify-role {
+  flex: 0 0 auto;
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 0.1rem 0.38rem;
+  border-radius: 4px;
+  border: 1px solid var(--border, #e2e8f0);
+  color: var(--text-muted, #475569);
+}
+
+/* AN UNLABELLED PHOTOGRAPH IS NOT AN ERROR. Everything attached before roles
+   existed has none, so it is styled as ordinary, not as a problem. */
+.verify-role-none {
+  opacity: 0.75;
+}
+
+.verify-evidence-facts {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.verify-evidence-when {
+  color: var(--text, #1e293b);
+}
+
+.verify-evidence-meta {
+  color: var(--text-muted, #64748b);
+  font-size: 0.73rem;
+}
+
+.verify-used {
+  flex: 0 0 auto;
+  font-size: 0.7rem;
+  color: var(--text-muted, #64748b);
+  font-style: italic;
+}
+
+/* ---- controls ------------------------------------------------------------ */
+
+.verify-upload,
+.verify-request {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--border, #e2e8f0);
+}
+
+.verify-upload-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-strong, #0f172a);
+}
+
+.verify-upload-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.verify-select,
+.verify-textarea {
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 6px;
+  background: var(--surface, #fff);
+  color: var(--text, #1e293b);
+}
+
+.verify-textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.verify-file-input {
+  display: none;
+}
+
+.verify-upload-hint {
+  margin: 0;
+  font-size: 0.73rem;
+  color: var(--text-muted, #64748b);
+}
+
+.verify-actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+/* ---- history ------------------------------------------------------------- */
+
+.verify-history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.verify-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.verify-history-head {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.75rem;
+}
+
+.verify-chip {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+}
+
+.verify-history-when {
+  color: var(--text-muted, #64748b);
+}
+
+.verify-reviewed,
+.verify-review-prompt p {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--text-muted, #64748b);
+}
+
+.verify-review-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  align-items: flex-start;
+}
+
+.verify-review-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.78rem;
+}
+
+.verify-review-buttons {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.verify-error {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: #b91c1c;
+}
+
+.verify-notice {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #166534;
+}
+
+/* ---------------------------------------------------------------------------
+   THE SECURITY NOTE (extension 02).
+
+   AMBER, NOT RED. Red says "this person is dangerous"; this strip says "read
+   this one yourself". The complaint underneath it is unchanged and must not be
+   framed as evidence against anybody.
+   --------------------------------------------------------------------------- */
+
+.security-notice {
+  border: 1px solid #fcd34d;
+  border-left: 4px solid #d97706;
+  border-radius: 8px;
+  background: #fffbeb;
+  padding: 0.65rem 0.8rem;
+  margin: 0 0 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.security-notice-head {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #92400e;
+}
+
+.security-notice-body {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: #78350f;
+}
+
+.security-notice-codes {
+  margin: 0;
+  font-size: 0.73rem;
+  color: #92400e;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  align-items: center;
+}
+
+.security-notice-codes code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.68rem;
+  background: rgba(146, 64, 14, 0.12);
+  border-radius: 4px;
+  padding: 0.05rem 0.3rem;
+}
+
+.security-notice-foot {
+  margin: 0;
+  font-size: 0.72rem;
+  color: #92400e;
+  opacity: 0.9;
+}

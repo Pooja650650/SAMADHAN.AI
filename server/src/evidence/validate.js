@@ -117,6 +117,10 @@ export const EVIDENCE_ERRORS = Object.freeze({
   METADATA_PRESENT: 'METADATA_PRESENT',
   /** The metadata could not be read to the end, so it cannot be cleared. */
   METADATA_UNVERIFIED: 'METADATA_UNVERIFIED',
+  /** A role outside complaint|before|after was supplied. */
+  ROLE_INVALID: 'ROLE_INVALID',
+  /** A task reference that is not shaped like a task identifier. */
+  TASK_INVALID: 'TASK_INVALID',
 })
 
 // ---------------------------------------------------------------------------
@@ -547,6 +551,61 @@ export function validateCapturedAt(value, now = new Date()) {
   }
 
   return ok(parsed.toISOString())
+}
+
+
+/**
+ * The roles a photograph may be given (HackFusion extension 04).
+ *
+ * EXACTLY THE DATABASE CHECK, repeated here so a bad value is refused with a
+ * sentence a person can act on rather than as a constraint violation. The
+ * column is
+ *   CHECK (evidence_role IS NULL OR evidence_role IN ('complaint','before','after'))
+ * and these three strings must stay identical to it.
+ */
+export const EVIDENCE_ROLES = Object.freeze(['complaint', 'before', 'after'])
+
+/**
+ * Validate an evidence role.
+ *
+ * ABSENT IS VALID AND MEANS NULL. Every photograph uploaded before this
+ * existed has no role, and a citizen attaching a picture to their complaint
+ * is not required to classify it. Only a value that is present and wrong is
+ * refused.
+ */
+export function validateEvidenceRole(value) {
+  if (value === null || value === undefined || value === '') return ok(null)
+  if (typeof value !== 'string') {
+    return fail(EVIDENCE_ERRORS.ROLE_INVALID, 'The evidence role could not be read.')
+  }
+  const role = value.trim().toLowerCase()
+  if (!EVIDENCE_ROLES.includes(role)) {
+    return fail(
+      EVIDENCE_ERRORS.ROLE_INVALID,
+      `The evidence role must be one of: ${EVIDENCE_ROLES.join(', ')}.`,
+    )
+  }
+  return ok(role)
+}
+
+/**
+ * Validate a task reference carried on an upload.
+ *
+ * SHAPE ONLY. That the task exists, belongs to this grievance and belongs to
+ * this officer's department is decided by the ROUTE, from the database -
+ * never from the request. This refuses an obviously malformed id early so the
+ * route's lookup is not handed arbitrary text.
+ */
+export function validateEvidenceTaskId(value) {
+  if (value === null || value === undefined || value === '') return ok(null)
+  if (typeof value !== 'string') {
+    return fail(EVIDENCE_ERRORS.TASK_INVALID, 'The task reference could not be read.')
+  }
+  const id = value.trim()
+  if (!/^TSK-[0-9a-f]{6,64}$/i.test(id)) {
+    return fail(EVIDENCE_ERRORS.TASK_INVALID, 'The task reference is not a task identifier.')
+  }
+  return ok(id)
 }
 
 /**
