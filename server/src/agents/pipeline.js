@@ -5,6 +5,8 @@ import { isLlmEnabled, triageWithLlm } from '../llm.js'
 import { observeDuplicates } from '../duplicatePolicy.js'
 import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import { assessCaseBreachRisk, assessDepartmentDelay } from '../policy/riskModel.js'
+import { escalateOwnership, reconcileOwnershipNotices } from './ownershipEscalation.js'
+import { ESCALATION_TRIGGERS } from '../policy/ownershipLadder.js'
 import {
   addTimelineEvent,
   appendAudit,
@@ -1419,6 +1421,64 @@ function sweep({ nowIso, now, lookups, escalated, trace, rootSpanId }) {
   }
 
   for (const grievance of listGrievances()) {
+    // EXTENSION 07: HAS THE CURRENT OWNER RUN OUT OF TIME?
+    //
+    // ASKED FOR EVERY CASE, BEFORE the SLA assessment below and outside its
+    // `continue`. The two answer different questions and must not share a
+    // gate: the SLA clock asks whether the CITIZEN's deadline is in danger and
+    // fires at most once per NONE/PRE_BREACH/BREACHED level, while this asks
+    // whether the person who currently holds the case missed THEIR window. A
+    // case sitting with a supervisor whose twelve hours have expired needs to
+    // move up even though its SLA level has not changed since the last sweep -
+    // and under the old gate it never would have been asked.
+    //
+    // CHEAP WHEN THERE IS NOTHING TO DO: for a case inside its window this is
+    // a timeline scan and a date comparison, with no write and no
+    // notification. Idempotency is derived from the timeline by the ladder
+    // itself, so a sweep every sixty seconds cannot escalate the same case
+    // twice for the same reason.
+    //
+    // NEVER FATAL TO THE SWEEP. Escalation is the safety net of the whole
+    // system; a ladder failure on one case must not stop the remaining cases
+    // being assessed.
+    //
+    // THE ROW IS PASSED IN. listGrievances has already run attachTimeline, so
+    // the grievance in hand carries everything the ladder reads. Letting it
+    // look the case up again cost a second row read and a second timeline
+    // query for every case, every minute.
+    try {
+      // FIRST, THE SAFETY NET FOR NOTICES THAT NEVER WENT OUT.
+      //
+      // Escalation is transactional, so a case is never half escalated - but
+      // its notifications are sent after that transaction commits and cannot
+      // be rolled back with it. If the process stopped in between, the case
+      // sits on the right rung with nobody told, and no later sweep would
+      // notice: it would see a correctly escalated case inside a fresh
+      // deadline and move on.
+      //
+      // Run BEFORE the escalation, on the row as it was loaded, so it is
+      // always reasoning about a settled state rather than one this same
+      // iteration is in the middle of changing. A notice missed by the
+      // escalation below is therefore picked up by the NEXT sweep, which is
+      // the right latency for a backstop that exists to catch a crash.
+      //
+      // For the vast majority of cases - those still with their duty officer
+      // - it returns at the first line without a query.
+      reconcileOwnershipNotices(grievance, { now: nowIso })
+
+      escalateOwnership(
+        {
+          grievanceId: grievance.id,
+          grievance,
+          trigger: ESCALATION_TRIGGERS.DEADLINE_MISSED,
+        },
+        { lookups },
+        { now: nowIso },
+      )
+    } catch (error) {
+      console.warn(`[ladder] ${grievance.id} not assessed: ${classifyError(error)}`)
+    }
+
     const assessment = assessGrievance(
       {
         title: grievance.title,

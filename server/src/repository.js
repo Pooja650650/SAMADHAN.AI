@@ -1633,6 +1633,81 @@ export function listAdminIds() {
     .map((row) => row.id)
 }
 
+/**
+ * Has this user already been told about this grievance since `since`?
+ *
+ * READ-ONLY, and narrow on purpose. It exists so the escalation ladder can
+ * tell the difference between "the new owner was notified" and "the write
+ * that would have notified them failed", without keeping retry state of its
+ * own. The notification table IS the record of what was delivered, so the
+ * question is asked of it directly.
+ *
+ * `since` is compared with >=, because the notification that matters is the
+ * one written at or after the escalation it belongs to - an older one, from a
+ * previous rung, is not evidence for this one.
+ */
+export function hasNotificationSince(userId, grievanceId, type, since) {
+  if (!userId || !grievanceId || !since) return false
+  const row = db
+    .prepare(
+      `SELECT 1 FROM notifications
+       WHERE user_id = ? AND grievance_id = ? AND type = ? AND created_at >= ?
+       LIMIT 1`,
+    )
+    .get(userId, grievanceId, type, since)
+  return Boolean(row)
+}
+
+// ---------------------------------------------------------------------------
+// EXPLICIT TRANSACTION CONTROL.
+//
+// This file already opens transactions inline with db.exec('BEGIN') in a
+// dozen places, each one scoped to a single function that owns all of its own
+// writes. These three exist for the case that pattern does not cover: a
+// caller in another module that must group writes made through several
+// exported functions - the escalation ladder groups a timeline event, a
+// grievance update and an agent-run record.
+//
+// NOT A GENERAL-PURPOSE HANDLE. They deliberately do not expose `db`, so a
+// caller can group the writes this module already offers and nothing more.
+// ---------------------------------------------------------------------------
+
+/** Open a transaction. Pair with commitTransaction or rollbackTransaction. */
+export function beginTransaction() {
+  db.exec('BEGIN')
+}
+
+/** Commit the open transaction. */
+export function commitTransaction() {
+  db.exec('COMMIT')
+}
+
+/**
+ * Roll back the open transaction.
+ *
+ * ATTEMPTED UNCONDITIONALLY, NOT GUARDED BY A STATE CHECK. The first version
+ * of this asked `if (db.inTransaction)` first, which looked careful and was
+ * in fact a silent no-op: the driver here is node:sqlite's DatabaseSync, which
+ * exposes no `inTransaction` property at all, so the guard read `undefined`
+ * and skipped every rollback. A transaction opened by a failed write was then
+ * left open, and the next unrelated BEGIN anywhere in the process failed with
+ * "cannot start a transaction within a transaction".
+ *
+ * Issuing the ROLLBACK and swallowing the error covers both cases exactly -
+ * it ends a transaction that is open, and does nothing when none is. Every
+ * other rollback in this file is unguarded for the same reason.
+ *
+ * NEVER THROWS. It is called from a catch block, where a second exception
+ * would replace the original failure with a less useful one.
+ */
+export function rollbackTransaction() {
+  try {
+    db.exec('ROLLBACK')
+  } catch {
+    // No transaction was open. Nothing to undo, and nothing to report.
+  }
+}
+
 /** User IDs for officers assigned to a specific official department. */
 export function listOfficerIdsByDepartment(departmentId) {
   if (!departmentId) return []

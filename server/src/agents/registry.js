@@ -150,7 +150,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['intake', 're-triage'],
-    invokedFrom: ['src/agents/pipeline.js:264', 'src/agents/pipeline.js:503'],
+    invokedFrom: ['src/agents/pipeline.js:266', 'src/agents/pipeline.js:505'],
   }),
 
   path({
@@ -184,7 +184,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['intake', 're-triage'],
-    invokedFrom: ['src/agents/pipeline.js:374', 'src/agents/pipeline.js:514'],
+    invokedFrom: ['src/agents/pipeline.js:376', 'src/agents/pipeline.js:516'],
   }),
 
   path({
@@ -225,7 +225,75 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['escalation-sweep'],
-    invokedFrom: ['src/agents/pipeline.js:1456'],
+    invokedFrom: ['src/agents/pipeline.js:1516'],
+  }),
+
+  path({
+    id: 'ownership-ladder',
+    name: 'Ownership Escalation Agent',
+    description:
+      'Moves a case up the chain of command - duty officer, supervisor, senior officer - on a ' +
+      'citizen dispute or a missed owner deadline, and flags it for a person when there is no ' +
+      'rung left. It notifies the new owner and records the move, but never rewrites the ' +
+      "case's status, its original deadline or the duty officer it was assigned to.",
+    status: 'executable',
+    // THE DECISION MODULE, not the one that writes.
+    //
+    // The same split this registry already records for the Escalation Agent,
+    // which names agents/escalation.js while pipeline.js performs the
+    // persistence. agents/ownershipEscalation.js is the acting half: it reads
+    // the case, calls assessOwnership below, writes the timeline event and
+    // notifies the new owner. Naming it here instead would make this entry
+    // un-executable in a unit test - it imports repository.js - and would
+    // describe the plumbing rather than the judgement.
+    module: 'src/policy/ownershipLadder.js',
+    entryPoint: 'assessOwnership',
+    mode: 'sync',
+    // The decision touches nothing. Its caller writes; it does not.
+    externalIo: false,
+    // The DECISION is pure and fully reproducible (policy/ownershipLadder.js
+    // takes an injected clock and reads its own prior state from the
+    // timeline). This wrapper defaults `now` to the wall clock when a caller
+    // supplies none, so the unqualified answer is no.
+    deterministic: false,
+    // WORDED FOR THE READER, NOT FOR THE SOURCE.
+    //
+    // The admin agents endpoint strips anything that looks like internal
+    // detail before showing this - backticks, bare identifiers, names in
+    // camel case - and replaces each with "an internal parameter". The first
+    // version of this sentence named the option in backticks and reached an
+    // administrator as "the internal parameter option is supplied", which
+    // told them nothing. It says the same thing in plain words instead, so
+    // the sanitiser has nothing to remove and the published text is the text
+    // written here.
+    deterministicWhen:
+      'a clock is supplied by the caller, as both the escalation sweep and the citizen ' +
+      'reopen route do; with no clock supplied it reads the time of day',
+    executionPaths: [
+      {
+        id: 'rules',
+        module: 'src/policy/ownershipLadder.js',
+        entryPoint: 'assessOwnership',
+        mode: 'sync',
+        externalIo: false,
+        default: true,
+        conditional: null,
+        // The same strict reading buildEscalationEvent is given. Supply a
+        // clock and this is exactly reproducible - it reads its own prior
+        // state from the timeline it is handed and nothing else. Omit one and
+        // it falls back to the time of day, so the unconditional answer has
+        // to be no. Plain wording for the same reason as above.
+        deterministic: false,
+        deterministicWhen:
+          'a clock is supplied by the caller, as both call sites do; ' +
+          'with no clock supplied it reads the time of day',
+      },
+    ],
+    triggers: ['citizen-dispute', 'escalation-sweep'],
+    // The one place the decision is asked for. Its own two callers - the
+    // citizen reopen route and the escalation sweep - reach it through
+    // escalateOwnership in that file.
+    invokedFrom: ['src/agents/ownershipEscalation.js:198'],
   }),
 
   path({

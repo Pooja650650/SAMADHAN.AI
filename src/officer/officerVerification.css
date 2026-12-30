@@ -421,3 +421,41 @@
   color: #92400e;
   opacity: 0.9;
 }
+
+/* ---------------------------------------------------------------------------
+   THE ESCALATION TRAIL (extension 07).
+   Reuses the .security-notice shell so an officer reads one kind of strip on a
+   case rather than two competing designs. Only the ordered list of moves is
+   new.
+   --------------------------------------------------------------------------- */
+
+.escalation-trail {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.escalation-step {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding-left: 0.6rem;
+  border-left: 2px solid rgba(146, 64, 14, 0.35);
+}
+
+.escalation-step-move {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.76rem;
+  color: #78350f;
+}
+
+.escalation-step-why {
+  font-size: 0.7rem;
+  color: #92400e;
+  opacity: 0.85;
+}

@@ -451,6 +451,18 @@ describe('3F-2B: registry integrity', () => {
     // Explicit `now`, which is the qualified condition the metadata records.
     buildEscalationEvent: [GRIEVANCE, FIXED_NOW],
     draftResolution: [GRIEVANCE],
+    // Explicit `now` again, which is the qualified condition this entry
+    // records. The lookups stub stands in for the category master's
+    // `escalation_hours`, which the V4 file gives as `12|6` for C001.
+    assessOwnership: [
+      { categoryId: 'C001', status: 'open', timeline: [], trigger: 'DISPUTE' },
+      {
+        lookups: {
+          getPolicyFlags: (categoryId) => ({ categoryId, escalationHours: '12|6' }),
+        },
+      },
+      { now: FIXED_NOW },
+    ],
     evaluatePolicy: [
       {
         actor: 'AI_SYSTEM',

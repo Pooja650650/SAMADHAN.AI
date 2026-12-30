@@ -551,6 +551,11 @@ export const api = {
   // WHETHER A SECURITY CHECK FIRED ON THIS COMPLAINT. Reason codes and counts
   // only; the matched sentence is never carried, and the citizen has no route
   // to any of it.
+  // Extension 07. Officer-scoped: the server answers 403 for a case outside
+  // the signed-in officer's own department.
+  getEscalationHistory: (grievanceId) =>
+    request(`/my-department/grievances/${encodeURIComponent(grievanceId)}/escalations`),
+
   getSecurityReview: (grievanceId) =>
     request(`/my-department/grievances/${encodeURIComponent(grievanceId)}/security-review`),
 

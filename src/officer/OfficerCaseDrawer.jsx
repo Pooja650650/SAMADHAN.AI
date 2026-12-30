@@ -20,6 +20,7 @@ import StatusBadge from '../components/StatusBadge'
 import { api } from '../api/client'
 import { formatDateTime } from '../utils/format'
 import { isOverdue } from './departmentMetrics'
+import OfficerEscalationPanel from './OfficerEscalationPanel'
 import OfficerEvidencePanel from './OfficerEvidencePanel'
 import OfficerSecurityNotice from './OfficerSecurityNotice'
 import OfficerTaskPanel from './OfficerTaskPanel'
@@ -476,6 +477,10 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
             the complaint where it belongs and can be read in context.
           */}
           <OfficerSecurityNotice grievanceId={caseRow.id} announce={changed} />
+
+          {/* Extension 07. Renders nothing at all for a case that has never
+              escalated, which is almost all of them. */}
+          <OfficerEscalationPanel grievanceId={caseRow.id} announce={changed} />
 
           <section className="officer-case-section" aria-label="Photographs">
             <h3>

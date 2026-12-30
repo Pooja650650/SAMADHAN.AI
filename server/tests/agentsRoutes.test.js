@@ -202,7 +202,18 @@ describe('agents routes: roster', () => {
       // because both sides of that comparison move together.
       assert.deepEqual(
         body.data.map((agent) => agent.id),
-        ['triage', 'routing', 'escalation', 'resolution', 'policy-gate', 'insights'],
+        // 'ownership-ladder' sits immediately after 'escalation' deliberately:
+        // the two are read together, one answering whether a case is late and
+        // the other who now has to answer for it.
+        [
+          'triage',
+          'routing',
+          'escalation',
+          'ownership-ladder',
+          'resolution',
+          'policy-gate',
+          'insights',
+        ],
         'the roster order is approved, not merely whatever the registry happens to say',
       )
 

@@ -1,5 +1,7 @@
 import { Router } from 'express'
 import { runIntake, runReTriage } from '../agents/pipeline.js'
+import { escalateOwnership } from '../agents/ownershipEscalation.js'
+import { ESCALATION_TRIGGERS } from '../policy/ownershipLadder.js'
 import {
   receiveEvidence,
   sendEvidenceFile,
@@ -546,6 +548,45 @@ myRouter.post('/grievances/:id/reopen', (req, res) => {
     },
   )
 
+  // EXTENSION 07: A DISPUTE MOVES THE CASE UP ONE LEVEL.
+  //
+  // Ordered after the reopen above for a reason the ladder depends on: it
+  // refuses to escalate a case in a terminal status, and this case was
+  // 'resolved' until the updateGrievance call three statements ago. Asking
+  // earlier would read the stale status and decline every dispute.
+  //
+  // NEVER FATAL TO THE REOPEN. The citizen's appeal is recorded and their
+  // complaint is open again whatever the ladder does; an escalation that
+  // could not be applied must not turn a successful reopen into a 500.
+  //
+  // THE GRIEVANCE IS HANDED OVER, NOT LOOKED UP AGAIN. `updated` is the row
+  // addTimelineEvent returned a moment ago, with its timeline attached and
+  // the reopen already applied, which is exactly what the ladder needs to
+  // read.
+  try {
+    escalateOwnership(
+      { grievanceId: grievance.id, grievance: updated, trigger: ESCALATION_TRIGGERS.DISPUTE },
+      { lookups: getLookups() },
+      { now },
+    )
+  } catch (error) {
+    console.warn(`[ladder] dispute escalation skipped: ${error.message}`)
+  }
+
+  // `updated` is returned deliberately, and NOT re-read after the escalation.
+  //
+  // An earlier version re-read the grievance here, with a comment claiming the
+  // response then carried the ladder event. It never could: the ladder writes
+  // an event with actor AI_SYSTEM and type 'system', and the citizen
+  // projection admits an event only if its type is 'citizen', or its actor is
+  // 'Citizen', or its actor is 'Officer' with a status change - see
+  // citizen.js:isPublicTimelineEvent. The extra read could not change a single
+  // byte of this response.
+  //
+  // That filtering is correct and is left alone: who inside the department now
+  // answers for a case is not the citizen's business, and telling them would
+  // invite them to chase a named officer. What the citizen is owed is that
+  // their complaint is open again, which `updated` already says.
   res.json({ data: toCitizenGrievance(updated) })
 })
 

@@ -12,6 +12,7 @@ import { receiveEvidence, sendEvidenceFile, toPublicEvidence } from '../evidence
 import { HttpError } from '../errors.js'
 import { PRIORITY_VALUES, STATUS_VALUES } from '../constants.js'
 import { evidenceRelease } from '../policy/evidenceRelease.js'
+import { currentLevel, ladderDeadline, ladderMoves } from '../policy/ownershipLadder.js'
 import { securityReviewFor } from '../policy/securityEvents.js'
 
 // ---------------------------------------------------------------------------
@@ -332,6 +333,69 @@ myDepartmentRouter.get('/grievances/:id/security-review', (req, res) => {
       notice: review.flagged
         ? 'Text on this complaint matched patterns used to issue instructions to an AI system. The complaint was kept and processed normally, and no instruction in it was followed. This is not a finding about the person who reported it - please read the complaint and judge it yourself.'
         : null,
+    },
+  })
+})
+
+// ---------------------------------------------------------------------------
+// GET /api/my-department/grievances/:id/escalations - WHO ANSWERS FOR THIS NOW.
+//
+// WHY THIS ROUTE HAD TO EXIST. Extension 07 escalates a case up the chain of
+// command and NOTIFIES the department's officers that it is now theirs. An
+// audit found the other half missing: the officer received "Complaint
+// escalated to you" and had nowhere to see what that meant. The department
+// case projection carries no timeline - toDepartmentCase above returns ten
+// scalar fields and deliberately no history - and the full timeline lives
+// behind /api/grievances, which is administrator-only. So the one person
+// being asked to act had the least information about why.
+//
+// SCOPED EXACTLY LIKE EVERY OTHER CASE ROUTE HERE. departmentGrievanceId
+// re-establishes ownership from the database on every request and answers 403
+// for a case in another department, so knowing an id is never enough. No new
+// mount, no new role: this sits inside the existing officer-only router.
+//
+// WHAT IT CARRIES, AND WHAT IT DOES NOT. The rungs, the triggers, the
+// timestamps and the deadlines - parsed from the ladder's own notes, which by
+// construction contain no citizen text. NOT the dispute reason the citizen
+// wrote, which is a separate citizen-authored event on the timeline and is
+// not this endpoint's to hand out. Returning the raw timeline instead would
+// have shipped every internal note on the case to settle a question about
+// ownership.
+//
+// THE CITIZEN IS UNAFFECTED. Ladder events carry actor AI_SYSTEM and type
+// 'system', which citizen.js:isPublicTimelineEvent admits under none of its
+// three rules, so the chain of command stays out of /api/my exactly as
+// before. This route widens nothing for them.
+// ---------------------------------------------------------------------------
+myDepartmentRouter.get('/grievances/:id/escalations', (req, res) => {
+  const grievanceId = departmentGrievanceId(req, req.params.id)
+  const grievance = getGrievance(grievanceId)
+  if (!grievance) throw new HttpError(404, 'Complaint not found.')
+
+  const moves = ladderMoves(grievance.timeline)
+
+  res.json({
+    data: {
+      grievanceId,
+      // Where the case sits now. Derived from the same moves, so the list and
+      // the summary can never disagree.
+      currentLevel: currentLevel(grievance.timeline),
+      // The deadline the CURRENT owner is working to, which is NOT the
+      // citizen's due_at - that one is untouched by escalation and is already
+      // on the case list.
+      ownerDueAt: ladderDeadline(grievance.timeline),
+      escalated: moves.length > 0,
+      events: moves.map((move) => ({
+        at: move.at,
+        from: move.from,
+        to: move.to,
+        trigger: move.trigger,
+        dueAt: move.dueAt,
+      })),
+      notice:
+        currentLevel(grievance.timeline) === 'HUMAN_INTERVENTION'
+          ? 'This case has passed every automatic level and is waiting on a person. No further escalation will happen on its own.'
+          : null,
     },
   })
 })
