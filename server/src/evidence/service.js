@@ -17,6 +17,8 @@ import {
   normalizeMimeType,
   sanitizeDisplayName,
   validateCapturedAt,
+  validateEvidenceRole,
+  validateEvidenceTaskId,
   validateGps,
 } from './validate.js'
 
@@ -47,6 +49,50 @@ import {
 // own received-at. A photograph proves that a photograph exists.
 // ---------------------------------------------------------------------------
 
+/**
+ * The fail-closed default for which roles a caller may declare.
+ *
+ * EMPTY MEANS NONE, NOT ALL. Every route must say what its own callers are
+ * allowed to claim; silence is refusal.
+ */
+const NO_ROLES = Object.freeze([])
+
+/** The caller's permitted roles, with anything malformed read as "none". */
+const permittedRoles = (allowedRoles) => (Array.isArray(allowedRoles) ? allowedRoles : NO_ROLES)
+
+/**
+ * The per-complaint ceiling has been reached.
+ *
+ * THE LIMIT IS NOT CHANGED HERE, AND IS NOT BYPASSED. `maxPerComplaint`
+ * counts every stored photograph on a complaint, whoever attached it, exactly
+ * as it always has.
+ *
+ * WHAT IS FIXED IS THE SENTENCE. Until departments could upload, only a
+ * citizen ever saw this, and "this complaint already has the maximum" told
+ * them the one useful thing - withdraw one and try again. An officer blocked
+ * from attaching the "after" photograph got that same sentence, which does not
+ * mention the one thing they can actually do, and leaves field verification
+ * stuck on UNCERTAIN with no explanation of why.
+ *
+ * A STABLE CODE TRAVELS WITH IT so a screen can tell this apart from the other
+ * 409s on these routes.
+ *
+ * WHAT WAS CONSIDERED AND NOT DONE. Reserving a slot for departmental evidence
+ * would be the tidier answer, and it would change what the configured limit
+ * MEANS for a citizen - either lowering how many they may attach or raising
+ * the total a complaint can hold. Both are policy decisions about an approved
+ * operational limit, not refactors, so neither was improvised. The constraint
+ * and the reasoning are reported rather than worked around.
+ */
+function capReached(actor) {
+  const max = config.evidence.maxPerComplaint
+  const message =
+    actor === 'Citizen'
+      ? `This complaint already has the maximum of ${max} photos. Withdraw one of your own photographs if you need to attach another.`
+      : `This complaint already holds the maximum of ${max} photographs, so no further evidence can be attached to it. The limit counts every photograph on the case, including the citizen's. Ask the citizen to withdraw one of theirs, or record your finding from the evidence already attached and note the constraint in your review.`
+  return new HttpError(409, message, { code: 'EVIDENCE_CAP_REACHED' })
+}
+
 /** Status codes for the refusals storage and validation can produce. */
 const STATUS_BY_CODE = Object.freeze({
   [EVIDENCE_ERRORS.UNSUPPORTED_IMAGE_TYPE]: 415,
@@ -59,6 +105,8 @@ const STATUS_BY_CODE = Object.freeze({
   [EVIDENCE_ERRORS.GPS_ACCURACY_INVALID]: 400,
   [EVIDENCE_ERRORS.GPS_SOURCE_INVALID]: 400,
   [EVIDENCE_ERRORS.CAPTURED_AT_INVALID]: 400,
+  [EVIDENCE_ERRORS.ROLE_INVALID]: 400,
+  [EVIDENCE_ERRORS.TASK_INVALID]: 400,
   // Camera metadata is a refusal about the MEDIA, not about the request, so it
   // shares 415 with the other "this file is not acceptable" answers.
   [EVIDENCE_ERRORS.METADATA_PRESENT]: 415,
@@ -124,6 +172,13 @@ export function toPublicEvidence(row) {
             source: row.gps_source ?? null,
           },
     status: row.status,
+    // WHAT THIS PHOTOGRAPH WAS SUBMITTED AS: 'complaint', 'before', 'after',
+    // or null for anything uploaded before roles existed. It is a LABEL THE
+    // UPLOADER CHOSE, not a finding - calling a picture an "after" photo does
+    // not make it one, and field verification treats it as a claim to check.
+    role: row.evidence_role ?? null,
+    // The repair task it was attached to, when the officer named one.
+    taskId: row.task_id ?? null,
   }
 }
 
@@ -143,7 +198,7 @@ function requireUploadType(req) {
  * temporary file and is hashed before an obviously wrong coordinate refuses
  * it. The cheap check goes first.
  */
-function readMetadata(query = {}, now) {
+function readMetadata(query = {}, now, { allowedRoles = NO_ROLES } = {}) {
   const gps = validateGps({
     latitude: query.lat,
     longitude: query.lng,
@@ -155,9 +210,37 @@ function readMetadata(query = {}, now) {
   const capturedAt = validateCapturedAt(query.capturedAt, now)
   if (!capturedAt.ok) throw new HttpError(STATUS_BY_CODE[capturedAt.code] ?? 400, capturedAt.message)
 
+  const role = validateEvidenceRole(query.role)
+  if (!role.ok) throw new HttpError(STATUS_BY_CODE[role.code] ?? 400, role.message)
+
+  // THE SECOND GATE, AND THE ONE THAT MATTERS.
+  //
+  // The validator above only decides whether the word is a real role. WHICH
+  // ROLES THIS PARTICULAR CALLER MAY USE is decided by the route, which knows
+  // whether it is serving a citizen or an officer, and is passed in here. A
+  // citizen cannot declare a photograph to be the "after" picture of a repair
+  // they did not carry out.
+  //
+  // IT FAILS CLOSED. An omitted, null or non-array `allowedRoles` permits NO
+  // role at all - not every role, which is what it used to mean. A future
+  // route that forgets to say what its callers may declare gets a refusal it
+  // will notice immediately, rather than silently letting anyone call their
+  // photograph the proof that a repair was finished.
+  //
+  // OMITTING THE ROLE ENTIRELY IS STILL FINE, on every route, forever: an
+  // unlabelled attachment is the ordinary case and predates roles existing.
+  if (role.value !== null && !permittedRoles(allowedRoles).includes(role.value)) {
+    throw new HttpError(403, `A photograph cannot be attached as "${role.value}" here.`)
+  }
+
+  const taskId = validateEvidenceTaskId(query.taskId)
+  if (!taskId.ok) throw new HttpError(STATUS_BY_CODE[taskId.code] ?? 400, taskId.message)
+
   return {
     gps: gps.value,
     capturedAt: capturedAt.value,
+    role: role.value,
+    taskId: taskId.value,
     // Display only, and sanitised: it is never a path component anywhere.
     displayName: sanitizeDisplayName(query.filename),
   }
@@ -183,16 +266,40 @@ function readMetadata(query = {}, now) {
  * @param {import('express').Request} options.req   the request, read as a stream
  * @param {object} options.grievance                the ALREADY-authorised complaint
  * @param {string} options.uploaderId               the authenticated account
+ * @param {string[]} [options.allowedRoles]         which roles THIS caller may
+ *   declare. OMITTING IT PERMITS NONE: a route must state its own rule, and a
+ *   route that says nothing gets the safe answer rather than the open one.
+ * @param {string} [options.actor]                  who the timeline should name
+ * @param {(taskId: string) => void} [options.verifyTaskId]
+ *   the ROUTE's check that the named task exists, belongs to this complaint and
+ *   belongs to this caller's department. It must throw to refuse. It is not
+ *   implemented here because that decision needs a session, and nothing in this
+ *   module is allowed to read one.
  */
-export async function receiveEvidence({ req, grievance, uploaderId, now = new Date() }) {
+export async function receiveEvidence({
+  req,
+  grievance,
+  uploaderId,
+  now = new Date(),
+  allowedRoles = NO_ROLES,
+  actor = 'Citizen',
+  verifyTaskId = null,
+}) {
   const mimeType = requireUploadType(req)
-  const metadata = readMetadata(req.query, now)
+  const metadata = readMetadata(req.query, now, { allowedRoles })
+
+  // THE TASK IS CHECKED BEFORE A SINGLE BYTE IS READ, like everything else
+  // cheap. A task id that does not survive the route's check never reaches the
+  // row, so `task_id` cannot point at another department's work.
+  if (metadata.taskId !== null) {
+    if (typeof verifyTaskId !== 'function') {
+      throw new HttpError(400, 'A photograph cannot be attached to a task here.')
+    }
+    verifyTaskId(metadata.taskId)
+  }
 
   if (countEvidence(grievance.id) >= config.evidence.maxPerComplaint) {
-    throw new HttpError(
-      409,
-      `This complaint already has the maximum of ${config.evidence.maxPerComplaint} photos.`,
-    )
+    throw capReached(actor)
   }
 
   let stored
@@ -227,6 +334,8 @@ export async function receiveEvidence({ req, grievance, uploaderId, now = new Da
         createdAt: now.toISOString(),
         capturedAt: metadata.capturedAt,
         gps: metadata.gps,
+        evidenceRole: metadata.role,
+        taskId: metadata.taskId,
       },
       // The ceiling is enforced inside the INSERT as well as in the early
       // check above, so two uploads racing for the last slot cannot both win.
@@ -245,10 +354,9 @@ export async function receiveEvidence({ req, grievance, uploaderId, now = new Da
     await removeEvidence({ root: config.evidence.dir, storageKey: stored.storageKey }).catch(
       () => {},
     )
-    throw new HttpError(
-      409,
-      `This complaint already has the maximum of ${config.evidence.maxPerComplaint} photos.`,
-    )
+    // The same refusal as the early check, so losing a race and arriving late
+    // read identically to whoever was refused.
+    throw capReached(actor)
   }
 
   // THE COMPLAINT'S OWN HISTORY, not an AI audit record.
@@ -263,10 +371,15 @@ export async function receiveEvidence({ req, grievance, uploaderId, now = new Da
   try {
     addTimelineEvent(grievance.id, {
       at: row.created_at,
-      actor: 'Citizen',
+      actor,
       action: 'Photo attached',
-      note: `A photograph was attached to this complaint (${row.mime_type}).`,
-      type: 'citizen',
+      note: row.evidence_role
+        ? `A photograph was attached to this complaint as "${row.evidence_role}" (${row.mime_type}).`
+        : `A photograph was attached to this complaint (${row.mime_type}).`,
+      // A CITIZEN'S OWN UPLOAD IS THEIR HISTORY AND THEY SHOULD SEE IT. An
+      // officer's after-photo is departmental work; it is recorded as such and
+      // reaches the citizen through the resolution, not as a raw file event.
+      type: actor === 'Citizen' ? 'citizen' : 'human',
     })
   } catch {
     // The evidence is stored and recorded; a timeline failure must not undo

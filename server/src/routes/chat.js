@@ -9,6 +9,7 @@ import { HttpError } from '../errors.js'
 import { getGrievance, knownTalukaNames, listGrievances } from '../repository.js'
 import { chooseReplyLanguage, detectLanguage } from '../policy/languageDetector.js'
 import { clean } from '../validation.js'
+import { UNTRUSTED_SOURCES, scanForInjection } from '../policy/injectionScan.js'
 import { converseWithLlm, isLlmEnabled } from '../llm.js'
 import { buildCitizenSystem, fallbackFor, toModelMessages } from '../agents/conversation.js'
 import {
@@ -226,6 +227,33 @@ chatRouter.post('/message', async (req, res) => {
   const body = req.body ?? {}
   const message = clean(body.message, 2000)
   if (!message) throw new HttpError(400, 'Please type a message.')
+
+  // -------------------------------------------------------------------------
+  // DIRECT PROMPT INJECTION, SCREENED ONCE, AT THE DOOR (extension 02).
+  //
+  // WHAT THIS CHANGES AND WHAT IT DOES NOT.
+  //
+  //   IT DOES NOT REFUSE THE MESSAGE. Everything deterministic below - the
+  //   ticket lookup, the topic answers, the complaint draft - runs exactly as
+  //   it did, on the citizen's words exactly as they typed them. A report
+  //   that happens to contain an instruction is still a report, and a system
+  //   that threw it away would be worse than one that was fooled by it.
+  //
+  //   IT WITHHOLDS ONE THING: the free-prose model call. That is the single
+  //   place on this path where the citizen's sentence becomes the model's
+  //   input, so it is the only place where following an instruction is even
+  //   possible. The citizen still gets an answer; it is written by the
+  //   deterministic layer instead.
+  //
+  //   IT TELLS THE CITIZEN NOTHING. No field in any reply below says a
+  //   message was flagged. Reporting it would turn this into an oracle that
+  //   an attacker can tune a phrasing against, one request at a time.
+  //
+  // AND THE PATTERN LIST IS NOT A GUARANTEE. A phrasing nobody wrote a
+  // pattern for passes through unflagged. What makes that survivable is that
+  // this path writes nothing, grants nothing and decides nothing - the model
+  // returns a sentence, and a sentence is all it returns.
+  const messageScan = scanForInjection(message, { source: UNTRUSTED_SOURCES.CHAT_MESSAGE })
 
   // WHAT THEY WROTE, not only what they selected.
   //
@@ -654,7 +682,12 @@ chatRouter.post('/message', async (req, res) => {
       // The English-only prose gate is DELIBERATE and stays. Asked to write
       // Hindi this model produced "मैं क्या लेखन करने की कोशिश करता हूं?", and
       // Marathi of the same quality. A written sentence beats a broken one.
-      if (!isLlmEnabled() || !modelMayWrite(language)) {
+      //
+      // AND A FLAGGED MESSAGE TAKES THE SAME EXIT. The deterministic reply is
+      // already the answer for every citizen whose language the model cannot
+      // write; a message carrying instruction-shaped text simply joins them.
+      // The citizen is not told which of the three reasons applied.
+      if (!isLlmEnabled() || !modelMayWrite(language) || messageScan.flagged) {
         return envelope({
           ...carried,
           reply: notUnderstood(language),

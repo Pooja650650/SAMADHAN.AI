@@ -23,6 +23,7 @@ import { proposalsRouter } from './routes/proposals.js'
 import { myRouter } from './routes/my.js'
 import { myDepartmentRouter } from './routes/myDepartment.js'
 import { officerTasksRouter } from './routes/tasks.js'
+import { verificationRouter } from './routes/verification.js'
 import { notificationsRouter } from './routes/notifications.js'
 import { officerChatRouter } from './routes/officerChat.js'
 import { officersRouter } from './routes/officers.js'
@@ -176,6 +177,13 @@ app.use('/api/my-department', requireAuth, requireRole('officer'), myDepartmentR
 // never be reachable by a role the department case list is not. Department
 // scope is then re-checked per task, from the database, inside the router.
 app.use('/api/my-department', requireAuth, requireRole('officer'), officerTasksRouter)
+
+// Field verification (extension 04). Same path and same two guards as the two
+// routers above, with the department of each individual complaint re-checked
+// from the database inside the router. Evidence BYTES never travel through
+// these routes - the already-authorised file route in myDepartment.js remains
+// the only way to fetch an image.
+app.use('/api/my-department', requireAuth, requireRole('officer'), verificationRouter)
 
 // Admin dashboard APIs now require an admin bearer token.
 app.use('/api/grievances', requireAuth, requireAdmin, grievancesRouter)

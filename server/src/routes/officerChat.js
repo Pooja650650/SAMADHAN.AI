@@ -15,8 +15,65 @@ import {
   toModelMessages,
 } from '../agents/conversation.js'
 import { clean } from '../validation.js'
+import { UNTRUSTED_SOURCES, scanAll } from '../policy/injectionScan.js'
 
 export const officerChatRouter = Router()
+
+/**
+ * The sentence the officer is shown when retrieved case text was flagged.
+ *
+ * Fixed wording, never the matched phrase: quoting it would put an injected
+ * instruction on a second screen and tempt somebody to read it as one.
+ */
+const SECURITY_NOTICE =
+  'Text on this case matched patterns used to issue instructions. It was passed to the assistant as data only and no instruction in it was followed. The complaint itself may be entirely genuine.'
+
+/**
+ * Screen the retrieved complaint text that is about to enter a prompt.
+ *
+ * Returns the raw scan, which the prompt builder reads for its reason codes.
+ * `screenContext` below turns the same scan into what the officer is told.
+ */
+function screenRetrieved({ cases = [], focus = null }) {
+  return scanAll([
+    ...cases.map((item) => ({
+      text: [item.title, item.summary].filter(Boolean).join(' \n '),
+      source: UNTRUSTED_SOURCES.RETRIEVED_RECORD,
+      ref: item.id,
+    })),
+    ...(focus
+      ? [
+          {
+            text: [focus.title, focus.description].filter(Boolean).join(' \n '),
+            source: UNTRUSTED_SOURCES.RETRIEVED_RECORD,
+            ref: focus.id,
+          },
+        ]
+      : []),
+  ])
+}
+
+/**
+ * THE OFFICER IS TOLD, IN CODES, NEVER IN THE TEXT ITSELF.
+ *
+ * The codes say what kind of pattern matched and `refs` say which case to look
+ * at - everything a person needs to go and read it in the one place it
+ * belongs, the complaint record itself.
+ *
+ * ONE SHAPE ON EVERY BRANCH. `{ flagged: false }` is returned rather than
+ * nothing, so a screen never has to tell "not flagged" apart from "this
+ * response predates the field".
+ */
+function screenContext(context, scan = null) {
+  const untrusted = scan ?? screenRetrieved(context)
+  if (!untrusted.flagged) return { flagged: false }
+  return {
+    flagged: true,
+    signals: untrusted.signals,
+    refs: untrusted.findings.map((finding) => finding.ref).filter(Boolean),
+    notice: SECURITY_NOTICE,
+  }
+}
 
 // ---------------------------------------------------------------------------
 // The officer copilot.
@@ -222,6 +279,18 @@ officerChatRouter.post('/message', async (req, res) => {
         available: false,
         departmentId,
         caseId: focus?.id ?? null,
+        // CONSISTENT WHETHER OR NOT A MODEL ANSWERED.
+        //
+        // This field used to appear only when the copilot actually replied, so
+        // an officer on a server with no model configured - which is the
+        // normal state of this deployment - never saw it at all.
+        //
+        // ONLY WHAT IS SAFELY AVAILABLE HERE. The department queue has not
+        // been read on this branch and deliberately is not read just to
+        // populate a warning, so this screens the opened case alone. The
+        // dedicated /security-review endpoint remains the authoritative
+        // per-case answer and is unaffected by whether a model is running.
+        security: screenContext({ cases: [], focus }),
         source: 'assistant-unavailable',
       },
     })
@@ -229,9 +298,35 @@ officerChatRouter.post('/message', async (req, res) => {
 
   const { cases, insights } = gatherContext(departmentId)
 
+  // ---------------------------------------------------------------------
+  // INDIRECT INJECTION SCREENING (extension 02).
+  //
+  // The officer typed one message. Everything else about to enter the prompt
+  // - every queued case title, every summary, the opened case's reported
+  // description - was WRITTEN BY MEMBERS OF THE PUBLIC and read back out of
+  // the database. If an injection reaches this model, that is the way in.
+  //
+  // WHAT THIS DOES AND DOES NOT DO. It reports reason codes to the prompt
+  // builder so the model is told the block has instruction-shaped text in it,
+  // and it reports the same to the officer so the warning is not invisible.
+  // IT CHANGES NO CASE, HIDES NO COMPLAINT AND REFUSES NOTHING: a complaint
+  // containing the word "ignore" is usually a person who has been ignored.
+  //
+  // A FLAG IS NEVER A PERMISSION, IN EITHER DIRECTION. Nothing read here
+  // widens or narrows what this officer may see - gatherContext and
+  // gatherFocus already settled that from the session, before any text was
+  // looked at.
+  //
+  // THE OFFICER'S OWN MESSAGE IS NOT SCREENED HERE, DELIBERATELY. They are an
+  // authenticated member of staff typing into their own session; their words
+  // are a user turn, which the provider already keeps apart from the system
+  // prompt. Screening it would mean telling an officer that THEIR CASE
+  // contains suspicious text when what they actually did was type a question.
+  const untrusted = screenRetrieved({ cases, focus })
+
   const turn = await converseWithLlm(
     {
-      system: buildOfficerSystem({ departmentId, cases, insights, focus }),
+      system: buildOfficerSystem({ departmentId, cases, insights, focus, untrusted }),
       messages: toModelMessages(history, message),
     },
     // An officer gets more room than a citizen: three short steps is a longer
@@ -250,6 +345,9 @@ officerChatRouter.post('/message', async (req, res) => {
         available: true,
         departmentId,
         caseId: focus?.id ?? null,
+        // The queue and the opened case were both screened before the model
+        // was called, so a provider failure costs the officer nothing here.
+        security: screenContext({ cases, focus }, untrusted),
         source: 'assistant-unavailable',
       },
     })
@@ -269,6 +367,9 @@ officerChatRouter.post('/message', async (req, res) => {
       // Which case this answer was grounded in, echoed so the officer can see
       // that the copilot was reading the one they opened.
       caseId: focus?.id ?? null,
+      // Codes and case references, never the matched sentence - see
+      // screenContext. The same shape as both unavailable branches.
+      security: screenContext({ cases, focus }, untrusted),
       source: 'in-process-model',
     },
   })

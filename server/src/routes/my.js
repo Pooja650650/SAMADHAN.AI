@@ -443,7 +443,7 @@ myRouter.post('/grievances/:id/reopen', (req, res) => {
 // route below, which performs the same ownership check again.
 // ---------------------------------------------------------------------------
 
-/** One evidence row this citizen owns, or 404. Never a 403, never a leak. */
+/** One evidence row on a complaint this citizen owns, or 404. Never a leak. */
 function ownedEvidence(req) {
   const row = getEvidence(req.params.evidenceId)
   // The complaint behind the row is what carries ownership. Reading it through
@@ -452,6 +452,49 @@ function ownedEvidence(req) {
   const grievance = getGrievance(row.grievance_id)
   if (!grievance || grievance.userId !== req.user.id) {
     throw new HttpError(404, 'That photo is not available.')
+  }
+  return row
+}
+
+/**
+ * One evidence row this citizen may WITHDRAW, which is a narrower thing.
+ *
+ * WHY THIS IS NOT ownedEvidence, AND WHY THE DIFFERENCE ONLY APPEARED NOW.
+ *
+ * Until departments could attach photographs, every row on a citizen's
+ * complaint had been uploaded by that same citizen, so "the complaint is
+ * yours" and "the photograph is yours" were the same sentence and one check
+ * did both jobs. Extension 04 gave officers an upload route for the "after"
+ * photograph - the department's record that the work was done - and the two
+ * sentences stopped meaning the same thing.
+ *
+ * LEFT AS IT WAS, A CITIZEN COULD WITHDRAW THE DEPARTMENT'S PROOF OF REPAIR.
+ * The row would be marked withdrawn, field verification excludes withdrawn
+ * rows from the comparison, and the finding would fall back to UNCERTAIN with
+ * the after photograph "missing". The subject of a verification would have
+ * been able to delete the half of it they did not write.
+ *
+ * SO WITHDRAWAL IS CHECKED AGAINST THE UPLOADER, from the stored row. The
+ * citizen keeps every bit of control over their OWN photographs, which is what
+ * the withdraw route was built for.
+ *
+ * A 403 HERE, NOT THE 404 THIS MODULE USES EVERYWHERE ELSE - deliberately.
+ * The 404 doctrine exists so a citizen cannot discover that someone else's
+ * ticket or photograph exists. It does not apply here: this photograph is on
+ * their own complaint and is already listed to them, so pretending it does not
+ * exist would be a lie they can see through, about a thing they are entitled
+ * to know about. The sentence names NO officer, NO account and NO department -
+ * only the fact that the department attached it and the department withdraws
+ * it.
+ */
+function withdrawableEvidence(req) {
+  const row = ownedEvidence(req)
+  if (row.uploader_id !== req.user.id) {
+    throw new HttpError(
+      403,
+      'This photograph was attached by the department handling your complaint, so only they can withdraw it. Your own photographs are unaffected.',
+      { code: 'NOT_YOUR_UPLOAD' },
+    )
   }
   return row
 }
@@ -467,12 +510,29 @@ function ownedEvidence(req) {
 // Metadata travels in the query string and is validated BEFORE any byte is
 // read. All of it is optional; a complaint with no photo and no location is
 // still a complete complaint.
+//
+// WHICH ROLES A CITIZEN MAY DECLARE, AND WHY "after" IS NOT ONE OF THEM.
+//
+// A citizen is reporting a problem, so their photographs are the complaint
+// itself or the state of things beforehand. The "after" picture is the claim
+// that a repair was carried out, and that claim belongs to whoever carried it
+// out - a department, accountable for it. Letting a citizen attach one would
+// let the subject of a verification supply both sides of the comparison.
+//
+// A CITIZEN STILL CANNOT BE REFUSED FOR LEAVING IT OUT. `role` is optional and
+// absent means NULL, exactly as every photograph uploaded before today.
+const CITIZEN_ROLES = Object.freeze(['complaint', 'before'])
+
 myRouter.post('/grievances/:id/evidence', async (req, res) => {
   const grievance = ownedGrievance(req)
   const evidence = await receiveEvidence({
     req,
     grievance,
     uploaderId: req.user.id,
+    allowedRoles: CITIZEN_ROLES,
+    actor: 'Citizen',
+    // No verifyTaskId: a citizen cannot attach a photograph to a repair task.
+    // Supplying one is refused rather than silently dropped.
   })
   res.status(201).json({ data: evidence })
 })
@@ -495,8 +555,12 @@ myRouter.get('/evidence/:evidenceId/file', async (req, res) => {
 // was attached stays legible, the complaint is untouched, and the file is left
 // on disk: erasing bytes is a retention decision nobody has taken yet, and an
 // irreversible one taken by accident here could not be undone.
+//
+// AND ONLY THE CITIZEN'S OWN PHOTOGRAPHS. A departmental "after" photograph
+// sits on this complaint and is shown to the citizen, but withdrawing it is
+// not theirs to do - see withdrawableEvidence above.
 myRouter.delete('/evidence/:evidenceId', (req, res) => {
-  res.json({ data: withdrawEvidence(ownedEvidence(req)) })
+  res.json({ data: withdrawEvidence(withdrawableEvidence(req)) })
 })
 
 // GET /api/my/notifications
