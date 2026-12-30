@@ -150,7 +150,15 @@ describe('officer queue: View case', () => {
     const calls = apiCalls(drawer)
     assert.deepEqual(
       calls,
-      ['api.decideDuplicate', 'api.decideProposal', 'api.getProposal', 'api.listDuplicateDecisionsFor'],
+      [
+        'api.acceptComplaint',
+        'api.decideDuplicate',
+        'api.decideProposal',
+        'api.getProposal',
+        'api.listDuplicateDecisionsFor',
+        'api.rejectComplaint',
+        'api.updateOfficerComplaintStatus',
+      ],
       'the drawer may call only the existing officer endpoints',
     )
   })

@@ -423,7 +423,7 @@ export default function OfficerHome() {
             <MetricCard
               to="/officer/complaints?status=open"
               icon={Inbox}
-              label="Open"
+              label="Pending acceptance"
               hint="Awaiting action"
               description="Open case count could not be loaded."
               tone="blue"

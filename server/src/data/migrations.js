@@ -256,7 +256,7 @@ function hasTable(db, name) {
  * There is no per-version branching to get wrong: running an already-applied
  * body creates nothing and reports nothing.
  */
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 /** Reads PRAGMA user_version. Returns 0 when it has never been set. */
 export function readSchemaVersion(db) {
@@ -726,6 +726,44 @@ export function applyPhase6Migration(db) {
   db.exec('BEGIN')
   try {
     const applied = applyPhase6MigrationBody(db)
+    db.exec('COMMIT')
+    return applied
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* transaction already resolved */
+    }
+
+    throw error
+  }
+}
+
+export const NEW_GRIEVANCE_COLUMNS_V7 = [
+  { name: 'accepted_at', definition: 'TEXT' },
+  { name: 'accepted_by', definition: 'TEXT' },
+  { name: 'rejected_at', definition: 'TEXT' },
+  { name: 'rejected_by', definition: 'TEXT' },
+  { name: 'rejection_reason', definition: 'TEXT' },
+]
+
+export function applyPhase7MigrationBody(db) {
+  const applied = { grievanceColumnsAdded: [] }
+  if (hasTable(db, 'grievances')) {
+    for (const column of NEW_GRIEVANCE_COLUMNS_V7) {
+      if (!hasColumn(db, 'grievances', column.name)) {
+        db.exec(`ALTER TABLE grievances ADD COLUMN ${column.name} ${column.definition}`)
+        applied.grievanceColumnsAdded.push(column.name)
+      }
+    }
+  }
+  return applied
+}
+
+export function applyPhase7Migration(db) {
+  db.exec('BEGIN')
+  try {
+    const applied = applyPhase7MigrationBody(db)
     db.exec('COMMIT')
     return applied
   } catch (error) {

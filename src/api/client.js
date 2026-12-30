@@ -390,6 +390,19 @@ export const api = {
       body: { status, note },
     }),
 
+  acceptComplaint: (id) =>
+    request(`/my-department/grievances/${encodeURIComponent(id)}/accept`, { method: 'POST' }),
+  rejectComplaint: (id, reason) =>
+    request(`/my-department/grievances/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: { reason },
+    }),
+  updateOfficerComplaintStatus: (id, status, note) =>
+    request(`/my-department/grievances/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: { status, note },
+    }),
+
   addNote: (id, note) =>
     request(`/grievances/${encodeURIComponent(id)}/notes`, {
       method: 'POST',

@@ -18,8 +18,10 @@ export const MAX_EVIDENCE_BYTES = 5 * 1024 * 1024
 
 export const STATUS_LABELS = {
   open: 'Open',
+  accepted: 'Accepted',
   'in-progress': 'In progress',
   resolved: 'Resolved',
+  rejected: 'Rejected',
   escalated: 'Escalated',
 }
 

@@ -1,16 +1,28 @@
 import { Router } from 'express'
 import {
+  addTimelineEvent,
   countGrievancesMatching,
+  findUserById,
   getEvidence,
   getGrievance,
   getGrievanceDepartmentId,
   getTask,
   listEvidence,
   listGrievances,
+  updateGrievance,
 } from '../repository.js'
 import { receiveEvidence, sendEvidenceFile, toPublicEvidence } from '../evidence/service.js'
 import { HttpError } from '../errors.js'
-import { PRIORITY_VALUES, STATUS_VALUES } from '../constants.js'
+import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
+import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
+import {
+  emailComplaintAccepted,
+  emailComplaintProgress,
+  emailComplaintRejected,
+  emailComplaintResolved,
+} from '../email/triggers.js'
+import { grievanceCompletable } from '../policy/taskGraph.js'
+import { listTasks } from '../repository.js'
 import { evidenceRelease } from '../policy/evidenceRelease.js'
 import { securityReviewFor } from '../policy/securityEvents.js'
 
@@ -87,6 +99,10 @@ function searchText(value) {
   return text === '' ? undefined : text
 }
 
+function clean(value, max) {
+  return String(value ?? '').trim().slice(0, max)
+}
+
 /**
  * THE RESPONSE ALLOWLIST.
  *
@@ -102,6 +118,8 @@ function toDepartmentCase(grievance, departmentId) {
   return {
     id: grievance.id,
     title: grievance.title,
+    description: grievance.description,
+    location: grievance.location,
     category: grievance.category,
     department: grievance.department,
     // THE SCOPE ITSELF, not a field read back off the row.
@@ -120,6 +138,30 @@ function toDepartmentCase(grievance, departmentId) {
     dueAt: grievance.dueAt,
     escalated: grievance.escalated === true,
   }
+}
+
+function recipientEmail(grievance) {
+  return (grievance.userId ? findUserById(grievance.userId)?.email : null) || grievance.email
+}
+
+function citizenNotify(grievance, title, message, type, at) {
+  if (!grievance.userId) return
+  notifyWithPolicy(
+    {
+      userId: grievance.userId,
+      grievanceId: grievance.id,
+      title,
+      message,
+      type,
+      createdAt: at,
+    },
+    {
+      actor: 'HUMAN_OFFICER',
+      provenance: NOTIFY_PROVENANCE.DIRECTORY,
+      categoryId: grievance.categoryId ?? null,
+      grievanceId: grievance.id,
+    },
+  )
 }
 
 /**
@@ -158,6 +200,164 @@ myDepartmentRouter.get('/grievances', (req, res) => {
       // than assuming it. Always this officer's own department.
       departmentId,
     },
+  })
+
+  myDepartmentRouter.post('/grievances/:id/accept', (req, res) => {
+    const grievanceId = departmentGrievanceId(req, req.params.id)
+    const grievance = getGrievance(grievanceId)
+    if (!grievance) throw new HttpError(404, 'Complaint not found.')
+    if (grievance.status !== 'open') {
+      throw new HttpError(409, 'This complaint has already been accepted, rejected or progressed.', {
+        code: 'ACCEPTANCE_NOT_PENDING',
+        status: grievance.status,
+      })
+    }
+
+    const at = new Date().toISOString()
+    updateGrievance(grievanceId, {
+      status: 'accepted',
+      acceptedAt: at,
+      acceptedBy: req.user.id,
+      updatedAt: at,
+    })
+    addTimelineEvent(grievanceId, {
+      at,
+      actor: 'Officer',
+      action: 'Complaint accepted',
+      note: `Officer ${req.user.id} (${ownDepartment(req)}) accepted the complaint.`,
+      type: 'human',
+    })
+    addTimelineEvent(grievanceId, {
+      at,
+      actor: 'Officer',
+      action: 'Status changed to Accepted',
+      note: 'The department accepted your complaint.',
+      type: 'human',
+    })
+
+    const email = recipientEmail(grievance)
+    if (email) {
+      emailComplaintAccepted({
+        grievance: { ...grievance, updatedAt: at },
+        recipientEmail: email,
+        officerName: req.user.name,
+        departmentName: grievance.department,
+      })
+    }
+    citizenNotify(
+      grievance,
+      'Complaint accepted',
+      `Your complaint ${grievance.id} was accepted by ${grievance.department}.`,
+      'status',
+      at,
+    )
+    res.json({ data: { id: grievanceId, status: 'accepted', acceptedAt: at, acceptedBy: req.user.id } })
+  })
+
+  myDepartmentRouter.post('/grievances/:id/reject', (req, res) => {
+    const grievanceId = departmentGrievanceId(req, req.params.id)
+    const grievance = getGrievance(grievanceId)
+    if (!grievance) throw new HttpError(404, 'Complaint not found.')
+    if (grievance.status !== 'open') {
+      throw new HttpError(409, 'This complaint has already been accepted, rejected or progressed.', {
+        code: 'REJECTION_NOT_PENDING',
+        status: grievance.status,
+      })
+    }
+    const reason = clean(req.body?.reason, 1000)
+    if (!reason) throw new HttpError(400, 'A rejection reason is required.')
+
+    const at = new Date().toISOString()
+    updateGrievance(grievanceId, {
+      status: 'rejected',
+      rejectedAt: at,
+      rejectedBy: req.user.id,
+      rejectionReason: reason,
+      updatedAt: at,
+    })
+    addTimelineEvent(grievanceId, {
+      at,
+      actor: 'Officer',
+      action: 'Complaint rejected',
+      note: `Officer ${req.user.id} (${ownDepartment(req)}) rejected the complaint. Reason: ${reason}`,
+      type: 'human',
+    })
+    addTimelineEvent(grievanceId, {
+      at,
+      actor: 'Officer',
+      action: 'Status changed to Rejected',
+      note: 'The department rejected this complaint.',
+      type: 'human',
+    })
+
+    const email = recipientEmail(grievance)
+    if (email) emailComplaintRejected({ grievance: { ...grievance, updatedAt: at }, recipientEmail: email, reason })
+    citizenNotify(
+      grievance,
+      'Complaint rejected',
+      `Your complaint ${grievance.id} was rejected. Reason: ${reason}`,
+      'status',
+      at,
+    )
+    res.json({ data: { id: grievanceId, status: 'rejected', rejectedAt: at, rejectedBy: req.user.id } })
+  })
+
+  myDepartmentRouter.patch('/grievances/:id/status', (req, res) => {
+    const grievanceId = departmentGrievanceId(req, req.params.id)
+    const grievance = getGrievance(grievanceId)
+    if (!grievance) throw new HttpError(404, 'Complaint not found.')
+    const status = clean(req.body?.status, 24)
+    const note = clean(req.body?.note, 1000)
+    if (!['in-progress', 'resolved'].includes(status)) {
+      throw new HttpError(400, 'Officer status must be in-progress or resolved.')
+    }
+    if (!['accepted', 'in-progress'].includes(grievance.status)) {
+      throw new HttpError(409, 'The complaint must be accepted before progress or resolution.')
+    }
+    if (status === 'resolved') {
+      const { ok, pending } = grievanceCompletable(listTasks(grievanceId))
+      if (!ok) {
+        throw new HttpError(409, 'Required departmental tasks are still outstanding.', {
+          code: 'TASKS_OUTSTANDING',
+          pending,
+        })
+      }
+    }
+
+    const at = new Date().toISOString()
+    updateGrievance(grievanceId, { status, updatedAt: at })
+    addTimelineEvent(grievanceId, {
+      at,
+      actor: 'Officer',
+      action: 'Complaint progress updated',
+      note: `Officer ${req.user.id} (${ownDepartment(req)}) updated progress. ${note || ''}`.trim(),
+      type: 'human',
+    })
+    addTimelineEvent(grievanceId, {
+      at,
+      actor: 'Officer',
+      action: `Status changed to ${STATUS_LABELS[status]}`,
+      note: note || `The department marked the complaint ${STATUS_LABELS[status].toLowerCase()}.`,
+      type: 'human',
+    })
+
+    const email = recipientEmail(grievance)
+    if (email && status === 'in-progress') {
+      emailComplaintProgress({ grievance: { ...grievance, updatedAt: at }, recipientEmail: email, status: 'In progress', note })
+    }
+    if (email && status === 'resolved') {
+      emailComplaintResolved({ grievance: { ...grievance, updatedAt: at }, recipientEmail: email })
+    }
+    citizenNotify(
+      grievance,
+      status === 'resolved' ? 'Complaint resolved' : 'Complaint progress update',
+      status === 'resolved'
+        ? `Your complaint ${grievance.id} has been resolved. ${note || ''}`.trim()
+        : `Your complaint ${grievance.id} is now in progress. ${note || ''}`.trim(),
+      status === 'resolved' ? 'resolved' : 'status',
+      at,
+    )
+    res.json({ data: { id: grievanceId, status, updatedAt: at } })
   })
 })
 

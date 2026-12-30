@@ -257,7 +257,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['officer-resolution-draft'],
-    invokedFrom: ['src/routes/grievances.js:405'],
+    invokedFrom: ['src/routes/grievances.js:436'],
   }),
 
   path({

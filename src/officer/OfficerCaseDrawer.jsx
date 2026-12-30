@@ -361,6 +361,81 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
     } finally {
       setBusy(false)
     }
+
+  }
+
+  async function acceptComplaint() {
+    if (!globalThis.confirm(`Accept complaint ${caseRow.id}?`)) return
+    setBusy(true)
+    setFailure('')
+    try {
+      await api.acceptComplaint(caseRow.id)
+      setNotice('Complaint accepted. The citizen has been emailed.')
+      setChanged((current) => current + 1)
+      onCaseChanged?.()
+    } catch (caught) {
+      setFailure(caught?.message ?? 'The complaint could not be accepted.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function rejectComplaint() {
+    const reason = globalThis.prompt('Enter the rejection reason for the citizen:')
+    if (reason === null) return
+    if (!reason.trim()) {
+      setFailure('A rejection reason is required.')
+      return
+    }
+    setBusy(true)
+    setFailure('')
+    try {
+      await api.rejectComplaint(caseRow.id, reason.trim())
+      setNotice('Complaint rejected. The citizen has been emailed the reason.')
+      setChanged((current) => current + 1)
+      onCaseChanged?.()
+    } catch (caught) {
+      setFailure(caught?.message ?? 'The complaint could not be rejected.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function startWork() {
+    if (!globalThis.confirm(`Start work on complaint ${caseRow.id}?`)) return
+    setBusy(true)
+    setFailure('')
+    try {
+      await api.updateOfficerComplaintStatus(caseRow.id, 'in-progress', 'Work has started.')
+      setNotice('Work has started. The citizen has been emailed.')
+      setChanged((current) => current + 1)
+      onCaseChanged?.()
+    } catch (caught) {
+      setFailure(caught?.message ?? 'Progress could not be updated.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function resolveComplaint() {
+    const note = globalThis.prompt('Enter the resolution summary for the citizen:')
+    if (note === null) return
+    if (!note.trim()) {
+      setFailure('A resolution summary is required.')
+      return
+    }
+    setBusy(true)
+    setFailure('')
+    try {
+      await api.updateOfficerComplaintStatus(caseRow.id, 'resolved', note.trim())
+      setNotice('Complaint resolved. The citizen has been emailed.')
+      setChanged((current) => current + 1)
+      onCaseChanged?.()
+    } catch (caught) {
+      setFailure(caught?.message ?? 'The complaint could not be resolved.')
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function confirmDuplicate() {
@@ -453,6 +528,34 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
               <dd className={due.tone === 'late' ? 'officer-due-late' : undefined}>{due.label}</dd>
             </div>
           </dl>
+
+          {caseRow.status === 'open' && (
+            <div className="officer-case-actions">
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={acceptComplaint}>
+                Accept complaint
+              </button>
+              <button type="button" className="btn btn-danger" disabled={busy} onClick={rejectComplaint}>
+                Reject complaint
+              </button>
+            </div>
+          )}
+          {caseRow.status === 'accepted' && (
+            <div className="officer-case-actions">
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={startWork}>
+                Start work
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={resolveComplaint}>
+                Mark resolved
+              </button>
+            </div>
+          )}
+          {caseRow.status === 'in-progress' && (
+            <div className="officer-case-actions">
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={resolveComplaint}>
+                Mark resolved
+              </button>
+            </div>
+          )}
 
           {/* Announced, not merely shown: a decision changes this page. */}
           {notice && (

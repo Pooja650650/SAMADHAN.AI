@@ -265,7 +265,23 @@
 }
 
 .verify-file-input {
-  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.verify-file-label {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.verify-file-label.is-disabled {
+  pointer-events: none;
+  opacity: 0.6;
 }
 
 .verify-upload-hint {

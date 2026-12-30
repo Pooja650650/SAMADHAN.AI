@@ -331,6 +331,21 @@ export const config = {
     // prints it once. Set ADMIN_PASSWORD in server/.env for a stable login.
     password: process.env.ADMIN_PASSWORD ?? '',
   },
+  smtp: {
+    enabled: String(process.env.SMTP_ENABLED ?? 'true').trim().toLowerCase() !== 'false',
+    host: (process.env.SMTP_HOST ?? '').trim(),
+    port: readPositiveInt('SMTP_PORT', process.env.SMTP_PORT, 587),
+    secure:
+      String(process.env.SMTP_SECURE ?? '').trim().toLowerCase() === 'true'
+        ? true
+        : String(process.env.SMTP_SECURE ?? '').trim().toLowerCase() === 'false'
+          ? false
+          : readPositiveInt('SMTP_PORT', process.env.SMTP_PORT, 587) === 465,
+    user: (process.env.SMTP_USER ?? '').trim(),
+    pass: process.env.SMTP_PASS ?? '',
+    from: (process.env.SMTP_FROM ?? '').trim(),
+    timeoutMs: readPositiveMs('SMTP_TIMEOUT_MS', process.env.SMTP_TIMEOUT_MS, 10_000),
+  },
   // Citizen chatbot bridge. This is intentionally not a fake assistant: when
   // no webhook is configured the API returns a clear "not configured" response.
   chatbot: {

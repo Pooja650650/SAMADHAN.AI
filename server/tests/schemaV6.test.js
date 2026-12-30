@@ -13,6 +13,7 @@ import {
   applyPhase5MigrationBody,
   applyPhase6Migration,
   applyPhase6MigrationBody,
+  applyPhase7MigrationBody,
   readSchemaVersion,
   writeSchemaVersion,
 } from '../src/data/migrations.js'
@@ -131,7 +132,7 @@ const addEvent = (db, over = {}) => {
 
 describe('schema v6: the migration creates exactly what it claims', () => {
   it('the version constant names this migration', () => {
-    assert.equal(SCHEMA_VERSION, 6)
+    assert.equal(SCHEMA_VERSION, 7)
   })
 
   it('reports the table, indexes and column it created', () => {
@@ -232,8 +233,8 @@ describe('schema v6: the migration creates exactly what it claims', () => {
 // ===========================================================================
 
 describe('schema v6: a database at any earlier version upgrades', () => {
-  for (const from of [0, 1, 2, 3, 4, 5]) {
-    it(`version ${from} reaches version 6 with its data intact`, () => {
+  for (const from of [0, 1, 2, 3, 4, 5, 6]) {
+    it(`version ${from} reaches version 7 with its data intact`, () => {
       const db = baseDatabase({ through: from })
       seed(db)
       writeSchemaVersion(db, from)
@@ -244,9 +245,10 @@ describe('schema v6: a database at any earlier version upgrades', () => {
       if (from < 4) applyPhase4MigrationBody(db)
       if (from < 5) applyPhase5MigrationBody(db)
       applyPhase6MigrationBody(db)
+      if (from < 7) applyPhase7MigrationBody(db)
       writeSchemaVersion(db, SCHEMA_VERSION)
 
-      assert.equal(readSchemaVersion(db), 6)
+      assert.equal(readSchemaVersion(db), 7)
       assert.ok(tablesOf(db).includes('grievance_answer_events'))
 
       // THE DATA SURVIVED, UNCHANGED.

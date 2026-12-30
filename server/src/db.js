@@ -11,6 +11,7 @@ import {
   applyPhase4MigrationBody,
   applyPhase5MigrationBody,
   applyPhase6MigrationBody,
+  applyPhase7MigrationBody,
   readSchemaVersion,
   writeSchemaVersion,
 } from './data/migrations.js'
@@ -172,6 +173,17 @@ function applyBaseSchema(handle) {
 
   CREATE INDEX IF NOT EXISTS idx_notifications_user
     ON notifications (user_id, read_at, created_at);
+
+  CREATE TABLE IF NOT EXISTS email_notifications (
+    event_key      TEXT PRIMARY KEY,
+    recipient_email TEXT NOT NULL,
+    subject         TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    attempts       INTEGER NOT NULL DEFAULT 1,
+    error_code     TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+  );
 `)
 
   // Databases created before the citizen portal do not have grievances.user_id.
@@ -285,6 +297,7 @@ function migrateIfNeeded(handle, capability, targetIsProtected) {
     // Version 6. Dynamic intake answers and their permanent history, reported
     // under its own key for the same reason as the four above.
     applied.answers = applyPhase6MigrationBody(handle)
+    applied.acceptance = applyPhase7MigrationBody(handle)
     writeSchemaVersion(handle, SCHEMA_VERSION)
 
     handle.exec('COMMIT')

@@ -76,6 +76,11 @@ const FIELD_TO_COLUMN = {
   aiConfidence: 'ai_confidence',
   assignedAgent: 'assigned_agent',
   assignedTo: 'assigned_to',
+  acceptedAt: 'accepted_at',
+  acceptedBy: 'accepted_by',
+  rejectedAt: 'rejected_at',
+  rejectedBy: 'rejected_by',
+  rejectionReason: 'rejection_reason',
   tags: 'tags',
   // --- official dataset fields, added by the Phase 1 migration -------------
   // All seven are nullable. NULL means "not evaluated against the official
@@ -200,6 +205,11 @@ function mapRow(row) {
     aiConfidence: row.ai_confidence,
     assignedAgent: row.assigned_agent,
     assignedTo: row.assigned_to,
+    acceptedAt: row.accepted_at ?? null,
+    acceptedBy: row.accepted_by ?? null,
+    rejectedAt: row.rejected_at ?? null,
+    rejectedBy: row.rejected_by ?? null,
+    rejectionReason: row.rejection_reason ?? null,
     tags: JSON.parse(row.tags || '[]'),
     // --- official policy fields, admin-facing -------------------------------
     // Written by the assessment pipeline; NULL until it has run against

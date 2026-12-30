@@ -353,23 +353,22 @@ export default function OfficerVerificationPanel({ grievanceId, announce, onChan
               </option>
             ))}
           </select>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => fileRef.current?.click()}
-            disabled={busyAny}
-          >
+          <label className={`btn btn-secondary verify-file-label ${busyAny ? 'is-disabled' : ''}`}>
             <Camera size={14} aria-hidden="true" />{' '}
             {busy === 'upload' ? 'Attaching…' : 'Choose a photograph'}
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            className="verify-file-input"
-            onChange={onFileChosen}
-            aria-label="Choose a photograph to attach"
-          />
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="verify-file-input"
+              onChange={onFileChosen}
+              onClick={(event) => {
+                event.currentTarget.value = ''
+              }}
+              disabled={busyAny}
+              aria-label="Choose a photograph to attach"
+            />
+          </label>
         </div>
         <p className="verify-upload-hint">
           The complaint photograph belongs to the citizen; a department may attach the state it found

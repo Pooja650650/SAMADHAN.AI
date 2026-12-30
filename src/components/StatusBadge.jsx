@@ -2,8 +2,10 @@ import { STATUS_LABELS } from '../utils/constants'
 
 const TONE_BY_STATUS = {
   open: 'badge-open',
+  accepted: 'badge-in-progress',
   'in-progress': 'badge-in-progress',
   resolved: 'badge-resolved',
+  rejected: 'badge-danger',
   escalated: 'badge-escalated',
 }
 

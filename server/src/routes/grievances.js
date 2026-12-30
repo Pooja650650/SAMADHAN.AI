@@ -3,6 +3,12 @@ import { runIntake, runReTriage } from '../agents/pipeline.js'
 import { draftResolution } from '../agents/resolution.js'
 import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
+import {
+  emailComplaintAccepted,
+  emailComplaintAssigned,
+  emailComplaintResolved,
+  emailComplaintSubmitted,
+} from '../email/triggers.js'
 import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import { traceUrl } from '../observability/langfuse.js'
 import { grievanceCompletable, summariseTasks } from '../policy/taskGraph.js'
@@ -13,6 +19,7 @@ import {
   getGrievance,
   getGrievanceDepartmentId,
   getGrievanceTaskEvents,
+  findUserById,
   listAdminIds,
   listGrievances,
   listOfficerIdsByDepartment,
@@ -115,6 +122,10 @@ grievancesRouter.post('/', async (req, res) => {
 
   const grievance = await runIntake(payload)
 
+  if (payload.email) {
+    emailComplaintSubmitted({ grievance, recipientEmail: payload.email })
+  }
+
   notifyUsers(
     listAdminIds(),
     {
@@ -129,8 +140,19 @@ grievancesRouter.post('/', async (req, res) => {
 
   const deptId = getGrievanceDepartmentId(grievance.id)
   if (deptId) {
+    const officerIds = listOfficerIdsByDepartment(deptId)
+    for (const officerId of officerIds) {
+      const officer = findUserById(officerId)
+      if (officer?.email) {
+        emailComplaintAssigned({
+          grievance,
+          officerEmail: officer.email,
+          officerId,
+        })
+      }
+    }
     notifyUsers(
-      listOfficerIdsByDepartment(deptId),
+      officerIds,
       {
         grievanceId: grievance.id,
         title: 'New complaint assigned',
@@ -148,7 +170,7 @@ grievancesRouter.post('/', async (req, res) => {
 // PATCH /api/grievances/:id/status — change status and add a timeline event.
 grievancesRouter.patch('/:id/status', (req, res) => {
   const { status, note } = req.body ?? {}
-  if (!STATUS_VALUES.includes(status)) {
+  if (!STATUS_VALUES.includes(status) || status === 'accepted' || status === 'rejected') {
     throw new HttpError(400, `Status must be one of: ${STATUS_VALUES.join(', ')}`)
   }
 
@@ -187,6 +209,15 @@ grievancesRouter.patch('/:id/status', (req, res) => {
     note: updateNote,
     type: 'human',
   })
+
+  const recipientEmail =
+    (grievance.userId ? findUserById(grievance.userId)?.email : null) || grievance.email
+  if (recipientEmail && status === 'in-progress') {
+    emailComplaintAccepted({ grievance: { ...grievance, updatedAt: at }, recipientEmail })
+  }
+  if (recipientEmail && status === 'resolved') {
+    emailComplaintResolved({ grievance: { ...grievance, updatedAt: at }, recipientEmail })
+  }
 
   // Citizen notification only when the case belongs to a registered user.
   //

@@ -108,7 +108,7 @@ describe('repository: temporary database isolation', () => {
     // 35 through schema version 4, two more at v5, one more at v6. This count
     // moves with an additive migration and is expected to: what it guards is
     // that no column vanished and none appeared unnoticed.
-    assert.equal(columns.length, 38)
+    assert.equal(columns.length, 43)
     for (const column of [...NEW_COLUMNS, ...POLICY_FLAG_COLUMNS, 'resolution_actor',
       'ai_auto_closed', 'client_submission_id', 'applied_policy_version', 'answers_json']) {
       assert.ok(columns.includes(column), column)
@@ -161,7 +161,7 @@ describe('repository: legacy insert compatibility', () => {
     }
   })
 
-  it('returns the 30-key admin projection: the original 24 plus the approved additions', () => {
+  it('returns the 35-key admin projection: the original 24 plus the approved additions', () => {
     const id = nextId()
     const created = createGrievance(legacyPayload(id))
 
@@ -180,7 +180,9 @@ describe('repository: legacy insert compatibility', () => {
     // the derived escalation indicator. Nothing else was added.
     assert.deepEqual(Object.keys(created).sort(), [
       ...ORIGINAL_24,
-      'categoryId', 'escalated', 'escalatedAt', 'policyDecision', 'policyReason', 'slaDays',
+      'acceptedAt', 'acceptedBy', 'categoryId', 'escalated', 'escalatedAt',
+      'policyDecision', 'policyReason', 'rejectedAt', 'rejectedBy',
+      'rejectionReason', 'slaDays',
     ].sort())
 
     // Still deliberately absent: raw policy flags belong to the Category
@@ -306,7 +308,7 @@ describe('repository: the seven official mappings', () => {
     const id = nextId()
     createGrievance({ ...legacyPayload(id), categoryId: 'C001', slaDays: 5 })
     const row = rawRow(id)
-    assert.equal(Object.keys(row).length, 38, 'all 38 columns are present on the row')
+    assert.equal(Object.keys(row).length, 43, 'all 43 columns are present on the row')
     assert.equal(row.title, 'Streetlight out', 'a legacy column is not shifted')
     assert.equal(row.tags, JSON.stringify(['infrastructure', 'medium priority']))
     assert.equal(row.category_id, 'C001')
