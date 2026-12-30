@@ -10,7 +10,10 @@ import {
   appendAudit,
   createGrievance,
   departmentRiskStats,
+  getActivePolicyLocalRule,
   getGrievance,
+  getGrievanceTaluka,
+  knownTalukaNames,
   listGrievances,
   nextSequence,
   recordAgentRun,
@@ -18,6 +21,9 @@ import {
   updateGrievance,
   workloadByOfficer,
 } from '../repository.js'
+import { recordAnswers } from '../policy/answerIntake.js'
+import { serialiseAnswers } from '../policy/answerValidation.js'
+import { resolveTaluka } from '../policy/locationResolver.js'
 import { classifyError } from '../observability/redact.js'
 import { decisionAttributes, retrievalAttributes } from '../observability/decisionEvents.js'
 import { startTrace } from '../observability/langfuse.js'
@@ -134,6 +140,83 @@ async function classify(input, options, trace = null, parentSpanId = null) {
   return result
 }
 
+/**
+ * The official taluka a complaint came from, or null.
+ *
+ * WHY THIS EXISTS. The Mock Grievance History records where a complaint came
+ * from as `broad_location_taluka` - one official place name. A live complaint
+ * carries whatever the citizen typed. Until now nothing bridged the two, so
+ * `grievances.broad_location_taluka` was ALWAYS NULL for live cases while the
+ * column, its index and three readers of it already existed.
+ *
+ * THE OFFICIAL VOCABULARY, AND WHY IT IS THE HISTORY'S.
+ * knownTalukaNames() reads DISTINCT broad_location_taluka from the loaded
+ * grievance_history - the same list routes/insights.js already resolves
+ * against, so intake and recurrence cannot disagree about what a place is
+ * called. It was verified to be EXACTLY the sixteen talukas the V2, V3 and V4
+ * local_rules files key on (Ardhapur, Bhokar, Biloli, Degloor, Dharmabad,
+ * Hadgaon, Himayatnagar, Kandhar, Kinwat, Loha, Mahur, Mudkhed, Mukhed,
+ * Naigaon, Nanded, Umri - identical sets, no name differs), so when local-rule
+ * overrides are implemented they will look up a key that already matches.
+ *
+ * Reading it from the ACTIVE POLICY SNAPSHOT instead was considered and
+ * rejected for now: that would make place resolution depend on a version
+ * having been activated, and before the first activation nothing would
+ * resolve. The history is loaded by the ordinary dataset load.
+ *
+ * IT MATCHES, IT NEVER GUESSES. policy/locationResolver.js finds an official
+ * name as a whole word; a near-miss, two different places, or no official list
+ * at all all return null. Null means "not established" and is stored as such -
+ * a guessed taluka would be reported to a supervisor as a local pattern and
+ * would silently route a case under a local rule that was never meant for it.
+ *
+ * IT CAN NEVER FAIL AN INTAKE. Every failure path returns null: no history
+ * loaded, an unreadable table, a throw inside the resolver. A citizen's
+ * complaint must not be lost because a reference table is missing.
+ *
+ * @param {string} location the citizen's own free text, never a client taluka
+ * @returns {string|null} the OFFICIAL spelling, or null
+ */
+function resolveOfficialTaluka(location) {
+  try {
+    const official = knownTalukaNames()
+    if (!Array.isArray(official) || official.length === 0) return null
+    return resolveTaluka(location ?? '', official).taluka
+  } catch (error) {
+    // Reported, never thrown. classifyError returns a category, not a message,
+    // so nothing from the database or the citizen's text reaches the log.
+    console.warn(`[intake] taluka resolution unavailable: ${classifyError(error)}`)
+    return null
+  }
+}
+
+/**
+ * The answers envelope to store at creation, before anything can judge it.
+ *
+ * UNJUDGED ON PURPOSE. `invalid` and `missing` are empty and `policyVersion`
+ * is null, which is the truthful record of this moment: these answers have
+ * been RECEIVED and not yet examined. recordAssessment fills the verdict in
+ * once the category - and therefore the question list - exists.
+ *
+ * Returns null for anything that is not a plain object, so a caller that sends
+ * no answers writes exactly the row it writes today. The route has already
+ * refused a malformed or oversized payload with a 400; this is the second line
+ * of the same defence, and it fails closed by storing nothing rather than
+ * storing something it cannot describe.
+ */
+function initialAnswersJson(answers) {
+  if (typeof answers !== 'object' || answers === null || Array.isArray(answers)) return null
+  if (Object.keys(answers).length === 0) return null
+  const serialised = serialiseAnswers({
+    values: answers,
+    invalid: [],
+    missing: [],
+    policyVersion: null,
+    validatedAt: null,
+  })
+  return serialised.ok ? serialised.json : null
+}
+
 export async function runIntake(payload, { userId = null } = {}) {
   // One trace for one real intake. startTrace does no I/O and makes no network
   // call; when Langfuse is unconfigured every record() is dropped on export.
@@ -186,6 +269,30 @@ export async function runIntake(payload, { userId = null } = {}) {
       id,
       userId,
       status: 'open',
+      // DERIVED HERE, ON THE SERVER, AND AFTER THE SPREAD ON PURPOSE.
+      //
+      // `payload` is spread above, so a caller that put a broadLocationTaluka
+      // in it would otherwise have it written verbatim. Neither intake route
+      // builds one today - both assemble their payload from named fields - but
+      // this line means a future caller cannot introduce one by accident
+      // either. The only value that can reach the column is one this server
+      // matched against the official list.
+      //
+      // The citizen's own `location` text is untouched and still stored: this
+      // records which official place it was recognised as, never replaces what
+      // they wrote.
+      broadLocationTaluka: resolveOfficialTaluka(payload?.location),
+      // THE CITIZEN'S ANSWERS, STORED BEFORE THEY CAN BE JUDGED.
+      //
+      // The category is not resolved until the assessment runs a few lines
+      // below, so there is nothing yet to validate these against. They are
+      // written anyway, verbatim and unjudged, because an answer that exists
+      // only in an in-flight request is an answer that a later failure
+      // deletes. recordAssessment adds the verdict once the category exists.
+      //
+      // The route has already refused an oversized or malformed payload, so
+      // null here means the citizen supplied nothing.
+      answersJson: initialAnswersJson(payload?.answers),
       category: triage.category,
       department: triage.department,
       priority: triage.priority,
@@ -794,8 +901,21 @@ function recordAssessment(
       status: grievance.status,
       timeline: grievance.timeline,
       requestedAction: 'CLASSIFY',
+      // The official place this complaint was recognised as coming from,
+      // resolved at intake. Read through its own narrow accessor rather than
+      // from the grievance projection, which deliberately does not carry it.
+      // Null whenever the text named no official taluka - no local rule can
+      // apply then.
+      taluka: getGrievanceTaluka(grievance.id),
     },
-    { lookups: getLookups() },
+    {
+      lookups: getLookups(),
+      // The ACTIVE policy version's local rule, looked up once the category is
+      // known. Returns null when no version is activated, when the place did
+      // not resolve, or when no rule covers this pair - all of which the
+      // supplied README defines as "master defaults".
+      getLocalRule: (categoryId, taluka) => getActivePolicyLocalRule(categoryId, taluka),
+    },
     { now: at },
   )
 
@@ -841,7 +961,37 @@ function recordAssessment(
   // An identity-hidden case must not carry its reference number off-site.
   if (trace && assessment.anonymiseIdentity === true) trace.identityHidden = true
 
-  return persistAssessment(grievance.id, assessment, at, agent, trace, parentSpanId)
+  const persisted = persistAssessment(grievance.id, assessment, at, agent, trace, parentSpanId)
+
+  // --- the dynamic intake questions (HackFusion extension 01) --------------
+  //
+  // HERE, AND NOT EARLIER, BECAUSE THE CATEGORY IS THE QUESTION LIST. Which
+  // fields a complaint must answer comes from required_fields on its resolved
+  // category, and the category does not exist until the line above has run.
+  // The answers themselves were already stored verbatim at creation, so
+  // nothing is at risk in the interval - what happens now is the JUDGEMENT.
+  //
+  // RE-TRIAGE RE-JUDGES, ON PURPOSE. recordAssessment runs again when a
+  // citizen edits a complaint, and a changed category legitimately changes
+  // which questions are owed. The escalation sweep does NOT call this path,
+  // so a case sitting past its deadline does not accumulate a history row
+  // every time the clock is checked.
+  //
+  // IT CAN NEVER BREAK AN INTAKE. A failure here is swallowed deliberately:
+  // the complaint, its reference number and its assessment are already
+  // persisted, and losing all of that because a question list could not be
+  // evaluated would be the exact failure the brief warns against - "request
+  // missing information without losing a report".
+  try {
+    recordAnswers(grievance.id, assessment.categoryId, undefined, {
+      source: 'INTAKE',
+      at,
+    })
+  } catch {
+    /* answers are already stored verbatim; the verdict can be recomputed */
+  }
+
+  return persisted
 }
 
 /**
@@ -868,6 +1018,31 @@ function persistAssessment(grievanceId, assessment, at, agent, trace = null, par
     slaDays: assessment.slaDays,
     policyDecision: assessment.decision,
     policyReason: assessment.ruleId,
+    // WHICH SNAPSHOT PRODUCED THIS DECISION. Null until a policy version has
+    // been activated, which is the honest value for a case evaluated against
+    // the original three-file dataset.
+    appliedPolicyVersion: assessment.effectivePolicy?.policyVersion ?? null,
+  }
+
+  // THE PUBLISHED DEADLINE FOLLOWS THE OFFICIAL POLICY, ONCE THERE IS ONE.
+  //
+  // `due_at` is written at creation from the per-priority table - 48 hours for
+  // a medium case - because that is all the system knows before the category
+  // has been resolved. It was then never updated, so the date shown to a
+  // citizen and used by the legacy SLA monitor had no relationship to the
+  // category master's sla_days at all: a 5-day category and a 2-day category
+  // both published 48 hours.
+  //
+  // Now that the assessment resolves an EFFECTIVE deadline - master sla_days,
+  // overlaid by this place's local rule, and anchored to the ORIGINAL
+  // createdAt (G2) - that is the honest value to publish.
+  //
+  // ONLY WHEN ONE WAS GENUINELY ESTABLISHED. A case with no resolved category,
+  // unusable lookups or an unparseable timestamp yields null here, and the
+  // existing priority-derived value is left exactly as it was rather than
+  // being replaced by nothing.
+  if (typeof assessment.dueAt === 'string' && assessment.dueAt !== '') {
+    fields.dueAt = assessment.dueAt
   }
 
   try {

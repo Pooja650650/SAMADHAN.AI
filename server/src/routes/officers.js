@@ -3,6 +3,7 @@ import { Router } from 'express'
 import { ROLES, hashPassword, publicUser } from '../auth.js'
 import { getLookups } from '../data/lookupStore.js'
 import { HttpError } from '../errors.js'
+import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import {
   createUser,
   findUserByEmail,
@@ -101,6 +102,19 @@ officersRouter.post('/', (req, res) => {
     updatedAt: now,
   })
 
+  const dept = getLookups()?.getDepartment?.(departmentId)
+  notifyWithPolicy(
+    {
+      userId: user.id,
+      grievanceId: null,
+      title: 'Department assigned',
+      message: `Your officer account has been assigned to ${dept?.department_name ?? departmentId}.`,
+      type: 'assigned',
+      createdAt: now,
+    },
+    { actor: 'HUMAN_OFFICER', provenance: NOTIFY_PROVENANCE.DIRECTORY },
+  )
+
   // publicUser, so no password hash leaves the server. No session is created:
   // an admin provisions the account, the officer signs in themselves.
   res.status(201).json({ data: publicUser(user) })
@@ -178,6 +192,21 @@ officersRouter.patch('/:id', (req, res) => {
   }
   if (outcome.reason === 'EMAIL_TAKEN') {
     throw new HttpError(409, 'Another account already uses this email address.')
+  }
+
+  if (fields.departmentId) {
+    const dept = getLookups()?.getDepartment?.(fields.departmentId)
+    notifyWithPolicy(
+      {
+        userId: outcome.updated.id,
+        grievanceId: null,
+        title: 'Department updated',
+        message: `Your account is now assigned to ${dept?.department_name ?? fields.departmentId}.`,
+        type: 'assigned',
+        createdAt: new Date().toISOString(),
+      },
+      { actor: 'HUMAN_OFFICER', provenance: NOTIFY_PROVENANCE.DIRECTORY },
+    )
   }
 
   res.json({ data: publicUser(outcome.updated) })

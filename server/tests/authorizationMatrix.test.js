@@ -44,6 +44,7 @@ const { knowledgeRouter } = await import('../src/routes/knowledge.js')
 const { insightsRouter } = await import('../src/routes/insights.js')
 const { proposalsRouter } = await import('../src/routes/proposals.js')
 const { myRouter } = await import('../src/routes/my.js')
+const { notificationsRouter } = await import('../src/routes/notifications.js')
 const { officerChatRouter } = await import('../src/routes/officerChat.js')
 const { officersRouter } = await import('../src/routes/officers.js')
 const { createMasterRouters } = await import('../src/routes/master.js')
@@ -75,6 +76,7 @@ const policyRouter = createPolicyRouter({
  * refused: 403 when signed in as the wrong role, 401 when not signed in.
  */
 const MOUNTS = [
+  { base: '/api/notifications', probe: '/', allow: ['citizen', 'officer', 'admin'] },
   { base: '/api/my', probe: '/summary', allow: ['citizen'] },
   { base: '/api/chat', probe: '/status', allow: ['citizen'] },
   { base: '/api/officer-chat', probe: '/status', allow: ['officer'] },
@@ -101,6 +103,7 @@ const MOUNTS = [
 ]
 
 const ROUTERS = {
+  '/api/notifications': notificationsRouter,
   '/api/my': myRouter,
   '/api/chat': chatRouter,
   '/api/officer-chat': officerChatRouter,
@@ -121,6 +124,7 @@ const ROUTERS = {
 }
 
 const GUARDS = {
+  '/api/notifications': [requireAuth],
   '/api/my': [requireAuth, requireRole('citizen')],
   '/api/chat': [requireAuth, requireRole('citizen')],
   '/api/officer-chat': [requireAuth, requireRole('officer')],

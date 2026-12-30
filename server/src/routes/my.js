@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { runIntake } from '../agents/pipeline.js'
+import { runIntake, runReTriage } from '../agents/pipeline.js'
 import {
   receiveEvidence,
   sendEvidenceFile,
@@ -12,14 +12,23 @@ import {
 } from '../citizen.js'
 import { PRIORITY_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
-import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
+import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
+import { questionsFor, recordAnswers } from '../policy/answerIntake.js'
+import { serialiseAnswers } from '../policy/answerValidation.js'
+import { emitUnreadCount } from '../realtime.js'
 import {
   addTimelineEvent,
+  deleteGrievance,
+  findGrievanceByClientSubmissionId,
   getEvidence,
   getGrievance,
+  getGrievanceCategoryId,
+  getGrievanceDepartmentId,
+  listAdminIds,
   listEvidence,
   listGrievances,
   listNotifications,
+  listOfficerIdsByDepartment,
   markAllNotificationsRead,
   markNotificationRead,
   unreadNotificationCount,
@@ -81,6 +90,52 @@ myRouter.post('/grievances', async (req, res) => {
   const body = req.body ?? {}
   requireFields(body, ['title', 'description', 'location'])
 
+  // --- idempotent submission (HackFusion extension 05) --------------------
+  //
+  // "If the connection drops, keep the submission pending and retry when the
+  // device reconnects. A retry must produce only ONE grievance and ONE
+  // reference number."
+  //
+  // OPTIONAL, AND ABSENCE CHANGES NOTHING. A client that sends no key gets
+  // exactly the behaviour it always had - a new complaint every time - which
+  // is what keeps every existing caller and test unaffected.
+  const clientSubmissionId = clean(body.clientSubmissionId, 64)
+
+  // --- answers to the policy's dynamic questions (extension 01) -----------
+  //
+  // REFUSED HERE ONLY FOR SHAPE AND SIZE, never for content. A malformed or
+  // oversized payload is a client defect and is reported plainly; an answer
+  // that simply does not fit the active rules is NOT refused, because the
+  // brief is explicit that a bad answer is a reason to ask again rather than
+  // to lose a citizen's report. Those answers are stored and reported back as
+  // questions still owed.
+  const answers = body.answers
+  if (answers !== undefined) {
+    if (typeof answers !== 'object' || answers === null || Array.isArray(answers)) {
+      throw new HttpError(400, 'answers must be an object of question id to answer.', {
+        code: 'ANSWERS_NOT_AN_OBJECT',
+      })
+    }
+    const sized = serialiseAnswers(answers)
+    if (!sized.ok) {
+      throw new HttpError(413, sized.message, {
+        code: 'ANSWERS_TOO_LARGE',
+        bytes: sized.bytes,
+        limit: sized.limit,
+      })
+    }
+  }
+
+  if (clientSubmissionId) {
+    // THE REPLAY, ANSWERED BEFORE ANY WORK IS DONE. Returning the original
+    // means the citizen sees the reference number they already have, and the
+    // pipeline does not run a second time.
+    const existing = findGrievanceByClientSubmissionId(req.user.id, clientSubmissionId)
+    if (existing) {
+      return res.status(200).json({ data: toCitizenGrievance(existing), replayed: true })
+    }
+  }
+
   const payload = {
     title: clean(body.title, 160),
     description: clean(body.description),
@@ -91,9 +146,26 @@ myRouter.post('/grievances', async (req, res) => {
     location: clean(body.location, 200),
     priority: PRIORITY_VALUES.includes(body.priority) ? body.priority : 'medium',
     channel: clean(body.channel, 40) || 'Citizen Portal',
+    clientSubmissionId: clientSubmissionId || null,
+    answers: answers ?? null,
   }
 
-  const grievance = await runIntake(payload, { userId: req.user.id })
+  let grievance
+  try {
+    grievance = await runIntake(payload, { userId: req.user.id })
+  } catch (error) {
+    // THE RACE, AND WHY THE READ ABOVE IS NOT ENOUGH. Two retries can arrive
+    // close enough together that both find nothing. One wins; the other is
+    // refused by the partial unique index. That refusal is not a failure - it
+    // is proof the first one succeeded - so the original is returned.
+    const raced =
+      clientSubmissionId &&
+      findGrievanceByClientSubmissionId(req.user.id, clientSubmissionId)
+    if (raced) {
+      return res.status(200).json({ data: toCitizenGrievance(raced), replayed: true })
+    }
+    throw error
+  }
 
   // The recipient is the authenticated caller, so the provenance is the
   // session. The actor is the pipeline: the citizen asked for a grievance, not
@@ -115,7 +187,202 @@ myRouter.post('/grievances', async (req, res) => {
     },
   )
 
-  res.status(201).json({ data: toCitizenGrievance(grievance) })
+  // Notify administrators of the new submission in real time.
+  notifyUsers(
+    listAdminIds(),
+    {
+      grievanceId: grievance.id,
+      title: 'New complaint submitted',
+      message: `${grievance.id} (${grievance.category}) was submitted and routed to ${grievance.department}.`,
+      type: 'submitted',
+      createdAt: grievance.createdAt,
+    },
+    { actor: 'AI_SYSTEM', excludeUserId: req.user.id, categoryId: grievance.categoryId ?? null },
+  )
+
+  // Notify officers assigned to the routed department.
+  const deptId = getGrievanceDepartmentId(grievance.id)
+  if (deptId) {
+    notifyUsers(
+      listOfficerIdsByDepartment(deptId),
+      {
+        grievanceId: grievance.id,
+        title: 'New complaint assigned',
+        message: `${grievance.id} (${grievance.category}) has been assigned to your department.`,
+        type: 'assigned',
+        createdAt: grievance.createdAt,
+      },
+      { actor: 'AI_SYSTEM', excludeUserId: req.user.id, categoryId: grievance.categoryId ?? null },
+    )
+  }
+
+  // WHAT WE STILL NEED FROM YOU, ANSWERED IN THE SAME BREATH AS "received".
+  //
+  // A SIBLING OF `data`, NOT A FIELD INSIDE IT. The citizen grievance
+  // projection's key set is pinned by several suites and is deliberately free
+  // of policy internals; questions are a separate concern with a separate
+  // shape, and keeping them beside the grievance rather than inside it means
+  // the projection stays exactly what those tests describe.
+  //
+  // Only the questions still OWED appear - "ask only for missing details".
+  res.status(201).json({
+    data: toCitizenGrievance(grievance),
+    questions: pendingFor(grievance.id),
+  })
+})
+
+/**
+ * The questions one of this citizen's complaints still owes, if any.
+ *
+ * Never throws: a case whose question list cannot be built is reported as
+ * owing nothing rather than failing the request it is attached to.
+ */
+function pendingFor(grievanceId) {
+  try {
+    return questionsFor(grievanceId, getGrievanceCategoryId(grievanceId)).pending
+  } catch {
+    return []
+  }
+}
+
+// GET /api/my/grievances/:id/questions — what this complaint still needs.
+//
+// SEPARATE FROM THE GRIEVANCE READ, on purpose. It is recomputed against
+// whatever policy is active at the moment of the call, so a citizen who comes
+// back after an update is told what the NEW rules ask for - which is the
+// "live" half of a live schema change. It writes nothing: refreshing a page
+// must not append to a complaint's permanent answer history.
+myRouter.get('/grievances/:id/questions', (req, res) => {
+  const grievance = ownedGrievance(req)
+  const state = questionsFor(grievance.id, getGrievanceCategoryId(grievance.id))
+  res.json({
+    data: {
+      grievanceId: grievance.id,
+      policyVersion: state.policyVersion,
+      pending: state.pending,
+      answered: state.answered,
+      satisfied: state.satisfied,
+    },
+  })
+})
+
+// POST /api/my/grievances/:id/answers — supply the missing details.
+//
+// MERGES, NEVER REPLACES. Answers given earlier stay; this supplies the ones
+// it supplies. When a field is answered again the previous value is not lost
+// either - the append-only history row written in the same transaction keeps
+// it, so "preserve the original answers" holds even through a correction.
+//
+// AN ANSWER THAT STILL DOES NOT FIT IS ACCEPTED AND STORED, and comes back in
+// `questions` as something to try again. Refusing it would throw away what a
+// citizen took the trouble to tell us.
+myRouter.post('/grievances/:id/answers', (req, res) => {
+  const grievance = ownedGrievance(req)
+  const answers = req.body?.answers
+
+  if (typeof answers !== 'object' || answers === null || Array.isArray(answers)) {
+    throw new HttpError(400, 'answers must be an object of question id to answer.', {
+      code: 'ANSWERS_NOT_AN_OBJECT',
+    })
+  }
+
+  const result = recordAnswers(grievance.id, getGrievanceCategoryId(grievance.id), answers, {
+    source: 'FOLLOW_UP',
+    at: new Date().toISOString(),
+  })
+
+  if (!result.ok) {
+    throw new HttpError(result.reason === 'TOO_LARGE' ? 413 : 400, result.message, {
+      code: `ANSWERS_${result.reason}`,
+      ...(result.bytes ? { bytes: result.bytes, limit: result.limit } : {}),
+    })
+  }
+
+  res.json({
+    data: {
+      grievanceId: grievance.id,
+      policyVersion: result.policyVersion,
+      pending: result.pending,
+      satisfied: result.validation.satisfied,
+    },
+  })
+})
+
+// PATCH /api/my/grievances/:id — edit the citizen's own still-open complaint.
+myRouter.patch('/grievances/:id', async (req, res) => {
+  const grievance = ownedGrievance(req)
+  if (grievance.status !== 'open') {
+    throw new HttpError(400, 'Only open complaints can be edited.')
+  }
+
+  const body = req.body ?? {}
+  const description = clean(body.description, 4000)
+  const location = clean(body.location, 200)
+  const titleInput = clean(body.title, 160)
+
+  if (!description || !location) {
+    throw new HttpError(400, 'Description and location are required.')
+  }
+  if (description.length < 10) {
+    throw new HttpError(400, 'Please describe the problem in at least 10 characters.')
+  }
+
+  const title =
+    titleInput || (description.length > 100 ? `${description.slice(0, 97).trimEnd()}...` : description)
+  const now = new Date().toISOString()
+
+  updateGrievance(grievance.id, {
+    title,
+    description,
+    location,
+    updatedAt: now,
+  })
+
+  addTimelineEvent(grievance.id, {
+    at: now,
+    actor: 'Citizen',
+    action: 'Complaint updated by citizen',
+    note: 'The citizen edited the complaint details.',
+    type: 'citizen',
+  })
+
+  const previousDeptId = getGrievanceDepartmentId(grievance.id)
+
+  // Re-run policy assessment on the edited complaint so category/department
+  // and evidence release checks reflect the updated wording.
+  const updated = (await runReTriage(grievance.id)) ?? getGrievance(grievance.id)
+
+  const nextDeptId = getGrievanceDepartmentId(grievance.id)
+  if (nextDeptId && nextDeptId !== previousDeptId) {
+    notifyUsers(
+      listOfficerIdsByDepartment(nextDeptId),
+      {
+        grievanceId: grievance.id,
+        title: 'Complaint assigned',
+        message: `${grievance.id} (${updated?.category ?? grievance.category}) has been assigned to your department after an update.`,
+        type: 'assigned',
+        createdAt: now,
+      },
+      { actor: 'AI_SYSTEM', excludeUserId: req.user.id, categoryId: updated?.categoryId ?? null },
+    )
+  }
+
+  res.json({ data: toCitizenGrievance(updated) })
+})
+
+// DELETE /api/my/grievances/:id — delete a citizen's own still-open complaint.
+myRouter.delete('/grievances/:id', (req, res) => {
+  const grievance = ownedGrievance(req)
+  if (grievance.status !== 'open') {
+    throw new HttpError(400, 'Only open complaints can be deleted.')
+  }
+
+  const deleted = deleteGrievance(grievance.id)
+  if (!deleted) {
+    throw new HttpError(404, 'Complaint not found.')
+  }
+
+  res.json({ data: { id: grievance.id, deleted: true } })
 })
 
 // POST /api/my/grievances/:id/reopen — appeal a resolved complaint.
@@ -254,11 +521,14 @@ myRouter.patch('/notifications/:id/read', (req, res) => {
     if (!exists) throw new HttpError(404, 'Notification not found.')
   }
 
-  res.json({ data: { unread: unreadNotificationCount(req.user.id) } })
+  const unread = unreadNotificationCount(req.user.id)
+  emitUnreadCount(req.user.id, unread)
+  res.json({ data: { unread } })
 })
 
 // POST /api/my/notifications/read-all
 myRouter.post('/notifications/read-all', (req, res) => {
   const changed = markAllNotificationsRead(req.user.id, new Date().toISOString())
+  emitUnreadCount(req.user.id, 0)
   res.json({ data: { changed, unread: 0 } })
 })

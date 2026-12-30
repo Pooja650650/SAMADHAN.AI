@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
   Building2,
@@ -10,12 +10,15 @@ import {
   ImagePlus,
   MapPin,
   MessageSquare,
+  Pencil,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Trash2,
   TriangleAlert,
   User,
 } from 'lucide-react'
+import ConfirmDialog from '../components/ConfirmDialog'
 import EmptyState from '../components/EmptyState'
 import StatusBadge from '../components/StatusBadge'
 import { api } from '../api/client'
@@ -23,6 +26,7 @@ import { dateText, dateTimeText, slaText } from '../i18n/relative.js'
 import { useLang } from '../i18n/useLang'
 import { slaRemainingPercent } from '../utils/format'
 import { MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES } from '../utils/constants'
+import AnswerQuestions from './AnswerQuestions'
 import EvidenceGallery from './EvidenceGallery'
 import EvidencePicker from './EvidencePicker'
 import { STAGED_STATUS } from './evidenceStatus'
@@ -57,15 +61,27 @@ function DetailSkeleton() {
 
 export default function UserComplaintDetail() {
   const { id } = useParams()
+  const navigate = useNavigate()
   const { language, t } = useLang()
   const [complaint, setComplaint] = useState(null)
+  // Questions the ACTIVE policy still wants answered on this complaint. Refilled
+  // on every load, so an update activated since the last visit shows up here.
+  const [questions, setQuestions] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState(false)
+  const [notice, setNotice] = useState('')
   const [reopenOpen, setReopenOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [reopening, setReopening] = useState(false)
   const [reopenError, setReopenError] = useState(false)
+
+  // Edit / delete state (allowed while the complaint is still open).
+  const [editOpen, setEditOpen] = useState(false)
+  const [editForm, setEditForm] = useState({ title: '', description: '', location: '' })
+  const [savingEdit, setSavingEdit] = useState(false)
+  const [editError, setEditError] = useState('')
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   // Attaching more photographs later. Entirely optional, and separate from
   // every other control on this page: nothing here can change the complaint.
@@ -113,6 +129,23 @@ export default function UserComplaintDetail() {
     } finally {
       setLoading(false)
     }
+
+    // WHAT THE POLICY ASKS FOR *NOW*, recomputed on every visit.
+    //
+    // THIS IS WHERE A LIVE POLICY CHANGE BECOMES VISIBLE. A complaint filed
+    // under V2 and complete at the time can owe a new question the moment V3
+    // or V4 is activated - the server re-judges open cases on activation, and
+    // this read reflects that without the citizen re-filing anything.
+    //
+    // SEPARATE FROM THE COMPLAINT LOAD, and failing separately: a question
+    // list that cannot be fetched must never stop a citizen reading their own
+    // case. It writes nothing, so revisiting a page costs no history.
+    try {
+      const state = await api.getMyGrievanceQuestions(id)
+      setQuestions(state?.pending ?? [])
+    } catch {
+      setQuestions([])
+    }
   }, [id, t])
 
   useEffect(() => {
@@ -128,11 +161,72 @@ export default function UserComplaintDetail() {
       setComplaint(updated)
       setReopenOpen(false)
       setReason('')
-      setNotice(true)
+      setNotice(t('detail.reopenedNotice'))
     } catch {
       setReopenError(true)
     } finally {
       setReopening(false)
+    }
+  }
+
+  function openEdit() {
+    if (!complaint) return
+    setEditForm({
+      title: complaint.title ?? '',
+      description: complaint.description ?? '',
+      location: complaint.location ?? '',
+    })
+    setEditError('')
+    setNotice('')
+    setEditOpen(true)
+  }
+
+  async function handleSaveEdit(event) {
+    event.preventDefault()
+    setEditError('')
+    const description = editForm.description.trim()
+    const locationText = editForm.location.trim()
+    const title = editForm.title.trim()
+
+    if (!description || !locationText) {
+      setEditError(t('detail.edit.required'))
+      return
+    }
+    if (description.length < 10) {
+      setEditError(t('detail.edit.short'))
+      return
+    }
+
+    setSavingEdit(true)
+    try {
+      const updated = await api.updateMyGrievance(id, {
+        title,
+        description,
+        location: locationText,
+      })
+      setComplaint(updated)
+      setEditOpen(false)
+      setNotice(t('detail.edit.saved'))
+    } catch (requestError) {
+      setEditError(requestError?.message || t('detail.edit.error'))
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
+  async function handleConfirmDelete() {
+    setDeleting(true)
+    setError('')
+    try {
+      await api.deleteMyGrievance(id)
+      window.dispatchEvent(new Event('samadhan:notifications-changed'))
+      setDeleteOpen(false)
+      navigate('/user/complaints', { replace: true })
+    } catch (requestError) {
+      setDeleteOpen(false)
+      setError(requestError?.message || t('detail.delete.error'))
+    } finally {
+      setDeleting(false)
     }
   }
 
@@ -161,6 +255,7 @@ export default function UserComplaintDetail() {
   }
 
   const status = displayStatus(complaint)
+  const isOpen = complaint.status === 'open'
   const resolved = complaint.status === 'resolved'
   const sla = resolved ? { text: t('status.resolved'), tone: 'ok' } : slaText(complaint.dueAt, t)
   const remaining = slaRemainingPercent(complaint.createdAt, complaint.dueAt)
@@ -204,6 +299,27 @@ export default function UserComplaintDetail() {
               <RefreshCw size={16} className={loading ? 'spin' : undefined} aria-hidden="true" />{' '}
               {t('common.refresh')}
             </button>
+            {isOpen && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={openEdit}
+                  disabled={loading}
+                  aria-expanded={editOpen}
+                >
+                  <Pencil size={16} aria-hidden="true" /> {t('detail.edit.action')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => setDeleteOpen(true)}
+                  disabled={loading || deleting}
+                >
+                  <Trash2 size={16} aria-hidden="true" /> {t('detail.delete.action')}
+                </button>
+              </>
+            )}
             {resolved && (
               <button
                 type="button"
@@ -220,8 +336,91 @@ export default function UserComplaintDetail() {
 
       {notice && (
         <div className="inline-success" role="status">
-          <CheckCircle2 size={16} aria-hidden="true" /> {t('detail.reopenedNotice')}
+          <CheckCircle2 size={16} aria-hidden="true" /> {notice}
         </div>
+      )}
+
+      {/* THE POLICY'S OUTSTANDING QUESTIONS, if the active version asks any.
+          High on the page because it is the one thing on this screen the
+          citizen can act on - and absent entirely when nothing is owed, which
+          is the ordinary case. */}
+      {questions.length > 0 && (
+        <AnswerQuestions
+          grievanceId={complaint.id}
+          questions={questions}
+          onResolved={(state) => setQuestions(state?.pending ?? [])}
+        />
+      )}
+
+      {editOpen && isOpen && (
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">{t('detail.edit.title')}</h2>
+              <p className="card-subtitle">{t('detail.edit.hint')}</p>
+            </div>
+          </div>
+          <form className="card-body" onSubmit={handleSaveEdit}>
+            <div className="form-field">
+              <label htmlFor="edit-complaint-title">{t('detail.edit.labelTitle')}</label>
+              <input
+                id="edit-complaint-title"
+                maxLength={160}
+                value={editForm.title}
+                onChange={(event) =>
+                  setEditForm((prev) => ({ ...prev, title: event.target.value }))
+                }
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="edit-complaint-description">
+                {t('form.describe.label')} <span className="required" aria-hidden="true">*</span>
+              </label>
+              <textarea
+                id="edit-complaint-description"
+                rows={5}
+                maxLength={4000}
+                required
+                value={editForm.description}
+                onChange={(event) =>
+                  setEditForm((prev) => ({ ...prev, description: event.target.value }))
+                }
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="edit-complaint-location">
+                {t('form.location.label')} <span className="required" aria-hidden="true">*</span>
+              </label>
+              <input
+                id="edit-complaint-location"
+                maxLength={200}
+                required
+                value={editForm.location}
+                onChange={(event) =>
+                  setEditForm((prev) => ({ ...prev, location: event.target.value }))
+                }
+              />
+            </div>
+            {editError && (
+              <div className="form-error" role="alert">
+                <TriangleAlert size={16} aria-hidden="true" /> {editError}
+              </div>
+            )}
+            <div className="form-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setEditOpen(false)}
+                disabled={savingEdit}
+              >
+                {t('common.cancel')}
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={savingEdit}>
+                {savingEdit ? t('detail.edit.saving') : t('detail.edit.save')}
+              </button>
+            </div>
+          </form>
+        </section>
       )}
 
       {error && (
@@ -531,6 +730,18 @@ export default function UserComplaintDetail() {
           </Link>
         </aside>
       </div>
+
+      <ConfirmDialog
+        open={deleteOpen}
+        title={t('detail.delete.title')}
+        consequence={t('detail.delete.consequence', { id: complaint.id })}
+        confirmLabel={t('detail.delete.confirm')}
+        cancelLabel={t('common.cancel')}
+        tone="danger"
+        busy={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteOpen(false)}
+      />
     </div>
   )
 }

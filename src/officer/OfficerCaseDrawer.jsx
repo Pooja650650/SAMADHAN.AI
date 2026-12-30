@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Copy,
   FileText,
+  ListChecks,
   Loader2,
   RefreshCw,
   ShieldCheck,
@@ -19,6 +20,8 @@ import { api } from '../api/client'
 import { formatDateTime } from '../utils/format'
 import { isOverdue } from './departmentMetrics'
 import OfficerEvidencePanel from './OfficerEvidencePanel'
+import OfficerTaskPanel from './OfficerTaskPanel'
+import './officerTasks.css'
 
 // ---------------------------------------------------------------------------
 // ONE CASE, OPENED FROM THE DEPARTMENT QUEUE.
@@ -490,6 +493,29 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
               grievanceId={caseRow.id}
               announce={changed}
               onDecide={setPendingProposal}
+            />
+          </section>
+
+          {/*
+            LINKED DEPARTMENT TASKS (extension 03). Its own panel with its own
+            loading, empty and error states, exactly like the three above, so a
+            task problem never stops an officer reading the rest of the case.
+            It also states why the complaint cannot be closed while required
+            work is outstanding.
+          */}
+          <section className="officer-case-section" aria-label="Linked department tasks">
+            <h3>
+              <ListChecks size={14} aria-hidden="true" /> Linked tasks
+            </h3>
+            <OfficerTaskPanel
+              grievanceId={caseRow.id}
+              announce={changed}
+              onChange={() => {
+                setChanged((current) => current + 1)
+                // Completing a task can make the case closable, so the queue
+                // behind the drawer now holds a stale view of it.
+                onCaseChanged?.()
+              }}
             />
           </section>
 

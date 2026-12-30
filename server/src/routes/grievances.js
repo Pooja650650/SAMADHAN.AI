@@ -3,14 +3,20 @@ import { runIntake, runReTriage } from '../agents/pipeline.js'
 import { draftResolution } from '../agents/resolution.js'
 import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
-import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
+import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import { traceUrl } from '../observability/langfuse.js'
+import { grievanceCompletable, summariseTasks } from '../policy/taskGraph.js'
 import {
   addTimelineEvent,
   getAuditRecords,
   getDuplicateSuggestions,
   getGrievance,
+  getGrievanceDepartmentId,
+  getGrievanceTaskEvents,
+  listAdminIds,
   listGrievances,
+  listOfficerIdsByDepartment,
+  listTasks,
   listReviewQueue,
   recordAgentRun,
   updateGrievance,
@@ -80,6 +86,21 @@ grievancesRouter.post('/', async (req, res) => {
   const body = req.body ?? {}
   requireFields(body, ['title', 'description', 'citizen', 'location'])
 
+  // IDEMPOTENT SUBMISSION IS A CITIZEN-PATH FEATURE, AND THIS REFUSES IT HERE.
+  //
+  // The uniqueness that makes a retry key safe comes from the partial index on
+  // (user_id, client_submission_id). An admin-created grievance has a NULL
+  // user_id, and SQLite treats NULLs as DISTINCT - so two identical keys on
+  // this path would both be stored and the citizen's guarantee of "one
+  // grievance, one reference number" would quietly not hold.
+  //
+  // Refusing is honest; accepting and silently not deduplicating would not be.
+  if (body.clientSubmissionId !== undefined) {
+    throw new HttpError(400, 'clientSubmissionId is only accepted on the citizen submission route.', {
+      code: 'CLIENT_SUBMISSION_ID_NOT_ALLOWED',
+    })
+  }
+
   const payload = {
     title: clean(body.title, 160),
     description: clean(body.description),
@@ -93,6 +114,34 @@ grievancesRouter.post('/', async (req, res) => {
   }
 
   const grievance = await runIntake(payload)
+
+  notifyUsers(
+    listAdminIds(),
+    {
+      grievanceId: grievance.id,
+      title: 'New complaint submitted',
+      message: `${grievance.id} (${grievance.category}) was registered and routed to ${grievance.department}.`,
+      type: 'submitted',
+      createdAt: grievance.createdAt,
+    },
+    { actor: 'AI_SYSTEM', excludeUserId: req.user?.id ?? null, categoryId: grievance.categoryId ?? null },
+  )
+
+  const deptId = getGrievanceDepartmentId(grievance.id)
+  if (deptId) {
+    notifyUsers(
+      listOfficerIdsByDepartment(deptId),
+      {
+        grievanceId: grievance.id,
+        title: 'New complaint assigned',
+        message: `${grievance.id} (${grievance.category}) has been assigned to your department.`,
+        type: 'assigned',
+        createdAt: grievance.createdAt,
+      },
+      { actor: 'AI_SYSTEM', categoryId: grievance.categoryId ?? null },
+    )
+  }
+
   res.status(201).json({ data: grievance })
 })
 
@@ -108,6 +157,28 @@ grievancesRouter.patch('/:id/status', (req, res) => {
 
   const at = new Date().toISOString()
   const updateNote = clean(note, 1000) || 'Updated from the case workspace.'
+
+  // THE GRIEVANCE STAYS OPEN UNTIL ITS REQUIRED TASKS ARE COMPLETE.
+  //
+  // "The grievance must stay open until all required tasks are complete."
+  // (extension 03). Closing a case while a department still owes work would
+  // tell a citizen their problem was solved on the strength of one team's
+  // view of it - which is precisely what linked tasks exist to prevent.
+  //
+  // CHECKED HERE because this is the only route that can resolve a case.
+  // Optional tasks and cancelled ones do not hold it; see grievanceCompletable.
+  // A case with no tasks is unaffected, so every complaint that predates this
+  // feature behaves exactly as it always did.
+  if (status === 'resolved') {
+    const { ok, pending } = grievanceCompletable(listTasks(grievance.id))
+    if (!ok) {
+      throw new HttpError(409, 'This complaint still has required departmental tasks outstanding.', {
+        code: 'TASKS_OUTSTANDING',
+        pending,
+      })
+    }
+  }
+
   updateGrievance(grievance.id, { status, updatedAt: at })
   const updated = addTimelineEvent(grievance.id, {
     at,
@@ -130,7 +201,7 @@ grievancesRouter.patch('/:id/status', (req, res) => {
         grievanceId: grievance.id,
         title: `Complaint ${STATUS_LABELS[status].toLowerCase()}`,
         message: `Your complaint ${grievance.id} is now ${STATUS_LABELS[status]}. ${updateNote}`,
-        type: 'status',
+        type: status === 'resolved' ? 'resolved' : 'status',
         createdAt: at,
       },
       {
@@ -139,6 +210,35 @@ grievancesRouter.patch('/:id/status', (req, res) => {
         categoryId: grievance.categoryId ?? null,
         grievanceId: grievance.id,
       },
+    )
+  }
+
+  const deptId = getGrievanceDepartmentId(grievance.id)
+  if (deptId) {
+    notifyUsers(
+      listOfficerIdsByDepartment(deptId),
+      {
+        grievanceId: grievance.id,
+        title: `Complaint ${STATUS_LABELS[status].toLowerCase()}`,
+        message: `${grievance.id} was marked ${STATUS_LABELS[status]}. ${updateNote}`,
+        type: status === 'resolved' ? 'resolved' : 'status',
+        createdAt: at,
+      },
+      { actor: 'HUMAN_OFFICER', excludeUserId: req.user?.id ?? null, categoryId: grievance.categoryId ?? null },
+    )
+  }
+
+  if (status === 'resolved') {
+    notifyUsers(
+      listAdminIds(),
+      {
+        grievanceId: grievance.id,
+        title: 'Complaint resolved',
+        message: `${grievance.id} has been resolved. ${updateNote}`,
+        type: 'resolved',
+        createdAt: at,
+      },
+      { actor: 'HUMAN_OFFICER', excludeUserId: req.user?.id ?? null, categoryId: grievance.categoryId ?? null },
     )
   }
 
@@ -254,6 +354,40 @@ grievancesRouter.get('/:id/duplicates', (req, res) => {
   }))
 
   res.json({ data, meta: { count: data.length } })
+})
+
+// GET /api/grievances/:id/tasks — the linked departmental tasks, READ-ONLY.
+//
+// ADMIN ONLY, by the mount in index.js, and deliberately the ONLY task route
+// an administrator has. There is no claim, no status change and no transfer
+// here, and none exists anywhere for an admin: departmental work belongs to
+// the department doing it, and an admin taking ownership would put a name
+// against work nobody is going to do.
+//
+// The response is the same explained board an officer sees - what can start,
+// what is waiting and why, what is unassigned or overdue - plus the hand-off
+// history for the whole grievance, which is what makes a stalled case legible
+// from the admin side without anyone being able to touch it.
+grievancesRouter.get('/:id/tasks', (req, res) => {
+  const grievance = getGrievance(req.params.id)
+  if (!grievance) throw new HttpError(404, 'Grievance not found')
+
+  const summary = summariseTasks(listTasks(grievance.id))
+  const completable = grievanceCompletable(listTasks(grievance.id))
+
+  res.json({
+    data: {
+      grievanceId: grievance.id,
+      tasks: summary.tasks,
+      events: getGrievanceTaskEvents(grievance.id),
+      // Named explicitly so the case workspace can explain WHY the resolve
+      // button refuses, instead of only showing a 409 when it is pressed.
+      canResolve: completable.ok,
+      pending: completable.pending,
+      cycles: summary.cycles,
+    },
+    meta: summary.counts,
+  })
 })
 
 // POST /api/grievances/:id/triage — ask the agents to re-analyse the case.

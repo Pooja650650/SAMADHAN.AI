@@ -4,6 +4,7 @@ import {
   ClipboardList,
   FileText,
   LayoutDashboard,
+  ListChecks,
   Sparkles,
   UserRound,
 } from 'lucide-react'
@@ -35,6 +36,13 @@ const TABS = [
     end: false,
     label: 'My department complaints',
     Icon: ClipboardList,
+    section: 'Department',
+  },
+  {
+    to: '/officer/tasks',
+    end: false,
+    label: 'Department tasks',
+    Icon: ListChecks,
     section: 'Department',
   },
   {

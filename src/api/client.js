@@ -287,6 +287,24 @@ export const api = {
   listMyGrievances: (filters) => request(`/my/grievances${toQuery(filters)}`),
   getMyGrievance: (id) => request(`/my/grievances/${encodeURIComponent(id)}`),
   createMyGrievance: (payload) => request('/my/grievances', { method: 'POST', body: payload }),
+
+  // --- the policy's dynamic intake questions (extension 01) ----------------
+  //
+  // READ, THEN ANSWER. The questions are fetched rather than taken from the
+  // submit response on purpose: they are recomputed against whatever policy is
+  // ACTIVE at the moment of the call, so a citizen returning after an update
+  // is told what the NEW rules ask for. Reading writes nothing.
+  getMyGrievanceQuestions: (id) =>
+    request(`/my/grievances/${encodeURIComponent(id)}/questions`),
+  answerMyGrievance: (id, answers) =>
+    request(`/my/grievances/${encodeURIComponent(id)}/answers`, {
+      method: 'POST',
+      body: { answers },
+    }),
+  updateMyGrievance: (id, payload) =>
+    request(`/my/grievances/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
+  deleteMyGrievance: (id) =>
+    request(`/my/grievances/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   reopenMyGrievance: (id, reason) =>
     request(`/my/grievances/${encodeURIComponent(id)}/reopen`, {
       method: 'POST',
@@ -324,6 +342,13 @@ export const api = {
     request(`/my/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }),
   markAllNotificationsRead: () =>
     request('/my/notifications/read-all', { method: 'POST' }),
+
+  // Shared real-time in-app notifications (citizen, officer, admin — scoped to session user)
+  listNotifications: (limit = 50) => request(`/notifications${toQuery({ limit })}`),
+  markUserNotificationRead: (id) =>
+    request(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }),
+  markAllUserNotificationsRead: () =>
+    request('/notifications/read-all', { method: 'POST' }),
 
   // Citizen chatbot bridge (n8n / AI agent)
   getChatStatus: () => request('/chat/status'),
@@ -416,6 +441,49 @@ export const api = {
     requestEnvelope(`/my-department/grievances/${encodeURIComponent(grievanceId)}/evidence`),
   getDepartmentEvidenceBlob: (evidenceId) =>
     requestBlob(`/my-department/evidence/${encodeURIComponent(evidenceId)}/file`),
+
+  // --- linked department tasks (extension 03) ------------------------------
+  //
+  // OFFICER ONLY, OWN DEPARTMENT ONLY. Every one of these is mounted behind
+  // requireRole('officer') and then re-checks the department of the specific
+  // task, read from the database. Nothing here carries an owner: a task is
+  // claimed by the acting officer or not at all, so there is no field for a
+  // caller to nominate somebody else.
+  //
+  // ENVELOPE, because the board's counts travel in `meta` beside the rows and
+  // a header that recomputed them could disagree with the list beneath it.
+  listDepartmentTasks: () => requestEnvelope('/my-department/tasks'),
+  getDepartmentTask: (taskId) =>
+    request(`/my-department/tasks/${encodeURIComponent(taskId)}`),
+  claimDepartmentTask: (taskId) =>
+    request(`/my-department/tasks/${encodeURIComponent(taskId)}/claim`, { method: 'POST' }),
+  // `status` is one of the API's own values; the SERVER decides whether the
+  // transition is legal from where the task actually is.
+  setDepartmentTaskStatus: (taskId, payload) =>
+    request(`/my-department/tasks/${encodeURIComponent(taskId)}/status`, {
+      method: 'POST',
+      body: payload,
+      envelope: true,
+    }),
+  // The reason is required by the route and is never defaulted here: a
+  // transfer with a reason the browser invented would be worse than one the
+  // officer was made to write.
+  transferDepartmentTask: (taskId, payload) =>
+    request(`/my-department/tasks/${encodeURIComponent(taskId)}/transfer`, {
+      method: 'POST',
+      body: payload,
+    }),
+
+  // The WHOLE chain for one case, including the other department's task a
+  // local one is waiting on - which the board alone cannot show. Scoped by
+  // the server to complaints routed to this officer's department.
+  listDepartmentGrievanceTasks: (grievanceId) =>
+    requestEnvelope(`/my-department/grievances/${encodeURIComponent(grievanceId)}/tasks`),
+
+  // ADMIN ONLY, and READ-ONLY. This is the only task endpoint an
+  // administrator has: there is no admin claim, status or transfer anywhere.
+  getGrievanceTasks: (grievanceId) =>
+    requestEnvelope(`/grievances/${encodeURIComponent(grievanceId)}/tasks`),
 
   listMyDepartmentGrievances: (filters = {}) =>
     request(`/my-department/grievances${toQuery(filters)}`, { envelope: true }),

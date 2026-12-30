@@ -1,5 +1,6 @@
 import { Link, useLocation } from 'react-router-dom'
 import { ClipboardList, Menu, ShieldCheck } from 'lucide-react'
+import NotificationBell from '../components/NotificationBell'
 import { useAuth } from '../context/useAuth'
 import { getInitials } from '../utils/format'
 import { useDepartmentName } from './useDepartmentName'
@@ -63,6 +64,7 @@ export default function OfficerTopbar({ onMenuClick, onNavigate, sidebarOpen = f
         >
           <ClipboardList size={14} aria-hidden="true" /> Case list
         </Link>
+        <NotificationBell />
         <span className="role-chip role-chip-lg" title="Your signed-in role">
           <ShieldCheck size={12} aria-hidden="true" />
           {user?.role === 'officer' ? 'Officer' : (user?.role ?? 'Signed in')}

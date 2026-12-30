@@ -1,0 +1,305 @@
+/* =========================================================================
+   Zoomable image lightbox for authenticated evidence photographs.
+   Uses its own stylesheet so src/index.css stays untouched.
+   ========================================================================= */
+
+.evidence-thumb-btn {
+  position: relative;
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  cursor: zoom-in;
+  flex-shrink: 0;
+}
+
+.evidence-thumb-btn:focus-visible {
+  outline: 3px solid var(--primary, #2563eb);
+  outline-offset: 2px;
+}
+
+.evidence-thumb-zoom-hint {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: #ffffff;
+  background: rgba(15, 23, 42, 0.72);
+  border-radius: 999px;
+  pointer-events: none;
+  opacity: 0.9;
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.evidence-thumb-btn:hover .evidence-thumb-zoom-hint {
+  transform: scale(1.08);
+  opacity: 1;
+}
+
+.lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  background: rgba(15, 23, 42, 0.88);
+  backdrop-filter: blur(6px);
+}
+
+.lightbox-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.72);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+.lightbox-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #f8fafc;
+}
+
+.lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.lightbox-scale {
+  min-width: 48px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+
+.lightbox-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.lightbox-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.lightbox-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.lightbox-btn:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+.lightbox-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.lightbox-stage.is-zoomed {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+
+.lightbox-img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  cursor: zoom-in;
+  user-select: none;
+  margin: auto;
+  transition: transform 160ms ease;
+}
+
+.lightbox-stage.is-zoomed .lightbox-img {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.lightbox-hint {
+  margin: 0;
+  padding: 8px 16px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: #cbd5e1;
+  flex-shrink: 0;
+}
+
+@media (max-width: 520px) {
+  .lightbox-toolbar {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .lightbox-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .lightbox-stage {
+    padding: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lightbox-img,
+  .lightbox-btn,
+  .evidence-thumb-zoom-hint {
+    transition: none;
+  }
+}
+
+/* =========================================================================
+   Linear horizontal photo strips (picker & galleries, no raw filenames)
+   Higher specificity via parent class overrides stacked list rules cleanly
+   without touching src/index.css.
+   ========================================================================= */
+
+.evidence-staged.evidence-staged-linear,
+.evidence-gallery.evidence-gallery-linear {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 12px;
+  padding: 0;
+  margin: 12px 0 0;
+  list-style: none;
+}
+
+.evidence-staged.evidence-staged-linear > .evidence-staged-item,
+.evidence-gallery.evidence-gallery-linear > .evidence-gallery-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px;
+  margin: 0;
+  background: var(--card, #ffffff);
+  border: 1px solid var(--border-strong, #cbd5e1);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  min-width: 0;
+}
+
+.evidence-staged.evidence-staged-linear .evidence-thumb,
+.evidence-gallery.evidence-gallery-linear .evidence-thumb-btn,
+.evidence-gallery.evidence-gallery-linear .evidence-thumb,
+.evidence-gallery.evidence-gallery-linear .evidence-thumb.evidence-thumb-lg {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.evidence-staged.evidence-staged-linear .evidence-thumb img,
+.evidence-gallery.evidence-gallery-linear .evidence-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.evidence-staged.evidence-staged-linear .evidence-staged-text,
+.evidence-gallery.evidence-gallery-linear .evidence-gallery-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted, #64748b);
+  min-width: 0;
+}
+
+.evidence-staged.evidence-staged-linear .icon-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  color: #ffffff;
+  background: rgba(15, 23, 42, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  z-index: 2;
+}
+
+.evidence-staged.evidence-staged-linear .icon-btn:hover {
+  background: rgba(185, 28, 28, 0.92);
+}
+
+.evidence-staged.evidence-staged-linear .evidence-progress {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e2e8f0;
+}
+
+.evidence-gallery.evidence-gallery-linear .evidence-gallery-withdraw {
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 13px;
+  justify-content: center;
+  margin-top: auto;
+}
+
+.evidence-gallery.evidence-gallery-linear .evidence-location {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: 11px;
+  word-break: break-word;
+}
+
+@media (max-width: 480px) {
+  .evidence-staged.evidence-staged-linear,
+  .evidence-gallery.evidence-gallery-linear {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+}

@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { ROLES, requireOfficerForDepartments } from '../auth.js'
 import { STATUS_LABELS } from '../constants.js'
 import { HttpError } from '../errors.js'
-import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
+import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import {
   PROPOSAL_DECISIONS,
   PROPOSAL_DECISION_VALUES,
@@ -13,6 +13,7 @@ import {
   getGrievance,
   getGrievanceDepartmentId,
   getProposalState,
+  listAdminIds,
   listProposalQueue,
   updateGrievance,
 } from '../repository.js'
@@ -297,7 +298,7 @@ proposalsRouter.post(
           grievanceId,
           title: 'Complaint resolved',
           message: `Your complaint ${grievanceId} has been resolved. ${state.proposedText ?? ''}`.trim(),
-          type: 'status',
+          type: 'resolved',
           createdAt: at,
         },
         {
@@ -306,6 +307,20 @@ proposalsRouter.post(
           categoryId: updated.categoryId ?? null,
           grievanceId,
         },
+      )
+    }
+
+    if (approved) {
+      notifyUsers(
+        listAdminIds(),
+        {
+          grievanceId,
+          title: 'Complaint resolved',
+          message: `Officer approved a resolution for ${grievanceId}.`,
+          type: 'resolved',
+          createdAt: at,
+        },
+        { actor: 'HUMAN_OFFICER', excludeUserId: req.user?.id ?? null, categoryId: updated.categoryId ?? null },
       )
     }
 

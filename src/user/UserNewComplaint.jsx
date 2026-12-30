@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -6,14 +6,17 @@ import {
   Bot,
   CheckCircle2,
   Copy,
+  ExternalLink,
   Loader2,
   MapPin,
   Mic,
+  Search,
   Send,
   TriangleAlert,
 } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
 import { api } from '../api/client'
+import AnswerQuestions from './AnswerQuestions'
 import { dateText } from '../i18n/relative.js'
 import { useLang } from '../i18n/useLang'
 import { MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES } from '../utils/constants'
@@ -22,6 +25,8 @@ import { STAGED_STATUS } from './evidenceStatus'
 import { uploadStagedEvidence } from './evidenceUpload'
 import { deriveTitle, isKnownKind, KIND_VALUES, labelFor } from './portalLogic.js'
 import { LOCATION_STATES, useEvidenceLocation } from './useEvidenceLocation'
+import PlaceLocationPicker from './PlaceLocationPicker'
+import { formatCoords, googleMapsUrl, osmEmbedUrl } from './placeLocationLogic.js'
 import VoiceComplaintModal from './VoiceComplaintModal'
 import { appendTranscript } from './voiceLogic.js'
 
@@ -80,6 +85,9 @@ export default function UserNewComplaint() {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [created, setCreated] = useState(null)
+  // The policy's dynamic questions this complaint still owes, if any. Empty
+  // for a category that asks nothing, which is the common case.
+  const [questions, setQuestions] = useState([])
   const [copied, setCopied] = useState(false)
   // A lazy initialiser runs once, outside render's purity rules, and is stable.
   const [sessionId] = useState(
@@ -94,10 +102,44 @@ export default function UserNewComplaint() {
   const [uploadState, setUploadState] = useState({ phase: 'idle', attached: 0, failed: 0 })
   // Named `geo` rather than `location`: the form field is called location too.
   const geo = useEvidenceLocation()
+  // A manually chosen place location (source: 'manual') — for reporting a
+  // problem somewhere other than where the citizen is currently standing.
+  const [manualPlace, setManualPlace] = useState(null)
+  const [placePickerOpen, setPlacePickerOpen] = useState(false)
   const [voiceOpen, setVoiceOpen] = useState(false)
+  const [coordsCopied, setCoordsCopied] = useState(false)
+  const syncedCoordsRef = useRef('')
 
   const draftFromAi = Boolean(draft)
   const readyPhotos = evidence.filter((item) => item.status === STAGED_STATUS.READY).length
+  const activeLocation = manualPlace ?? (geo.state === LOCATION_STATES.GRANTED ? geo.location : null)
+  const coordsText = activeLocation
+    ? formatCoords(activeLocation.latitude, activeLocation.longitude)
+    : ''
+  const mapUrl = activeLocation
+    ? googleMapsUrl(activeLocation.latitude, activeLocation.longitude)
+    : ''
+  const embedMapUrl = activeLocation
+    ? osmEmbedUrl(activeLocation.latitude, activeLocation.longitude)
+    : ''
+
+  // Once the citizen chooses to share a place (either picked on the map or
+  // from their device), include those coordinates in the complaint address so
+  // the field team gets them even when no photograph is attached.
+  useEffect(() => {
+    if (!coordsText || syncedCoordsRef.current === coordsText) return
+    const previous = syncedCoordsRef.current
+    syncedCoordsRef.current = coordsText
+    setForm((current) => {
+      let existing = current.location.trim()
+      if (previous && previous !== coordsText) {
+        existing = existing.replace(` (${previous})`, '').replace(previous, '').trim()
+      }
+      if (existing.includes(coordsText)) return { ...current, location: existing }
+      const next = existing ? `${existing} (${coordsText})` : coordsText
+      return { ...current, location: next.slice(0, 200) }
+    })
+  }, [coordsText])
 
   useEffect(() => {
     if (!copied) return undefined
@@ -161,6 +203,53 @@ export default function UserNewComplaint() {
     setNeedsChoice(false)
   }
 
+  function handleRemoveLocation() {
+    const added = syncedCoordsRef.current
+    syncedCoordsRef.current = ''
+    setCoordsCopied(false)
+    setManualPlace(null)
+    if (added) {
+      setForm((current) => ({
+        ...current,
+        location: current.location
+          .replace(` (${added})`, '')
+          .replace(added, '')
+          .trim(),
+      }))
+    }
+    geo.clear()
+  }
+
+  function handlePlaceSelected(place) {
+    setManualPlace(place)
+    setCoordsCopied(false)
+    if (place?.label && !form.location.trim()) {
+      setForm((current) => ({ ...current, location: place.label.slice(0, 160) }))
+    }
+  }
+
+  function addCoordsToAddress() {
+    if (!coordsText) return
+    setForm((current) => {
+      const existing = current.location.trim()
+      if (existing.includes(coordsText)) return current
+      return {
+        ...current,
+        location: (existing ? `${existing} (${coordsText})` : coordsText).slice(0, 200),
+      }
+    })
+  }
+
+  async function copyCoords() {
+    if (!coordsText) return
+    try {
+      await navigator.clipboard.writeText(coordsText)
+      setCoordsCopied(true)
+    } catch {
+      setCoordsCopied(false)
+    }
+  }
+
   async function handleSubmit() {
     // THE KIND IS NEVER SUPPLIED BY DEFAULT. Without one there is nothing to
     // send, and the button that calls this is not shown.
@@ -186,6 +275,24 @@ export default function UserNewComplaint() {
       window.dispatchEvent(new Event('samadhan:notifications-changed'))
       setCreated(result)
 
+      // WHAT THE ACTIVE POLICY STILL WANTS TO KNOW.
+      //
+      // ASKED AFTER THE COMPLAINT IS REGISTERED, NEVER BEFORE IT. Which
+      // questions apply depends on the category, and the category is resolved
+      // by the server during intake - so there is nothing to ask until now.
+      // More importantly, the brief forbids making a citizen answer first:
+      // "Request missing information without losing a report or delaying
+      // urgent review." The ticket already exists by this line.
+      //
+      // A FAILURE HERE CHANGES NOTHING. The complaint is registered either
+      // way; the worst case is that no extra questions are shown.
+      try {
+        const state = await api.getMyGrievanceQuestions(result.id)
+        setQuestions(state?.pending ?? [])
+      } catch {
+        setQuestions([])
+      }
+
       // THE COMPLAINT IS REGISTERED. Everything below is optional extra, and
       // nothing here can undo it.
       const ready = evidence.filter((item) => item.status === STAGED_STATUS.READY)
@@ -194,7 +301,7 @@ export default function UserNewComplaint() {
         const outcome = await uploadStagedEvidence({
           grievanceId: result.id,
           items: evidence,
-          location: geo.location,
+          location: activeLocation,
           onItemUpdate: (key, patch) =>
             setEvidence((current) =>
               current.map((item) => (item.key === key ? { ...item, ...patch } : item)),
@@ -212,6 +319,7 @@ export default function UserNewComplaint() {
   /** Back to an empty form, for a citizen with a second problem to report. */
   function startAnother() {
     setCreated(null)
+    setQuestions([])
     setForm({ description: '', location: '' })
     setKind(null)
     setClassifiedFor(null)
@@ -221,6 +329,10 @@ export default function UserNewComplaint() {
     setCopied(false)
     setEvidence([])
     setUploadState({ phase: 'idle', attached: 0, failed: 0 })
+    syncedCoordsRef.current = ''
+    setCoordsCopied(false)
+    setManualPlace(null)
+    setPlacePickerOpen(false)
     geo.clear()
   }
 
@@ -261,6 +373,19 @@ export default function UserNewComplaint() {
             )}
           </div>
           <p className="muted-text">{t('form.success.keep')}</p>
+
+          {/* THE QUESTIONS THE ACTIVE POLICY ASKS, if it asks any.
+              BELOW THE TICKET NUMBER, DELIBERATELY. The complaint is already
+              registered and the reference number is already shown; nothing
+              here is a condition of either. A citizen who closes the page now
+              keeps their case exactly as it stands. */}
+          {questions.length > 0 && (
+            <AnswerQuestions
+              grievanceId={created.id}
+              questions={questions}
+              onResolved={(state) => setQuestions(state?.pending ?? [])}
+            />
+          )}
 
           {/* WHAT THE SERVER ACTUALLY RECORDED, not what was predicted. */}
           <dl className="success-facts">
@@ -327,7 +452,24 @@ export default function UserNewComplaint() {
             </div>
             <div>
               <dt>{t('form.review.place')}</dt>
-              <dd>{form.location.trim()}</dd>
+              <dd>
+                {form.location.trim()}
+                {activeLocation && coordsText && (
+                  <div className="evidence-location-actions" style={{ marginTop: '6px' }}>
+                    <span className="evidence-location-value">
+                      <MapPin size={14} aria-hidden="true" /> {coordsText}
+                    </span>
+                    <a
+                      href={mapUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-secondary"
+                    >
+                      <ExternalLink size={14} aria-hidden="true" /> {t('form.pin.openMap')}
+                    </a>
+                  </div>
+                )}
+              </dd>
             </div>
             <div>
               <dt>{t('form.review.photos')}</dt>
@@ -451,9 +593,20 @@ export default function UserNewComplaint() {
           </div>
 
           <div className="form-field">
-            <label htmlFor="complaint-location">
-              {t('form.location.label')} <span className="required" aria-hidden="true">*</span>
-            </label>
+            <div className="form-label-row">
+              <label htmlFor="complaint-location">
+                {t('form.location.label')} <span className="required" aria-hidden="true">*</span>
+              </label>
+              <button
+                type="button"
+                className="btn btn-secondary voice-trigger-btn"
+                onClick={() => setPlacePickerOpen(true)}
+                disabled={phase === 'checking'}
+              >
+                <Search size={15} aria-hidden="true" />{' '}
+                {activeLocation ? t('place.changeBtn') : t('place.openBtn')}
+              </button>
+            </div>
             <input
               id="complaint-location"
               name="location"
@@ -476,48 +629,97 @@ export default function UserNewComplaint() {
             <p className="evidence-hint">{t('form.pin.hint')}</p>
 
             <div className="evidence-location-actions">
-              {geo.state !== LOCATION_STATES.GRANTED && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={geo.request}
-                  disabled={
-                    phase === 'checking' ||
-                    geo.state === LOCATION_STATES.REQUESTING ||
-                    geo.state === LOCATION_STATES.UNAVAILABLE
-                  }
-                >
-                  <MapPin size={16} aria-hidden="true" />{' '}
-                  {geo.state === LOCATION_STATES.REQUESTING
-                    ? t('form.pin.asking')
-                    : geo.canRetry
-                      ? t('form.pin.retry')
-                      : t('form.pin.use')}
-                </button>
+              {!activeLocation && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setPlacePickerOpen(true)}
+                    disabled={phase === 'checking'}
+                  >
+                    <Search size={16} aria-hidden="true" /> {t('place.openBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={geo.request}
+                    disabled={
+                      phase === 'checking' ||
+                      geo.state === LOCATION_STATES.REQUESTING ||
+                      geo.state === LOCATION_STATES.UNAVAILABLE
+                    }
+                  >
+                    <MapPin size={16} aria-hidden="true" />{' '}
+                    {geo.state === LOCATION_STATES.REQUESTING
+                      ? t('form.pin.asking')
+                      : geo.canRetry
+                        ? t('form.pin.retry')
+                        : t('form.pin.use')}
+                  </button>
+                </>
               )}
 
-              {geo.state === LOCATION_STATES.GRANTED && geo.location && (
+              {activeLocation && (
                 <>
                   <span className="evidence-location-value">
-                    <MapPin size={14} aria-hidden="true" /> {geo.location.latitude.toFixed(5)},{' '}
-                    {geo.location.longitude.toFixed(5)}
-                    {geo.location.accuracyM !== null &&
-                      ` · ${t('form.pin.accurate', { m: Math.round(geo.location.accuracyM) })}`}
+                    <MapPin size={14} aria-hidden="true" /> {coordsText}
+                    {activeLocation.source === 'device' && activeLocation.accuracyM !== null &&
+                      ` · ${t('form.pin.accurate', { m: Math.round(activeLocation.accuracyM) })}`}
+                    {activeLocation.source === 'manual' && ` · ${t('place.sourceManual')}`}
                   </span>
-                  <button type="button" className="btn btn-secondary" onClick={geo.clear}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setPlacePickerOpen(true)}
+                  >
+                    <Search size={15} aria-hidden="true" /> {t('place.changeBtn')}
+                  </button>
+                  <a
+                    href={mapUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-secondary"
+                  >
+                    <ExternalLink size={15} aria-hidden="true" /> {t('form.pin.openMap')}
+                  </a>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={addCoordsToAddress}
+                  >
+                    <MapPin size={15} aria-hidden="true" /> {t('form.pin.addToAddress')}
+                  </button>
+                  {typeof navigator !== 'undefined' && navigator.clipboard && (
+                    <button type="button" className="btn btn-secondary" onClick={copyCoords}>
+                      <Copy size={15} aria-hidden="true" />{' '}
+                      {coordsCopied ? t('common.copied') : t('form.pin.copy')}
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-secondary" onClick={handleRemoveLocation}>
                     {t('form.pin.remove')}
                   </button>
                 </>
               )}
             </div>
 
-            {geo.messageKey && (
+            {activeLocation && embedMapUrl && (
+              <div className="place-preview-map">
+                <iframe
+                  title={t('place.mapTitle')}
+                  src={embedMapUrl}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                />
+              </div>
+            )}
+
+            {geo.messageKey && !manualPlace && (
               <p className="evidence-hint evidence-hint-muted" role="status" aria-live="polite">
                 {t(geo.messageKey)}
               </p>
             )}
 
-            {geo.state === LOCATION_STATES.GRANTED && (
+            {activeLocation && (
               <p className="evidence-hint evidence-hint-muted">{t('form.pin.attachedNote')}</p>
             )}
           </section>
@@ -566,6 +768,14 @@ export default function UserNewComplaint() {
             description: appendTranscript(current.description, transcript),
           }))
         }
+      />
+
+      <PlaceLocationPicker
+        open={placePickerOpen}
+        initialQuery={form.location.trim()}
+        initialLocation={activeLocation}
+        onSelect={handlePlaceSelected}
+        onClose={() => setPlacePickerOpen(false)}
       />
     </div>
   )

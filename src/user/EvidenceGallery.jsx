@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ImageOff, Loader2, MapPin, RefreshCw, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react'
+import { ImageOff, Loader2, MapPin, RefreshCw, ShieldCheck, Trash2, TriangleAlert, ZoomIn } from 'lucide-react'
+import ImageLightbox from '../components/ImageLightbox'
 import { api } from '../api/client'
 import { dateTimeText } from '../i18n/relative.js'
 import { useLang } from '../i18n/useLang'
@@ -26,7 +27,7 @@ import { useLang } from '../i18n/useLang'
 // not as deletion, because the record that something was attached is kept.
 // ---------------------------------------------------------------------------
 
-function Thumbnail({ evidence }) {
+function Thumbnail({ evidence, onOpen }) {
   const { language, t } = useLang()
   const [url, setUrl] = useState(null)
   const [state, setState] = useState('loading')
@@ -77,15 +78,29 @@ function Thumbnail({ evidence }) {
     )
   }
 
+  const alt = t('evidence.gallery.alt', { date: dateTimeText(evidence.uploadedAt, language) })
+  const title = t('evidence.gallery.photo')
+
   return (
-    <span className="evidence-thumb evidence-thumb-lg">
-      {/* The alt text describes the ROLE of the image, not its contents:
-          nothing here has seen the photograph. */}
-      <img
-        src={url}
-        alt={t('evidence.gallery.alt', { date: dateTimeText(evidence.uploadedAt, language) })}
-      />
-    </span>
+    <button
+      type="button"
+      className="evidence-thumb-btn"
+      onClick={() => onOpen?.({ src: url, alt, title })}
+      aria-label={t('evidence.gallery.zoom', { name: title })}
+      title={t('evidence.gallery.zoom', { name: title })}
+    >
+      <span className="evidence-thumb evidence-thumb-lg">
+        {/* The alt text describes the ROLE of the image, not its contents:
+            nothing here has seen the photograph. */}
+        <img
+          src={url}
+          alt={t('evidence.gallery.alt', { date: dateTimeText(evidence.uploadedAt, language) })}
+        />
+      </span>
+      <span className="evidence-thumb-zoom-hint" aria-hidden="true">
+        <ZoomIn size={13} />
+      </span>
+    </button>
   )
 }
 
@@ -98,6 +113,7 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
   const [errorKey, setErrorKey] = useState('')
   const [busyId, setBusyId] = useState('')
   const [attempt, setAttempt] = useState(0)
+  const [preview, setPreview] = useState(null)
 
   // THE EFFECT SETS NO STATE SYNCHRONOUSLY. It starts the request and records
   // only the outcome; marking 'loading' here would begin a second render for a
@@ -175,14 +191,13 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
         </div>
       )}
 
-      <ul className="evidence-gallery" aria-label={t('evidence.gallery.aria')}>
+      <ul className="evidence-gallery evidence-gallery-linear" aria-label={t('evidence.gallery.aria')}>
         {items.map((evidence) => (
           <li key={evidence.id} className="evidence-gallery-item">
-            <Thumbnail evidence={evidence} />
+            <Thumbnail evidence={evidence} onOpen={setPreview} />
 
             <div className="evidence-gallery-text">
-              <strong>{evidence.fileName ?? t('evidence.gallery.photo')}</strong>
-              {/* What the SERVER recorded. */}
+              {/* What the SERVER recorded. Raw filename intentionally omitted for clean presentation. */}
               <span>
                 {t('evidence.gallery.received', {
                   date: dateTimeText(evidence.uploadedAt, language),
@@ -212,11 +227,11 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
             {canWithdraw && (
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn btn-secondary evidence-gallery-withdraw"
                 onClick={() => withdraw(evidence)}
                 disabled={busyId === evidence.id}
               >
-                <Trash2 size={16} aria-hidden="true" />{' '}
+                <Trash2 size={14} aria-hidden="true" />{' '}
                 {busyId === evidence.id
                   ? t('evidence.gallery.withdrawing')
                   : t('evidence.gallery.withdraw')}
@@ -229,6 +244,22 @@ export default function EvidenceGallery({ grievanceId, refreshToken = 0, onWithd
       <p className="evidence-privacy">
         <ShieldCheck size={14} aria-hidden="true" /> {t('evidence.gallery.withdrawNote')}
       </p>
+
+      <ImageLightbox
+        key={preview?.src ?? 'closed'}
+        open={Boolean(preview)}
+        src={preview?.src}
+        alt={preview?.alt}
+        title={preview?.title}
+        labels={{
+          zoomIn: t('evidence.gallery.zoomIn'),
+          zoomOut: t('evidence.gallery.zoomOut'),
+          reset: t('evidence.gallery.zoomReset'),
+          close: t('evidence.gallery.zoomClose'),
+          hint: t('evidence.gallery.zoomHint'),
+        }}
+        onClose={() => setPreview(null)}
+      />
     </>
   )
 }

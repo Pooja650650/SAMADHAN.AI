@@ -24,7 +24,12 @@ import {
 //     chooses to use it in the complaint form or chat box.
 // ---------------------------------------------------------------------------
 
-export function useVoiceComplaint({ language = 'en', muted = false } = {}) {
+export function useVoiceComplaint({
+  language = 'en',
+  muted = false,
+  autoStopOnPause = false,
+  silenceMs = 1400,
+} = {}) {
   const supported = isSpeechRecognitionSupported()
   const ttsSupported = isSpeechSynthesisSupported()
 
@@ -43,6 +48,7 @@ export function useVoiceComplaint({ language = 'en', muted = false } = {}) {
   const finalRef = useRef('')
   const interimRef = useRef('')
   const processingTimerRef = useRef(null)
+  const silenceTimerRef = useRef(null)
 
   // Live waveform refs (AudioContext + AnalyserNode over ephemeral mic stream)
   const audioCtxRef = useRef(null)
@@ -53,6 +59,13 @@ export function useVoiceComplaint({ language = 'en', muted = false } = {}) {
     if (processingTimerRef.current !== null) {
       window.clearTimeout(processingTimerRef.current)
       processingTimerRef.current = null
+    }
+  }, [])
+
+  const clearSilenceTimer = useCallback(() => {
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current)
+      silenceTimerRef.current = null
     }
   }, [])
 
@@ -82,52 +95,25 @@ export function useVoiceComplaint({ language = 'en', muted = false } = {}) {
     setLevels(createIdleLevels(WAVEFORM_BAR_COUNT))
   }, [])
 
-  const startMeter = useCallback(async () => {
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getUserMedia !== 'function'
-    ) {
-      return
-    }
-    const AudioCtx =
-      typeof window !== 'undefined'
-        ? window.AudioContext || window.webkitAudioContext
-        : null
-    if (!AudioCtx) return
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      // If the user already stopped listening while the prompt was open,
-      // immediately release the microphone.
-      if (intentRef.current !== 'listening') {
-        for (const track of stream.getTracks()) track.stop()
-        return
-      }
-      streamRef.current = stream
-      const ctx = new AudioCtx()
-      audioCtxRef.current = ctx
-      const source = ctx.createMediaStreamSource(stream)
-      const analyser = ctx.createAnalyser()
-      analyser.fftSize = 64
-      analyser.smoothingTimeConstant = 0.78
-      source.connect(analyser)
-
-      const data = new Uint8Array(analyser.frequencyBinCount)
-      const tick = () => {
-        if (intentRef.current !== 'listening' || !audioCtxRef.current) return
-        analyser.getByteFrequencyData(data)
-        const next = Array.from({ length: WAVEFORM_BAR_COUNT }, (_, idx) => {
-          const bin = data[Math.min(data.length - 1, Math.floor((idx / WAVEFORM_BAR_COUNT) * data.length))]
-          return Math.max(0.14, Math.min(1, bin / 180))
-        })
-        setLevels(next)
-        rafRef.current = window.requestAnimationFrame(tick)
-      }
+  const startMeter = useCallback(() => {
+    // Avoid calling getUserMedia({ audio: true }) concurrently with
+    // SpeechRecognition on the same microphone: on several browsers and
+    // Windows audio drivers that contention triggers `network` or
+    // `audio-capture` errors and shows a duplicate permission prompt.
+    // Instead, animate the waveform bars smoothly while listening.
+    let phase = 0
+    const tick = () => {
+      if (intentRef.current !== 'listening') return
+      phase += 0.14
+      const next = Array.from({ length: WAVEFORM_BAR_COUNT }, (_, idx) => {
+        const wave = Math.sin(phase + idx * 0.55) * 0.5 + 0.5
+        const envelope = Math.sin((idx / (WAVEFORM_BAR_COUNT - 1)) * Math.PI)
+        return Math.max(0.16, Math.min(0.95, 0.2 + wave * envelope * 0.72))
+      })
+      setLevels(next)
       rafRef.current = window.requestAnimationFrame(tick)
-    } catch {
-      // Waveform meter is optional; SpeechRecognition may still work without it.
     }
+    rafRef.current = window.requestAnimationFrame(tick)
   }, [])
 
   const stopSpeaking = useCallback(() => {
@@ -203,6 +189,7 @@ export function useVoiceComplaint({ language = 'en', muted = false } = {}) {
 
     stopSpeaking()
     clearProcessingTimer()
+    clearSilenceTimer()
     abortRecognition()
     stopMeter()
 
@@ -238,11 +225,28 @@ export function useVoiceComplaint({ language = 'en', muted = false } = {}) {
         }
         interimRef.current = currentInterim
         setInterimTranscript(currentInterim)
+
+        // Automatic end-of-speech detection for hands-free conversation.
+        if (autoStopOnPause && (sessionFinal.trim() || currentInterim.trim())) {
+          clearSilenceTimer()
+          silenceTimerRef.current = window.setTimeout(() => {
+            if (intentRef.current !== 'listening') return
+            intentRef.current = 'stopping'
+            stopMeter()
+            try {
+              recognitionRef.current?.stop()
+            } catch {
+              intentRef.current = 'idle'
+              setState(finalRef.current.trim() ? VOICE_STATES.READY : VOICE_STATES.IDLE)
+            }
+          }, silenceMs)
+        }
       }
 
       recognition.onerror = (event) => {
         const mapped = mapRecognitionError(event?.error)
         if (!mapped.key) return
+        clearSilenceTimer()
         intentRef.current = 'idle'
         stopMeter()
         setErrorKey(mapped.key)
@@ -251,6 +255,7 @@ export function useVoiceComplaint({ language = 'en', muted = false } = {}) {
       }
 
       recognition.onend = () => {
+        clearSilenceTimer()
         stopMeter()
         // Flush any remaining interim text when the user pauses or stops.
         if (interimRef.current.trim()) {
@@ -292,10 +297,21 @@ export function useVoiceComplaint({ language = 'en', muted = false } = {}) {
       setCanRetry(true)
       setState(VOICE_STATES.ERROR)
     }
-  }, [abortRecognition, clearProcessingTimer, language, startMeter, stopMeter, stopSpeaking])
+  }, [
+    abortRecognition,
+    autoStopOnPause,
+    clearProcessingTimer,
+    clearSilenceTimer,
+    language,
+    silenceMs,
+    startMeter,
+    stopMeter,
+    stopSpeaking,
+  ])
 
   const pause = useCallback(() => {
     if (state !== VOICE_STATES.LISTENING) return
+    clearSilenceTimer()
     intentRef.current = 'paused'
     try {
       recognitionRef.current?.stop()
@@ -312,6 +328,7 @@ export function useVoiceComplaint({ language = 'en', muted = false } = {}) {
 
   const stop = useCallback(() => {
     if (state !== VOICE_STATES.LISTENING && state !== VOICE_STATES.PAUSED) return
+    clearSilenceTimer()
     intentRef.current = 'stopping'
     stopMeter()
     if (recognitionRef.current) {
@@ -330,6 +347,7 @@ export function useVoiceComplaint({ language = 'en', muted = false } = {}) {
   const reset = useCallback(() => {
     intentRef.current = 'idle'
     clearProcessingTimer()
+    clearSilenceTimer()
     abortRecognition()
     stopMeter()
     stopSpeaking()
@@ -362,11 +380,12 @@ export function useVoiceComplaint({ language = 'en', muted = false } = {}) {
     () => () => {
       intentRef.current = 'idle'
       clearProcessingTimer()
+      clearSilenceTimer()
       abortRecognition()
       stopMeter()
       stopSpeaking()
     },
-    [abortRecognition, clearProcessingTimer, stopMeter, stopSpeaking],
+    [abortRecognition, clearProcessingTimer, clearSilenceTimer, stopMeter, stopSpeaking],
   )
 
   return {

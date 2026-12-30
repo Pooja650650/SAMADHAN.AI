@@ -465,10 +465,16 @@ describe('officer workspace: no new API surface was introduced', () => {
     // Batch 4B added the two EVIDENCE wrappers, which map to routes that
     // already existed on the server (routes/myDepartment.js). This list is
     // where any further addition becomes visible rather than incidental.
+    //
+    // Extension 03 added `/my-department/tasks`, which maps to routes that
+    // genuinely exist in server/src/routes/tasks.js - the board, one task,
+    // claim, status and transfer - all mounted behind requireRole('officer')
+    // and department-checked per task. The per-case graph reuses the existing
+    // `/my-department/grievances` prefix and so does not widen this list.
     const officerCalls = (code(client).match(/\/my-department\/[a-z-]+/g) ?? []).sort()
     assert.deepEqual(
       [...new Set(officerCalls)],
-      ['/my-department/evidence', '/my-department/grievances'],
+      ['/my-department/evidence', '/my-department/grievances', '/my-department/tasks'],
       'the officer client surface must match the routes the server actually has',
     )
   })

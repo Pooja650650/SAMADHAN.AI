@@ -373,7 +373,19 @@ describe('kb:embed CLI: npm script', () => {
   })
 
   it('added no dependency', () => {
+    // STILL AN EXACT ALLOWLIST, NOT A SUBSET CHECK. The guard's purpose is to
+    // notice a dependency nobody approved, so it asserts the WHOLE list and
+    // every addition has to be defended here in writing.
+    //
+    // socket.io arrived with the real-time notification feature, not with this
+    // CLI - which is exactly what the assertion still proves: kb:embed adds
+    // nothing of its own.
     const pkg = JSON.parse(fs.readFileSync(path.join(SERVER_ROOT, 'package.json'), 'utf8'))
-    assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['cors', 'csv-parse', 'express'])
+    assert.deepEqual(Object.keys(pkg.dependencies).sort(), [
+      'cors',
+      'csv-parse',
+      'express',
+      'socket.io',
+    ])
   })
 })

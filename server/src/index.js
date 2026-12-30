@@ -1,3 +1,4 @@
+import http from 'node:http'
 import cors from 'cors'
 import express from 'express'
 import { runEscalationSweep } from './agents/pipeline.js'
@@ -21,8 +22,11 @@ import { createPolicyRouter } from './routes/policy.js'
 import { proposalsRouter } from './routes/proposals.js'
 import { myRouter } from './routes/my.js'
 import { myDepartmentRouter } from './routes/myDepartment.js'
+import { officerTasksRouter } from './routes/tasks.js'
+import { notificationsRouter } from './routes/notifications.js'
 import { officerChatRouter } from './routes/officerChat.js'
 import { officersRouter } from './routes/officers.js'
+import { attachSocketServer, closeSocketServer } from './realtime.js'
 import { createRateLimiter, rateLimit, securityHeaders } from './rateLimit.js'
 import { seedDatabase } from './seed.js'
 
@@ -147,6 +151,7 @@ app.use('/api/officer-chat', expensiveLimiter)
 
 // Public authentication, then citizen-owned routes.
 app.use('/api/auth', authRouter)
+app.use('/api/notifications', requireAuth, notificationsRouter)
 app.use('/api/my', requireAuth, requireRole('citizen'), myRouter)
 app.use('/api/chat', requireAuth, requireRole('citizen'), chatRouter)
 
@@ -165,6 +170,12 @@ app.use('/api/officer-chat', requireAuth, requireRole('officer'), officerChatRou
 // so widening its role would widen all of them. An admin is refused here and
 // keeps using /api/grievances, which answers without a department limit.
 app.use('/api/my-department', requireAuth, requireRole('officer'), myDepartmentRouter)
+
+// Linked department tasks (extension 03). Mounted on the SAME path and behind
+// the SAME two guards as the department router above, so a task route can
+// never be reachable by a role the department case list is not. Department
+// scope is then re-checked per task, from the database, inside the router.
+app.use('/api/my-department', requireAuth, requireRole('officer'), officerTasksRouter)
 
 // Admin dashboard APIs now require an admin bearer token.
 app.use('/api/grievances', requireAuth, requireAdmin, grievancesRouter)
@@ -245,7 +256,10 @@ app.use((error, req, res, _next) => {
   })
 })
 
-const server = app.listen(config.port, () => {
+const httpServer = http.createServer(app)
+attachSocketServer(httpServer, { clientOrigins: config.clientOrigins })
+
+const server = httpServer.listen(config.port, () => {
   console.log(`Samadhan API listening on http://localhost:${config.port}`)
   console.log(`Database: ${config.dbPath}`)
   console.log(`LLM triage: ${isLlmEnabled() ? 'enabled' : 'disabled (using rule engine)'}`)
@@ -297,6 +311,7 @@ function shutdown(signal) {
   shuttingDown = true
   console.log(`\n${signal} received, shutting down`)
   clearInterval(slaTimer)
+  closeSocketServer()
   server.close(() => {
     closeDatabase()
     process.exit(0)

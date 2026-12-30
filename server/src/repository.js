@@ -1,5 +1,19 @@
+import crypto from 'node:crypto'
 import { AGENT_NAMES } from './constants.js'
 import { appendAuditRecord, listAuditRecords } from './data/auditLog.js'
+import {
+  appendTaskEvent,
+  claimTask,
+  getTask as taskById,
+  insertTask,
+  listTaskEvents,
+  listTaskEventsForGrievance,
+  listTasksForDepartment,
+  listTasksForGrievance,
+  markReady,
+  setTaskStatus,
+  transferTask,
+} from './data/taskQueries.js'
 import {
   currentDecisionsFor,
   listDecisionHistory,
@@ -13,6 +27,7 @@ import {
   listEvidenceForGrievance,
   withdrawEvidence,
 } from './data/evidenceStore.js'
+import { getActiveLocalRule, getActiveVersion, getFields } from './data/policyStore.js'
 import { requireDatabase } from './db.js'
 import { DECISION_ACTIONS, deriveProposalState, OFFICER_ACTOR } from './policy/proposalState.js'
 import { deriveReviewState } from './policy/reviewState.js'
@@ -75,6 +90,11 @@ const FIELD_TO_COLUMN = {
   policyDecision: 'policy_decision',
   policyReason: 'policy_reason',
   broadLocationTaluka: 'broad_location_taluka',
+  // WHICH POLICY SNAPSHOT LAST EVALUATED THIS CASE. Updatable on purpose,
+  // unlike client_submission_id: a re-assessment under a newer version must be
+  // able to record that it happened. NULL means no recorded version has ever
+  // evaluated this grievance.
+  appliedPolicyVersion: 'applied_policy_version',
 }
 
 /**
@@ -121,6 +141,26 @@ const INSERT_FIELDS = [
   ['policy_decision', (data) => data.policyDecision ?? null],
   ['policy_reason', (data) => data.policyReason ?? null],
   ['broad_location_taluka', (data) => data.broadLocationTaluka ?? null],
+  // --- schema version 5 ----------------------------------------------------
+  //
+  // WRITE-ONCE, AND ENFORCED BY ABSENCE. `client_submission_id` is written
+  // here and is deliberately NOT in FIELD_TO_COLUMN, so updateGrievance() has
+  // no path to change it afterwards. A retry key that could be rewritten
+  // would not be a retry key.
+  ['client_submission_id', (data) => data.clientSubmissionId ?? null],
+  ['applied_policy_version', (data) => data.appliedPolicyVersion ?? null],
+  // --- schema version 6 ----------------------------------------------------
+  //
+  // WRITTEN AT CREATION SO AN ANSWER CAN NEVER BE LOST. The category is not
+  // resolved until the assessment runs, so the answers cannot be VALIDATED
+  // here - but they can be STORED here, verbatim, and they are. If the
+  // assessment then fails, the citizen's answers are already safe on the row
+  // rather than sitting in a request that is about to be discarded.
+  //
+  // Like client_submission_id, `answersJson` is deliberately NOT in
+  // FIELD_TO_COLUMN: every later change goes through recordGrievanceAnswers(),
+  // which appends a history row in the same transaction.
+  ['answers_json', (data) => data.answersJson ?? null],
 ]
 
 const INSERT_SQL = `
@@ -163,6 +203,18 @@ function mapRow(row) {
     slaDays: row.sla_days,
     policyDecision: row.policy_decision,
     policyReason: row.policy_reason,
+    // DELIBERATELY NOT PROJECTED HERE: broad_location_taluka.
+    //
+    // Three suites pin this key set, and escalationProjection.test.js states
+    // the rule in as many words - "broadLocationTaluka must stay out of the
+    // API shape". The official place a complaint came from is a locational
+    // detail about a citizen, and widening the admin projection to carry it
+    // would push it into every reader of a grievance at once.
+    //
+    // The effective-policy engine reads it through getGrievanceTaluka()
+    // instead, which is scoped to the one caller that needs it - the same
+    // approach getGrievanceCategoryId and getGrievanceDepartmentId already
+    // take for their single-field reads.
     timeline: [],
     // escalated / escalatedAt are derived in attachTimeline, which is the only
     // place where both the row and its timeline are available.
@@ -357,10 +409,21 @@ export function countOfficerApprovedResolutions() {
 }
 
 export function nextSequence() {
-  const row = db
+  const grievanceRow = db
     .prepare('SELECT MAX(CAST(substr(id, 10) AS INTEGER)) AS max FROM grievances')
     .get()
-  return Number(row.max ?? 1048) + 1
+  let maxSeq = Number(grievanceRow?.max ?? 1048)
+
+  // Also check the append-only audit_log so deleting the highest-numbered
+  // complaint never causes a new complaint to reuse an old ticket ID.
+  if (tableExists('audit_log')) {
+    const auditRow = db
+      .prepare('SELECT MAX(CAST(substr(grievance_id, 10) AS INTEGER)) AS max FROM audit_log')
+      .get()
+    maxSeq = Math.max(maxSeq, Number(auditRow?.max ?? 0))
+  }
+
+  return maxSeq + 1
 }
 
 export function createGrievance(data) {
@@ -395,6 +458,57 @@ export function updateGrievance(id, fields) {
   const values = keys.map((key) => (key === 'tags' ? JSON.stringify(fields.tags ?? []) : fields[key]))
   db.prepare(`UPDATE grievances SET ${assignments} WHERE id = ?`).run(...values, id)
   return getGrievance(id)
+}
+
+function tableExists(name) {
+  const row = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(name)
+  return Boolean(row)
+}
+
+/**
+ * Permanently delete a grievance and its dependent rows inside a transaction.
+ * Used when a citizen deletes their own still-open complaint submitted by mistake.
+ * Returns true if the grievance existed and was removed, false otherwise.
+ */
+export function deleteGrievance(id) {
+  if (!id) return false
+  const existing = db.prepare('SELECT id FROM grievances WHERE id = ?').get(id)
+  if (!existing) return false
+
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    if (tableExists('duplicate_decisions') && tableExists('duplicate_suggestions')) {
+      db.prepare(
+        `DELETE FROM duplicate_decisions
+         WHERE suggestion_id IN (
+           SELECT id FROM duplicate_suggestions WHERE grievance_id = ? OR candidate_id = ?
+         )`,
+      ).run(id, id)
+    }
+    if (tableExists('duplicate_suggestions')) {
+      db.prepare('DELETE FROM duplicate_suggestions WHERE grievance_id = ? OR candidate_id = ?').run(
+        id,
+        id,
+      )
+    }
+    if (tableExists('grievance_evidence')) {
+      db.prepare('DELETE FROM grievance_evidence WHERE grievance_id = ?').run(id)
+    }
+    if (tableExists('notifications')) {
+      db.prepare('DELETE FROM notifications WHERE grievance_id = ?').run(id)
+    }
+    if (tableExists('timeline_events')) {
+      db.prepare('DELETE FROM timeline_events WHERE grievance_id = ?').run(id)
+    }
+    const result = db.prepare('DELETE FROM grievances WHERE id = ?').run(id)
+    db.exec('COMMIT')
+    return result.changes > 0
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 export function addTimelineEvent(grievanceId, event) {
@@ -561,6 +675,386 @@ export function getGrievanceCategoryId(grievanceId) {
   if (typeof grievanceId !== 'string' || grievanceId === '') return null
   const row = db.prepare('SELECT category_id FROM grievances WHERE id = ?').get(grievanceId)
   return row?.category_id ?? null
+}
+
+/**
+ * The OFFICIAL taluka a grievance was recognised as coming from, or null.
+ *
+ * ITS OWN NARROW QUERY, and deliberately NOT a field on mapRow. The admin
+ * projection's key set is pinned by three suites, one of which states the rule
+ * outright - "broadLocationTaluka must stay out of the API shape" - because the
+ * place a citizen complained from is a locational detail that has no business
+ * travelling with every grievance read in the system.
+ *
+ * The effective-policy engine needs it to find the (category_id, taluka) local
+ * rule of the active policy version, and that is the only caller.
+ *
+ * NULL MEANS "NO OFFICIAL PLACE WAS ESTABLISHED" - the citizen's text named
+ * none, named two, or predates taluka resolution. A caller must read that as
+ * "no local rule can apply", never as a licence to guess one.
+ */
+/**
+ * The grievance this citizen already filed under this submission key, or null.
+ *
+ * THE READ BEHIND IDEMPOTENT SUBMISSION (HackFusion extension 05): "A retry
+ * must produce only one grievance and one reference number."
+ *
+ * SCOPED TO ONE USER, ALWAYS. The key is generated by a client, so two
+ * citizens may independently produce the same string; it identifies a
+ * submission only in combination with the account that sent it. A caller
+ * without a user id gets null and must create normally - which is why
+ * routes/grievances.js refuses the field entirely on the admin path rather
+ * than relying on this lookup to deduplicate it.
+ *
+ * Returns the FULL grievance, so a replayed request can answer with exactly
+ * what the first one did.
+ */
+export function findGrievanceByClientSubmissionId(userId, clientSubmissionId) {
+  if (typeof userId !== 'string' || userId === '') return null
+  if (typeof clientSubmissionId !== 'string' || clientSubmissionId.trim() === '') return null
+  const row = db
+    .prepare(
+      'SELECT id FROM grievances WHERE user_id = ? AND client_submission_id = ?',
+    )
+    .get(userId, clientSubmissionId.trim())
+  return row ? getGrievance(row.id) : null
+}
+
+export function getGrievanceTaluka(grievanceId) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return null
+  const row = db
+    .prepare('SELECT broad_location_taluka FROM grievances WHERE id = ?')
+    .get(grievanceId)
+  return row?.broad_location_taluka ?? null
+}
+
+// ---------------------------------------------------------------------------
+// Linked department tasks (schema version 5, HackFusion extension 03)
+//
+// THE RULES LIVE IN policy/taskGraph.js; this is the part that touches rows.
+// Every operation that changes a task writes its history row in the SAME
+// transaction, so "keep the transfer history" is a property of the storage
+// rather than a habit of the callers.
+// ---------------------------------------------------------------------------
+
+/** A task identifier this application generated. Matches the GLOB 'TSK-*'. */
+export function newTaskId() {
+  return `TSK-${crypto.randomBytes(12).toString('hex')}`
+}
+
+export function getTask(id) {
+  return taskById(db, id)
+}
+
+export function listTasks(grievanceId) {
+  return listTasksForGrievance(db, grievanceId)
+}
+
+export function listDepartmentTasks(departmentId, options) {
+  return listTasksForDepartment(db, departmentId, options)
+}
+
+export function getTaskEvents(taskId, limit) {
+  return listTaskEvents(db, taskId, limit)
+}
+
+export function getGrievanceTaskEvents(grievanceId, limit) {
+  return listTaskEventsForGrievance(db, grievanceId, limit)
+}
+
+/**
+ * Create one linked task, with its CREATED event, atomically.
+ *
+ * The caller has already decided the status (blocked when it waits on
+ * something, ready when it does not) and has already refused a cycle. This
+ * writes what it is given and records that it happened.
+ */
+export function createTask(task, { actorUserId, note = null }) {
+  db.exec('BEGIN')
+  try {
+    const created = insertTask(db, task)
+    appendTaskEvent(db, {
+      taskId: task.id,
+      at: task.createdAt,
+      event: 'CREATED',
+      fromDepartmentId: null,
+      toDepartmentId: task.departmentId,
+      actorUserId,
+      note,
+    })
+    db.exec('COMMIT')
+    return created
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+/**
+ * Claim a task for one officer.
+ *
+ * THE RACE IS DECIDED BY THE DATABASE, not by a read followed by a write. Two
+ * officers pressing Claim together both reach this line; the conditional
+ * UPDATE inside claimTask lets exactly one of them change a row, and the other
+ * is told plainly that it is already taken.
+ *
+ * @returns {{ok: true, task}|{ok: false, reason: 'ALREADY_CLAIMED'|'NOT_READY', task}}
+ */
+export function claimTaskFor(taskId, ownerUserId, at) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const won = claimTask(db, taskId, ownerUserId, at)
+    if (!won) {
+      db.exec('ROLLBACK')
+      const current = taskById(db, taskId)
+      return {
+        ok: false,
+        reason: current?.ownerUserId ? 'ALREADY_CLAIMED' : 'NOT_READY',
+        task: current,
+      }
+    }
+    appendTaskEvent(db, {
+      taskId,
+      at,
+      event: 'CLAIMED',
+      fromDepartmentId: null,
+      toDepartmentId: null,
+      actorUserId: ownerUserId,
+      note: null,
+    })
+    db.exec('COMMIT')
+    return { ok: true, task: taskById(db, taskId) }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+/**
+ * Apply a status transition, record it, and release anything it unblocks.
+ *
+ * ALL THREE IN ONE TRANSACTION. A completion that released a dependant but
+ * failed to record the event - or released nothing because the process died
+ * between statements - would leave a case that can never finish and no trace
+ * of why.
+ *
+ * @param {string[]} releaseIds ids to move blocked -> ready, decided by the caller
+ */
+export function applyTaskStatus(taskId, { from, to, at, actorUserId, note = null, releaseIds = [] }) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const moved = setTaskStatus(db, taskId, { from, to, at })
+    if (!moved) {
+      db.exec('ROLLBACK')
+      return { ok: false, reason: 'STATE_CHANGED', task: taskById(db, taskId) }
+    }
+
+    const eventName =
+      to === 'done' ? 'COMPLETED' : to === 'cancelled' ? 'CANCELLED' : 'PROGRESSED'
+    appendTaskEvent(db, {
+      taskId,
+      at,
+      event: eventName,
+      fromDepartmentId: null,
+      toDepartmentId: null,
+      actorUserId,
+      note,
+    })
+
+    const released = []
+    for (const id of releaseIds) {
+      if (markReady(db, id, at)) {
+        released.push(id)
+        // The released task's OWN history records why it may now start. An
+        // officer opening it sees the reason without cross-referencing.
+        appendTaskEvent(db, {
+          taskId: id,
+          at,
+          event: 'PROGRESSED',
+          fromDepartmentId: null,
+          toDepartmentId: null,
+          actorUserId: null, // the system, not a person
+          note: `Unblocked: prerequisite ${taskId} completed.`,
+        })
+      }
+    }
+
+    db.exec('COMMIT')
+    return { ok: true, task: taskById(db, taskId), released }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+/** Hand a task to another department, with the reason, atomically. */
+export function transferTaskTo(taskId, { fromDepartmentId, toDepartmentId, at, actorUserId, note }) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const moved = transferTask(db, taskId, { toDepartmentId, at })
+    if (!moved) {
+      db.exec('ROLLBACK')
+      return { ok: false, reason: 'NOT_TRANSFERABLE', task: taskById(db, taskId) }
+    }
+    appendTaskEvent(db, {
+      taskId,
+      at,
+      event: 'TRANSFERRED',
+      fromDepartmentId,
+      toDepartmentId,
+      actorUserId,
+      note,
+    })
+    db.exec('COMMIT')
+    return { ok: true, task: taskById(db, taskId) }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+/**
+ * Record that a hand-off loop was stopped and a senior officer alerted.
+ *
+ * ITS OWN EVENT TYPE, because "who took responsibility when the loop stopped"
+ * is a question the brief asks by name and a status column cannot answer.
+ */
+export function recordLoopStopped(taskId, { at, actorUserId, note }) {
+  db.exec('BEGIN')
+  try {
+    appendTaskEvent(db, {
+      taskId,
+      at,
+      event: 'LOOP_STOPPED',
+      fromDepartmentId: null,
+      toDepartmentId: null,
+      actorUserId,
+      note,
+    })
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic intake answers (schema version 6)
+// ---------------------------------------------------------------------------
+
+/**
+ * The stored answers envelope for one grievance, as raw JSON text, or null.
+ *
+ * ITS OWN NARROW QUERY, and deliberately NOT a field on mapRow - the same
+ * decision broad_location_taluka got, for the same reason. Three suites pin the
+ * admin projection's key set, and a citizen's free-text answers are exactly the
+ * kind of material that should reach a reader who asked for it rather than
+ * riding along with every grievance read in the system.
+ */
+export function getGrievanceAnswersJson(grievanceId) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return null
+  const row = db.prepare('SELECT answers_json FROM grievances WHERE id = ?').get(grievanceId)
+  return row?.answers_json ?? null
+}
+
+/**
+ * Record a set of answers AND the verdict that judged them, together.
+ *
+ * THE ONLY WRITE PATH FOR `answers_json`, and the reason is structural:
+ * `answersJson` is deliberately absent from FIELD_TO_COLUMN, so
+ * updateGrievance() cannot reach the column at all. Every change therefore
+ * comes through here, and every call through here APPENDS a history row in the
+ * same transaction. "Never silently delete an invalid answer" is not a rule
+ * somebody has to remember - there is no code path that could.
+ *
+ * ONE TRANSACTION. The current envelope and its history entry are written
+ * together or not at all; a crash between them would otherwise produce a case
+ * whose answers had no record of where they came from.
+ *
+ * @param {string} grievanceId
+ * @param {object} entry
+ * @param {string} entry.envelopeJson  the merged envelope to store on the row
+ * @param {string} entry.rawJson       what was examined at this moment, verbatim
+ * @param {string} entry.verdictJson   the verdict at this moment
+ * @param {string} entry.source        INTAKE | FOLLOW_UP | REVALIDATION
+ * @param {string|null} entry.policyVersion
+ * @param {boolean} entry.satisfied
+ * @param {string} entry.at
+ */
+export function recordGrievanceAnswers(grievanceId, entry) {
+  db.exec('BEGIN')
+  try {
+    db.prepare('UPDATE grievances SET answers_json = ? WHERE id = ?').run(
+      entry.envelopeJson,
+      grievanceId,
+    )
+    db.prepare(
+      `INSERT INTO grievance_answer_events
+         (grievance_id, at, source, policy_version, answers_json, verdict_json, satisfied)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      grievanceId,
+      entry.at,
+      entry.source,
+      entry.policyVersion ?? null,
+      entry.rawJson,
+      entry.verdictJson,
+      entry.satisfied ? 1 : 0,
+    )
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+  return getGrievanceAnswersJson(grievanceId)
+}
+
+/** The full answer history for one grievance, oldest first. Read-only. */
+export function listAnswerEvents(grievanceId, limit = 200) {
+  if (typeof grievanceId !== 'string' || grievanceId === '') return []
+  return db
+    .prepare(
+      `SELECT id, at, source, policy_version, answers_json, verdict_json, satisfied
+       FROM grievance_answer_events WHERE grievance_id = ? ORDER BY at ASC, id ASC LIMIT ?`,
+    )
+    .all(grievanceId, limit)
+    .map((row) => ({
+      id: row.id,
+      at: row.at,
+      source: row.source,
+      policyVersion: row.policy_version,
+      answersJson: row.answers_json,
+      verdictJson: row.verdict_json,
+      satisfied: row.satisfied === 1,
+    }))
+}
+
+/**
+ * Open cases a policy activation must re-examine.
+ *
+ * "Re-evaluate open cases on activation, including overdue cases." Resolved
+ * and closed work is deliberately excluded: the README is equally explicit
+ * that completed history is left intact.
+ *
+ * Returns only the three values re-validation needs - never the complaint text
+ * or the complainant - so a sweep over every open case cannot become a second
+ * route to bulk-read citizen reports.
+ */
+export function listOpenGrievancesForRevalidation(limit = 5000) {
+  return db
+    .prepare(
+      `SELECT id, category_id, answers_json
+       FROM grievances
+       WHERE status NOT IN ('resolved', 'closed')
+       ORDER BY created_at ASC
+       LIMIT ?`,
+    )
+    .all(limit)
+    .map((row) => ({
+      id: row.id,
+      categoryId: row.category_id,
+      answersJson: row.answers_json,
+    }))
 }
 
 /**
@@ -859,6 +1353,48 @@ export function knownTalukaNames() {
 }
 
 /**
+ * The ACTIVE policy version's local rule for one category and place, or null.
+ *
+ * NULL IS A NORMAL ANSWER, and the supplied README defines what it means:
+ * "No match means master defaults." It is also what a database with no
+ * activated policy version returns, and what a schema that predates the
+ * policy tables returns - the query is wrapped because an absent table must
+ * degrade to "no local rule" rather than fail an intake. A complaint is never
+ * lost because a reference table is missing.
+ */
+export function getActivePolicyLocalRule(categoryId, taluka) {
+  try {
+    return getActiveLocalRule(db, categoryId, taluka)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The ACTIVE policy version's field definitions, and the version's label.
+ *
+ * THE DEFINITIONS AN ANSWER IS JUDGED AGAINST, read fresh on every call rather
+ * than cached. "Live" means a new required question takes effect while the app
+ * runs, so a cached definition list would be the one thing guaranteed to make
+ * that untrue.
+ *
+ * AN EMPTY LIST IS A NORMAL ANSWER. A database with no activated version, or
+ * one predating the policy tables, has no dynamic questions - every answer is
+ * then unknown and nothing is required, which is exactly right for a system
+ * still running on the original three-file dataset. A complaint is never lost
+ * because a reference table is missing.
+ */
+export function getActivePolicyFields() {
+  try {
+    const active = getActiveVersion(db)
+    if (!active) return { policyVersion: null, fields: [] }
+    return { policyVersion: active.version, fields: getFields(db, active.version) }
+  } catch {
+    return { policyVersion: null, fields: [] }
+  }
+}
+
+/**
  * Open cases, with the official department, for risk analysis only.
  *
  * ITS OWN PROJECTION, AND DELIBERATELY NOT mapRow's.
@@ -1017,6 +1553,23 @@ export function listOfficers(limit = 200) {
     .prepare("SELECT * FROM users WHERE role = 'officer' ORDER BY name ASC, id ASC LIMIT ?")
     .all(limit)
     .map(mapUser)
+}
+
+/** User IDs for all administrator accounts (for in-app notifications). */
+export function listAdminIds() {
+  return db
+    .prepare("SELECT id FROM users WHERE role = 'admin'")
+    .all()
+    .map((row) => row.id)
+}
+
+/** User IDs for officers assigned to a specific official department. */
+export function listOfficerIdsByDepartment(departmentId) {
+  if (!departmentId) return []
+  return db
+    .prepare("SELECT id FROM users WHERE role = 'officer' AND department_id = ?")
+    .all(departmentId)
+    .map((row) => row.id)
 }
 
 /**
@@ -1268,6 +1821,22 @@ export function listNotifications(userId, limit = 50) {
       readAt: row.read_at,
       createdAt: row.created_at,
     }))
+}
+
+export function getNotificationById(userId, id) {
+  const row = db
+    .prepare('SELECT * FROM notifications WHERE user_id = ? AND id = ?')
+    .get(userId, id)
+  if (!row) return null
+  return {
+    id: row.id,
+    grievanceId: row.grievance_id,
+    title: row.title,
+    message: row.message,
+    type: row.type,
+    readAt: row.read_at,
+    createdAt: row.created_at,
+  }
 }
 
 export function unreadNotificationCount(userId) {

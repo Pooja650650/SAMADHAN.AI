@@ -1,0 +1,340 @@
+/* ---------------------------------------------------------------------------
+   The department task board (extension 03).
+
+   Built on the officer dashboard's existing tokens and button classes, so it
+   inherits the theme and the responsive behaviour rather than restating them.
+
+   COLOUR CARRIES NO MEANING ON ITS OWN. Every state that is coloured also
+   carries a word - "Blocked", "Overdue", "Unassigned" - because an officer
+   reading this on a cheap screen in daylight, or with a colour vision
+   difference, must still be able to tell what is waiting.
+--------------------------------------------------------------------------- */
+
+.officer-tasks {
+  gap: 1rem;
+}
+
+/* --- counts ------------------------------------------------------------- */
+
+.task-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.75rem;
+}
+
+.task-count {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--border, #d9e2ec);
+  border-radius: 12px;
+  background: var(--surface, #fff);
+}
+
+.task-count strong {
+  display: block;
+  font-size: 1.35rem;
+  line-height: 1.1;
+}
+
+.task-count span {
+  font-size: 0.82rem;
+  color: var(--muted, #5b6b7c);
+}
+
+.task-count.tone-accent { border-left: 3px solid var(--accent, #2563eb); }
+.task-count.tone-warn   { border-left: 3px solid #b45309; }
+.task-count.tone-danger { border-left: 3px solid var(--danger, #c2410c); }
+.task-count.tone-good   { border-left: 3px solid var(--success, #15803d); }
+
+/* --- toolbar ------------------------------------------------------------ */
+
+.task-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.task-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.task-filter {
+  padding: 0.4rem 0.8rem;
+  border: 1px solid var(--border, #d9e2ec);
+  border-radius: 999px;
+  background: var(--surface, #fff);
+  font: inherit;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+
+.task-filter.is-active {
+  background: var(--accent, #2563eb);
+  border-color: var(--accent, #2563eb);
+  color: #fff;
+}
+
+.task-filter:focus-visible {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: 2px;
+}
+
+/* --- banners ------------------------------------------------------------ */
+
+.task-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 10px;
+  font-size: 0.9rem;
+}
+
+.task-banner-danger { background: #fdf0ea; color: #9a3412; }
+.task-banner-warn   { background: #fef6e7; color: #92400e; }
+.task-banner-good   { background: #eaf7ee; color: #15803d; }
+
+.task-error-text {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.4rem 0;
+  color: var(--danger, #c2410c);
+  font-size: 0.87rem;
+}
+
+/* --- the list ----------------------------------------------------------- */
+
+.task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.task-card {
+  padding: 0.95rem 1.05rem;
+  border: 1px solid var(--border, #d9e2ec);
+  border-radius: 14px;
+  background: var(--surface, #fff);
+}
+
+.task-card.status-blocked { border-left: 4px solid #b45309; }
+.task-card.status-ready { border-left: 4px solid var(--accent, #2563eb); }
+.task-card.status-in_progress { border-left: 4px solid #0e7490; }
+.task-card.status-done { border-left: 4px solid var(--success, #15803d); }
+.task-card.status-cancelled { border-left: 4px solid var(--muted, #94a3b8); }
+.task-card.is-overdue { background: #fffaf7; }
+
+.task-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.task-title {
+  margin: 0 0 0.2rem;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.task-meta,
+.drawer-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted, #5b6b7c);
+}
+
+.task-meta code,
+.drawer-task-meta code {
+  font-size: 0.78rem;
+}
+
+.task-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.task-status-chip,
+.task-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--surface-subtle, #f1f5f9);
+  color: var(--muted, #475569);
+}
+
+.task-status-chip.status-blocked { background: #fef3c7; color: #92400e; }
+.task-status-chip.status-ready { background: #dbeafe; color: #1d4ed8; }
+.task-status-chip.status-in_progress { background: #cffafe; color: #0e7490; }
+.task-status-chip.status-done { background: #dcfce7; color: #15803d; }
+
+.task-chip.chip-danger { background: #fee2e2; color: #b91c1c; }
+.task-chip.chip-accent { background: #e0e7ff; color: #3730a3; }
+
+.task-waiting,
+.drawer-task-waiting {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.55rem 0 0;
+  font-size: 0.86rem;
+  color: #92400e;
+}
+
+.task-due {
+  margin: 0.3rem 0 0;
+  font-size: 0.82rem;
+  color: var(--muted, #5b6b7c);
+}
+
+.task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.8rem;
+}
+
+.spin { animation: task-spin 1s linear infinite; }
+@keyframes task-spin { to { transform: rotate(360deg); } }
+
+/* --- detail ------------------------------------------------------------- */
+
+.task-detail {
+  display: grid;
+  gap: 1rem;
+  margin-top: 0.9rem;
+  padding-top: 0.9rem;
+  border-top: 1px dashed var(--border, #d9e2ec);
+}
+
+.task-detail h4 {
+  margin: 0 0 0.45rem;
+  font-size: 0.92rem;
+}
+
+.task-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.task-history li {
+  display: grid;
+  gap: 0.15rem;
+  padding-left: 0.7rem;
+  border-left: 2px solid var(--border, #d9e2ec);
+  font-size: 0.84rem;
+}
+
+.task-event {
+  font-weight: 650;
+  font-size: 0.76rem;
+  letter-spacing: 0.02em;
+}
+
+.task-event.event-LOOP_STOPPED { color: var(--danger, #c2410c); }
+.task-event.event-COMPLETED { color: var(--success, #15803d); }
+
+.task-event-move { color: var(--muted, #5b6b7c); }
+
+.task-event-note {
+  margin: 0.1rem 0 0;
+  color: var(--muted, #475569);
+}
+
+.task-transfer {
+  display: grid;
+  gap: 0.35rem;
+  max-width: 420px;
+}
+
+.task-transfer label {
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.task-transfer input,
+.task-transfer textarea {
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border, #d9e2ec);
+  border-radius: 9px;
+  font: inherit;
+}
+
+.task-transfer button { justify-self: start; margin-top: 0.3rem; }
+
+/* --- the case drawer panel ---------------------------------------------- */
+
+.drawer-task-list {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.drawer-task {
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--border, #d9e2ec);
+  border-radius: 11px;
+  background: var(--surface, #fff);
+}
+
+.drawer-task-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.3rem;
+}
+
+.drawer-task-dept {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted, #475569);
+}
+
+.drawer-task-title {
+  margin: 0 0 0.25rem;
+  font-weight: 600;
+  font-size: 0.92rem;
+}
+
+.drawer-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.5rem;
+}
+
+.btn-sm {
+  padding: 0.3rem 0.6rem;
+  font-size: 0.82rem;
+}
+
+@media (max-width: 640px) {
+  .task-card-head { flex-direction: column; }
+  .task-counts { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
+  .task-toolbar { align-items: stretch; }
+}

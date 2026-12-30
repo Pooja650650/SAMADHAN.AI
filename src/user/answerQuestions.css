@@ -1,0 +1,111 @@
+/* ---------------------------------------------------------------------------
+   The policy's dynamic intake questions.
+
+   A SEPARATE BLOCK, NOT A BLOCKING STEP. These questions appear after a
+   complaint is already registered, so the styling deliberately reads as "a few
+   more details would help" rather than as an error state. The brief is
+   explicit: "Request missing information without losing a report or delaying
+   urgent review."
+
+   Only the refused-answer state uses the warning colour, and even then the
+   sentence beside it is the server's explanation, never an accusation.
+--------------------------------------------------------------------------- */
+
+.answer-block {
+  margin-top: 1.25rem;
+  padding: 1.1rem 1.15rem 1.25rem;
+  border: 1px solid var(--border, #d9e2ec);
+  border-radius: 14px;
+  background: var(--surface-subtle, #f7fafc);
+  text-align: left;
+}
+
+.answer-block-compact {
+  margin-top: 0.85rem;
+  padding: 0.9rem 1rem 1rem;
+}
+
+.answer-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0 0 0.3rem;
+  font-size: 1.02rem;
+  font-weight: 650;
+}
+
+.answer-fields {
+  display: grid;
+  gap: 0.9rem;
+  margin: 0.9rem 0 0.75rem;
+}
+
+.answer-field {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.answer-field label {
+  font-weight: 600;
+  font-size: 0.94rem;
+}
+
+.answer-field input,
+.answer-field select {
+  width: 100%;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--border, #d9e2ec);
+  border-radius: 10px;
+  font: inherit;
+  background: var(--surface, #fff);
+}
+
+.answer-field input:focus-visible,
+.answer-field select:focus-visible {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: 1px;
+}
+
+/* The refused state. Bordered rather than filled, so the box stays readable
+   and the citizen's own text keeps its normal contrast. */
+.answer-field-error input,
+.answer-field-error select {
+  border-color: var(--danger, #c2410c);
+}
+
+.answer-field-reason {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted, #5b6b7c);
+}
+
+.answer-field-reason-error {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--danger, #c2410c);
+}
+
+.answer-error {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0 0 0.7rem;
+  color: var(--danger, #c2410c);
+  font-size: 0.9rem;
+}
+
+.answer-done {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  color: var(--success, #15803d);
+  font-weight: 600;
+}
+
+@media (max-width: 540px) {
+  .answer-block {
+    padding: 1rem 0.9rem 1.1rem;
+  }
+}

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Menu, Search, ShieldCheck } from 'lucide-react'
+import NotificationBell from './NotificationBell'
 import { useAuth } from '../context/useAuth'
 import { getInitials } from '../utils/format'
 
@@ -87,6 +88,8 @@ export default function Topbar({ onMenuClick, sidebarOpen = false }) {
           />
           <kbd aria-hidden="true">↵</kbd>
         </form>
+
+        <NotificationBell />
 
         {/* The role the server authenticated, not a chosen label. */}
         <span className="role-chip role-chip-lg" title="Your signed-in role">

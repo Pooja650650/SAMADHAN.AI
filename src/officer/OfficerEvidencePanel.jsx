@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ImageOff, Loader2, Lock, MapPin, RefreshCw, ShieldCheck } from 'lucide-react'
+import { ImageOff, Loader2, Lock, MapPin, RefreshCw, ShieldCheck, ZoomIn } from 'lucide-react'
+import ImageLightbox from '../components/ImageLightbox'
 import { api } from '../api/client'
 import { formatDateTime } from '../utils/format'
 
@@ -25,7 +26,7 @@ import { formatDateTime } from '../utils/format'
 // ---------------------------------------------------------------------------
 
 /** One image, fetched with the session and released when it leaves. */
-function EvidenceImage({ evidenceId, uploadedAt }) {
+function EvidenceImage({ evidenceId, uploadedAt, onOpen }) {
   const [url, setUrl] = useState(null)
   const [state, setState] = useState('loading')
 
@@ -65,12 +66,24 @@ function EvidenceImage({ evidenceId, uploadedAt }) {
       </span>
     )
   }
+  const alt = `Photograph attached on ${formatDateTime(uploadedAt)}`
   return (
-    <span className="evidence-thumb evidence-thumb-lg">
-      {/* The alt text describes the ROLE of the image. Nothing in this system
-          has looked at the photograph, so nothing may describe its contents. */}
-      <img src={url} alt={`Photograph attached on ${formatDateTime(uploadedAt)}`} />
-    </span>
+    <button
+      type="button"
+      className="evidence-thumb-btn"
+      onClick={() => onOpen?.({ src: url, alt, title: 'Photograph' })}
+      aria-label="Zoom photograph"
+      title="Click to zoom"
+    >
+      <span className="evidence-thumb evidence-thumb-lg">
+        {/* The alt text describes the ROLE of the image. Nothing in this system
+            has looked at the photograph, so nothing may describe its contents. */}
+        <img src={url} alt={alt} />
+      </span>
+      <span className="evidence-thumb-zoom-hint" aria-hidden="true">
+        <ZoomIn size={13} />
+      </span>
+    </button>
   )
 }
 
@@ -80,6 +93,7 @@ export default function OfficerEvidencePanel({ grievanceId }) {
   const [restricted, setRestricted] = useState(null)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
+  const [preview, setPreview] = useState(null)
 
   // The effect starts the request and records only the outcome. Marking
   // 'loading' here would set state synchronously for a value that is already
@@ -169,13 +183,16 @@ export default function OfficerEvidencePanel({ grievanceId }) {
 
   return (
     <>
-      <ul className="evidence-gallery" aria-label="Photographs attached by the citizen">
+      <ul className="evidence-gallery evidence-gallery-linear" aria-label="Photographs attached by the citizen">
         {items.map((evidence) => (
           <li key={evidence.id} className="evidence-gallery-item">
-            <EvidenceImage evidenceId={evidence.id} uploadedAt={evidence.uploadedAt} />
+            <EvidenceImage
+              evidenceId={evidence.id}
+              uploadedAt={evidence.uploadedAt}
+              onOpen={setPreview}
+            />
             <div className="evidence-gallery-text">
-              <strong>{evidence.fileName ?? 'Photograph'}</strong>
-              {/* What the SERVER recorded. */}
+              {/* What the SERVER recorded. Raw filename intentionally omitted for clean presentation. */}
               <span>
                 Received {formatDateTime(evidence.uploadedAt)} &middot;{' '}
                 {Math.round(evidence.byteSize / 1024)} KB
@@ -202,6 +219,15 @@ export default function OfficerEvidencePanel({ grievanceId }) {
         is not treated as proof that the complaint is true, and the coordinates are what their
         device reported rather than a verified position.
       </p>
+
+      <ImageLightbox
+        key={preview?.src ?? 'closed'}
+        open={Boolean(preview)}
+        src={preview?.src}
+        alt={preview?.alt}
+        title={preview?.title}
+        onClose={() => setPreview(null)}
+      />
     </>
   )
 }
