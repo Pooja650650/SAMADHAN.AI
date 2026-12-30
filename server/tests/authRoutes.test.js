@@ -69,7 +69,7 @@ const request = (base, url, { token, method = 'GET', body } = {}) =>
   })
 
 const NOW = '2026-12-13T10:30:00.000Z'
-const GOOD_PASSWORD = 'correct-horse-battery'
+const GOOD_PASSWORD = 'Samadhan@123'
 
 // A pre-existing admin, created directly so no admin password is ever logged.
 const ADMIN_EMAIL = 'admin-probe@example.invalid'
@@ -115,12 +115,17 @@ describe('auth routes: registration', () => {
     })
   })
 
-  it('rejects a short password, a bad email and a duplicate account', async () => {
+  it('rejects passwords missing any requirement, a bad email and a duplicate account', async () => {
     await withServer(async (base) => {
-      const short = await request(base, '/api/auth/register', {
-        method: 'POST', body: { name: 'A', email: 'short@example.invalid', password: 'abc' },
-      })
-      assert.equal(short.status, 400)
+      const invalidPasswords = ['samadhan123', 'SAMADHAN@123', 'Samadhan@', 'Sam@12']
+      for (const [index, password] of invalidPasswords.entries()) {
+        const invalid = await request(base, '/api/auth/register', {
+          method: 'POST',
+          body: { name: 'A', email: `invalid-password-${index}@example.invalid`, password },
+        })
+        assert.equal(invalid.status, 400, `${password} must be rejected`)
+        assert.match((await invalid.json()).error, /Password must include/)
+      }
 
       const bad = await request(base, '/api/auth/register', {
         method: 'POST', body: { name: 'A', email: 'not-an-email', password: GOOD_PASSWORD },
@@ -295,7 +300,7 @@ describe('auth routes: password change', () => {
   it('401 without a session', async () => {
     await withServer(async (base) => {
       const res = await request(base, '/api/auth/password', {
-        method: 'PATCH', body: { currentPassword: GOOD_PASSWORD, newPassword: 'another-good-one' },
+        method: 'PATCH', body: { currentPassword: GOOD_PASSWORD, newPassword: 'Another-Good1!' },
       })
       assert.equal(res.status, 401)
     })
@@ -310,7 +315,7 @@ describe('auth routes: password change', () => {
 
       const res = await request(base, '/api/auth/password', {
         token: user.data.token, method: 'PATCH',
-        body: { currentPassword: 'not-the-current-one', newPassword: 'brand-new-password' },
+        body: { currentPassword: 'not-the-current-one', newPassword: 'Brand-New1!' },
       })
       assert.equal(res.status, 400)
 
@@ -321,23 +326,27 @@ describe('auth routes: password change', () => {
     })
   })
 
-  it('rejects a new password that is too short', async () => {
+  it('rejects every invalid password when changing a password', async () => {
     await withServer(async (base) => {
       const user = await (await request(base, '/api/auth/register', {
         method: 'POST',
         body: { name: 'Pw Short', email: 'pw.short@example.invalid', password: GOOD_PASSWORD },
       })).json()
-      const res = await request(base, '/api/auth/password', {
-        token: user.data.token, method: 'PATCH',
-        body: { currentPassword: GOOD_PASSWORD, newPassword: 'abc' },
-      })
-      assert.equal(res.status, 400)
+      const invalidPasswords = ['samadhan123', 'SAMADHAN@123', 'Samadhan@', 'Sam@12']
+      for (const password of invalidPasswords) {
+        const res = await request(base, '/api/auth/password', {
+          token: user.data.token, method: 'PATCH',
+          body: { currentPassword: GOOD_PASSWORD, newPassword: password },
+        })
+        assert.equal(res.status, 400, `${password} must be rejected`)
+        assert.match((await res.json()).error, /New password must include/)
+      }
     })
   })
 
   it('changes the password: the new one works and the old one stops working', async () => {
     const email = 'pw.rotate@example.invalid'
-    const NEXT = 'a-brand-new-password-2'
+    const NEXT = 'A-brand-new-password-2!'
     await withServer(async (base) => {
       const user = await (await request(base, '/api/auth/register', {
         method: 'POST', body: { name: 'Pw Rotate', email, password: GOOD_PASSWORD },
@@ -361,7 +370,7 @@ describe('auth routes: password change', () => {
 
   it('issues a replacement token and reports how many sessions it revoked', async () => {
     const email = 'pw.rotate.contract@example.invalid'
-    const NEXT = 'replacement-password-9'
+    const NEXT = 'Replacement-password-9!'
     await withServer(async (base) => {
       const reg = await (await request(base, '/api/auth/register', {
         method: 'POST', body: { name: 'Contract', email, password: GOOD_PASSWORD },
@@ -422,7 +431,7 @@ describe('auth routes: password change revokes sessions', () => {
 
   it('every token issued before the change stops working', async () => {
     const email = 'revoke.all@example.invalid'
-    const NEXT = 'rotated-password-aaa'
+    const NEXT = 'Rotated-password-A1!'
     await withServer(async (base) => {
       await request(base, '/api/auth/register', {
         method: 'POST', body: { name: 'Revoke All', email, password: GOOD_PASSWORD },
@@ -449,7 +458,7 @@ describe('auth routes: password change revokes sessions', () => {
 
   it('the replacement token is a full session, usable for a guarded route', async () => {
     const email = 'revoke.usable@example.invalid'
-    const NEXT = 'rotated-password-bbb'
+    const NEXT = 'Rotated-password-B1!'
     await withServer(async (base) => {
       const reg = await (await request(base, '/api/auth/register', {
         method: 'POST', body: { name: 'Usable', email, password: GOOD_PASSWORD },
@@ -466,7 +475,7 @@ describe('auth routes: password change revokes sessions', () => {
       // And it can itself be used to change the password again.
       const again = await request(base, '/api/auth/password', {
         token: changed.data.token, method: 'PATCH',
-        body: { currentPassword: NEXT, newPassword: 'rotated-password-ccc' },
+        body: { currentPassword: NEXT, newPassword: 'Rotated-password-C1!' },
       })
       assert.equal(again.status, 200)
     })
@@ -486,7 +495,7 @@ describe('auth routes: password change revokes sessions', () => {
 
       await request(base, '/api/auth/password', {
         token: victimA, method: 'PATCH',
-        body: { currentPassword: GOOD_PASSWORD, newPassword: 'rotated-password-ddd' },
+        body: { currentPassword: GOOD_PASSWORD, newPassword: 'Rotated-password-D1!' },
       })
 
       assert.equal((await request(base, '/api/auth/me', { token: victimA })).status, 401)
@@ -512,7 +521,7 @@ describe('auth routes: password change revokes sessions', () => {
 
       const res = await request(base, '/api/auth/password', {
         token: deviceA, method: 'PATCH',
-        body: { currentPassword: 'definitely-not-it', newPassword: 'rotated-password-eee' },
+        body: { currentPassword: 'definitely-not-it', newPassword: 'Rotated-password-E1!' },
       })
       assert.equal(res.status, 400)
       assert.equal((await res.json()).data, undefined, 'a failure must not issue a token')
@@ -563,7 +572,8 @@ describe('auth routes: password change revokes sessions', () => {
       const [deviceA, deviceB] = await signInTwice(base, email, GOOD_PASSWORD)
 
       const res = await request(base, '/api/auth/password', {
-        method: 'PATCH', body: { currentPassword: GOOD_PASSWORD, newPassword: 'rotated-password-fff' },
+        method: 'PATCH',
+        body: { currentPassword: GOOD_PASSWORD, newPassword: 'Rotated-password-F1!' },
       })
       assert.equal(res.status, 401)
       for (const token of [deviceA, deviceB]) {
@@ -574,7 +584,7 @@ describe('auth routes: password change revokes sessions', () => {
 
   it('exactly one session row survives, and it is the new one', async () => {
     const email = 'revoke.rowcount@example.invalid'
-    const NEXT = 'rotated-password-ggg'
+    const NEXT = 'Rotated-password-G1!'
     await withServer(async (base) => {
       await request(base, '/api/auth/register', {
         method: 'POST', body: { name: 'Rows', email, password: GOOD_PASSWORD },
@@ -599,7 +609,7 @@ describe('auth routes: password change revokes sessions', () => {
 
   it('the old password cannot be used to sign in again afterwards', async () => {
     const email = 'revoke.oldpw@example.invalid'
-    const NEXT = 'rotated-password-hhh'
+    const NEXT = 'Rotated-password-H1!'
     await withServer(async (base) => {
       const reg = await (await request(base, '/api/auth/register', {
         method: 'POST', body: { name: 'Old', email, password: GOOD_PASSWORD },

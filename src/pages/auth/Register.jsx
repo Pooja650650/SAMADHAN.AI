@@ -5,7 +5,9 @@ import AuthShell from '../../components/AuthShell'
 import { useAuth } from '../../context/useAuth'
 import { homeFor } from '../../auth/roles'
 import { loginPath } from '../../auth/loginRoles'
+import PasswordRequirements from '../../components/PasswordRequirements'
 import { useLang } from '../../i18n/useLang'
+import { isPasswordValid } from '../../utils/passwordValidation'
 
 const EMAIL_SHAPE = /^\S+@\S+\.\S+$/
 
@@ -23,18 +25,23 @@ export default function Register() {
   const [showPassword, setShowPassword] = useState(false)
   // A dictionary KEY, worded when rendered, so switching language rewrites it.
   const [errorKey, setErrorKey] = useState('')
+  const [errorMessage, setErrorMessage] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const passwordIsValid = isPasswordValid(form.password)
 
   if (user) return <Navigate to={homeFor(user)} replace />
 
   function handleChange(event) {
     const { name, value } = event.target
     setForm((current) => ({ ...current, [name]: value }))
+    setErrorKey('')
+    setErrorMessage('')
   }
 
   async function handleSubmit(event) {
     event.preventDefault()
     setErrorKey('')
+    setErrorMessage('')
 
     if (!form.name.trim() || !form.email.trim()) {
       setErrorKey('auth.regNeedName')
@@ -46,8 +53,8 @@ export default function Register() {
       setErrorKey('auth.emailInvalid')
       return
     }
-    if (form.password.length < 8) {
-      setErrorKey('auth.regShort')
+    if (!passwordIsValid) {
+      setErrorKey('auth.passwordWeak')
       return
     }
     if (form.password !== form.confirm) {
@@ -64,8 +71,9 @@ export default function Register() {
         password: form.password,
       })
       navigate('/user', { replace: true })
-    } catch {
-      setErrorKey('auth.regError')
+    } catch (requestError) {
+      setErrorMessage(requestError?.message ?? '')
+      if (!requestError?.message) setErrorKey('auth.regError')
       setSubmitting(false)
     }
   }
@@ -152,6 +160,8 @@ export default function Register() {
                     value={form.password}
                     onChange={handleChange}
                     placeholder={t('auth.passwordRule')}
+                    maxLength={200}
+                    aria-describedby="register-password-requirements"
                     required
                   />
                   <button
@@ -168,6 +178,11 @@ export default function Register() {
                     )}
                   </button>
                 </div>
+                <PasswordRequirements
+                  id="register-password-requirements"
+                  password={form.password}
+                  t={t}
+                />
               </div>
 
               <div className="form-field">
@@ -193,8 +208,17 @@ export default function Register() {
                 {t(errorKey)}
               </div>
             )}
+            {errorMessage && (
+              <div className="form-error" role="alert">
+                {errorMessage}
+              </div>
+            )}
 
-            <button type="submit" className="btn btn-primary auth-submit" disabled={submitting}>
+            <button
+              type="submit"
+              className="btn btn-primary auth-submit"
+              disabled={submitting || !passwordIsValid}
+            >
               {submitting ? t('auth.creating') : t('auth.create')}
               {!submitting && <ArrowRight size={18} aria-hidden="true" />}
             </button>

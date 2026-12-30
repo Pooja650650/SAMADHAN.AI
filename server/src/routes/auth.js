@@ -17,7 +17,13 @@ import {
   findUserById,
   updateUser,
 } from '../repository.js'
-import { clean, isValidEmail, normalizeEmail, requireFields } from '../validation.js'
+import {
+  clean,
+  isValidEmail,
+  normalizeEmail,
+  passwordValidationError,
+  requireFields,
+} from '../validation.js'
 
 export const authRouter = Router()
 
@@ -32,10 +38,9 @@ authRouter.post('/register', (req, res) => {
   const password = String(body.password ?? '')
 
   if (!isValidEmail(email)) throw new HttpError(400, 'Please enter a valid email address.')
-  if (password.length < 8) {
-    throw new HttpError(400, 'Password must be at least 8 characters long.')
-  }
   if (password.length > 200) throw new HttpError(400, 'Password is too long.')
+  const passwordError = passwordValidationError(password)
+  if (passwordError) throw new HttpError(400, passwordError)
   if (findUserByEmail(email)) {
     throw new HttpError(409, 'An account with this email already exists.')
   }
@@ -122,9 +127,9 @@ authRouter.patch('/password', requireAuth, (req, res) => {
   }
 
   const nextPassword = String(body.newPassword ?? '')
-  if (nextPassword.length < 8) {
-    throw new HttpError(400, 'New password must be at least 8 characters long.')
-  }
+  if (nextPassword.length > 200) throw new HttpError(400, 'New password is too long.')
+  const passwordError = passwordValidationError(nextPassword, 'New password')
+  if (passwordError) throw new HttpError(400, passwordError)
 
   // Every previously issued token for this account dies with the old password,
   // including the one that made this request. Changing a password is how

@@ -397,7 +397,7 @@ describe('what this endpoint will never change', () => {
           name: 'Legit Change',
           role: 'admin',
           id: 'USR-hijack',
-          password: 'new-password-123',
+          password: 'New-password-123!',
           passwordHash: 'x',
           createdAt: '1999-01-01T00:00:00.000Z',
         },
@@ -444,7 +444,7 @@ describe('creation and listing still work', () => {
         body: {
           name: 'Fresh Officer',
           email: 'fresh.officer@example.invalid',
-          password: 'correct-horse-battery',
+          password: 'Samadhan@123',
           departmentId: 'D02',
         },
       })

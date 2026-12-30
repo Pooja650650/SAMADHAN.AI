@@ -125,7 +125,7 @@ beforeEach(() => {
 const OFFICER_BODY = {
   name: 'Department Officer',
   email: 'officer.new@example.invalid',
-  password: 'correct-horse-battery',
+  password: 'Samadhan@123',
   departmentId: 'D01',
 }
 
@@ -169,7 +169,7 @@ describe('public registration can never create an officer', () => {
         body: {
           name: 'Sneaky',
           email: 'sneaky@example.invalid',
-          password: 'correct-horse-battery',
+          password: 'Samadhan@123',
           role: 'officer',
           departmentId: 'D01',
         },
@@ -340,7 +340,7 @@ describe('the department must exist in the authoritative directory', () => {
       const missing = await send(base, '/api/officers', {
         method: 'POST',
         token: admin.token,
-        body: { name: 'x', email: 'x@example.invalid', password: 'correct-horse-battery' },
+        body: { name: 'x', email: 'x@example.invalid', password: 'Samadhan@123' },
       })
       assert.equal(missing.status, 400)
     })
@@ -365,13 +365,24 @@ describe('the department must exist in the authoritative directory', () => {
 
   it('weak or oversized passwords are refused, matching public registration', async () => {
     await withServer(async (base) => {
-      for (const password of ['', 'short', '1234567']) {
+      for (const password of [
+        '',
+        'short',
+        '1234567',
+        'samadhan123',
+        'SAMADHAN@123',
+        'Samadhan@',
+        'Sam@12',
+      ]) {
         const response = await send(base, '/api/officers', {
           method: 'POST',
           token: admin.token,
           body: { ...OFFICER_BODY, password },
         })
         assert.equal(response.status, 400, `password ${JSON.stringify(password)}`)
+        if (password === 'samadhan123') {
+          assert.match((await response.json()).error, /Password must include/)
+        }
       }
       const long = await send(base, '/api/officers', {
         method: 'POST',
