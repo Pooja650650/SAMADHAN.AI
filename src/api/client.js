@@ -442,6 +442,49 @@ export const api = {
   getDepartmentEvidenceBlob: (evidenceId) =>
     requestBlob(`/my-department/evidence/${encodeURIComponent(evidenceId)}/file`),
 
+  // --- linked department tasks (extension 03) ------------------------------
+  //
+  // OFFICER ONLY, OWN DEPARTMENT ONLY. Every one of these is mounted behind
+  // requireRole('officer') and then re-checks the department of the specific
+  // task, read from the database. Nothing here carries an owner: a task is
+  // claimed by the acting officer or not at all, so there is no field for a
+  // caller to nominate somebody else.
+  //
+  // ENVELOPE, because the board's counts travel in `meta` beside the rows and
+  // a header that recomputed them could disagree with the list beneath it.
+  listDepartmentTasks: () => requestEnvelope('/my-department/tasks'),
+  getDepartmentTask: (taskId) =>
+    request(`/my-department/tasks/${encodeURIComponent(taskId)}`),
+  claimDepartmentTask: (taskId) =>
+    request(`/my-department/tasks/${encodeURIComponent(taskId)}/claim`, { method: 'POST' }),
+  // `status` is one of the API's own values; the SERVER decides whether the
+  // transition is legal from where the task actually is.
+  setDepartmentTaskStatus: (taskId, payload) =>
+    request(`/my-department/tasks/${encodeURIComponent(taskId)}/status`, {
+      method: 'POST',
+      body: payload,
+      envelope: true,
+    }),
+  // The reason is required by the route and is never defaulted here: a
+  // transfer with a reason the browser invented would be worse than one the
+  // officer was made to write.
+  transferDepartmentTask: (taskId, payload) =>
+    request(`/my-department/tasks/${encodeURIComponent(taskId)}/transfer`, {
+      method: 'POST',
+      body: payload,
+    }),
+
+  // The WHOLE chain for one case, including the other department's task a
+  // local one is waiting on - which the board alone cannot show. Scoped by
+  // the server to complaints routed to this officer's department.
+  listDepartmentGrievanceTasks: (grievanceId) =>
+    requestEnvelope(`/my-department/grievances/${encodeURIComponent(grievanceId)}/tasks`),
+
+  // ADMIN ONLY, and READ-ONLY. This is the only task endpoint an
+  // administrator has: there is no admin claim, status or transfer anywhere.
+  getGrievanceTasks: (grievanceId) =>
+    requestEnvelope(`/grievances/${encodeURIComponent(grievanceId)}/tasks`),
+
   listMyDepartmentGrievances: (filters = {}) =>
     request(`/my-department/grievances${toQuery(filters)}`, { envelope: true }),
 

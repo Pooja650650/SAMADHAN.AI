@@ -5,15 +5,18 @@ import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
 import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import { traceUrl } from '../observability/langfuse.js'
+import { grievanceCompletable, summariseTasks } from '../policy/taskGraph.js'
 import {
   addTimelineEvent,
   getAuditRecords,
   getDuplicateSuggestions,
   getGrievance,
   getGrievanceDepartmentId,
+  getGrievanceTaskEvents,
   listAdminIds,
   listGrievances,
   listOfficerIdsByDepartment,
+  listTasks,
   listReviewQueue,
   recordAgentRun,
   updateGrievance,
@@ -154,6 +157,28 @@ grievancesRouter.patch('/:id/status', (req, res) => {
 
   const at = new Date().toISOString()
   const updateNote = clean(note, 1000) || 'Updated from the case workspace.'
+
+  // THE GRIEVANCE STAYS OPEN UNTIL ITS REQUIRED TASKS ARE COMPLETE.
+  //
+  // "The grievance must stay open until all required tasks are complete."
+  // (extension 03). Closing a case while a department still owes work would
+  // tell a citizen their problem was solved on the strength of one team's
+  // view of it - which is precisely what linked tasks exist to prevent.
+  //
+  // CHECKED HERE because this is the only route that can resolve a case.
+  // Optional tasks and cancelled ones do not hold it; see grievanceCompletable.
+  // A case with no tasks is unaffected, so every complaint that predates this
+  // feature behaves exactly as it always did.
+  if (status === 'resolved') {
+    const { ok, pending } = grievanceCompletable(listTasks(grievance.id))
+    if (!ok) {
+      throw new HttpError(409, 'This complaint still has required departmental tasks outstanding.', {
+        code: 'TASKS_OUTSTANDING',
+        pending,
+      })
+    }
+  }
+
   updateGrievance(grievance.id, { status, updatedAt: at })
   const updated = addTimelineEvent(grievance.id, {
     at,
@@ -329,6 +354,40 @@ grievancesRouter.get('/:id/duplicates', (req, res) => {
   }))
 
   res.json({ data, meta: { count: data.length } })
+})
+
+// GET /api/grievances/:id/tasks — the linked departmental tasks, READ-ONLY.
+//
+// ADMIN ONLY, by the mount in index.js, and deliberately the ONLY task route
+// an administrator has. There is no claim, no status change and no transfer
+// here, and none exists anywhere for an admin: departmental work belongs to
+// the department doing it, and an admin taking ownership would put a name
+// against work nobody is going to do.
+//
+// The response is the same explained board an officer sees - what can start,
+// what is waiting and why, what is unassigned or overdue - plus the hand-off
+// history for the whole grievance, which is what makes a stalled case legible
+// from the admin side without anyone being able to touch it.
+grievancesRouter.get('/:id/tasks', (req, res) => {
+  const grievance = getGrievance(req.params.id)
+  if (!grievance) throw new HttpError(404, 'Grievance not found')
+
+  const summary = summariseTasks(listTasks(grievance.id))
+  const completable = grievanceCompletable(listTasks(grievance.id))
+
+  res.json({
+    data: {
+      grievanceId: grievance.id,
+      tasks: summary.tasks,
+      events: getGrievanceTaskEvents(grievance.id),
+      // Named explicitly so the case workspace can explain WHY the resolve
+      // button refuses, instead of only showing a 409 when it is pressed.
+      canResolve: completable.ok,
+      pending: completable.pending,
+      cycles: summary.cycles,
+    },
+    meta: summary.counts,
+  })
 })
 
 // POST /api/grievances/:id/triage — ask the agents to re-analyse the case.

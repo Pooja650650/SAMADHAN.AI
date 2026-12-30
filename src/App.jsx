@@ -33,6 +33,7 @@ import OfficerAssistant from './officer/OfficerAssistant'
 import OfficerInsights from './officer/OfficerInsights'
 import OfficerProfile from './officer/OfficerProfile'
 import OfficerProposals from './officer/OfficerProposals'
+import OfficerTasks from './officer/OfficerTasks'
 
 export default function App() {
   return (
@@ -96,6 +97,15 @@ export default function App() {
                 */}
                 <Route path="assistant" element={<OfficerAssistant />} />
                 <Route path="proposals" element={<OfficerProposals />} />
+            {/*
+              Linked department tasks (extension 03). Inside the officer
+              subtree, so RequireAuth role="officer" rejects a citizen or an
+              admin here - and /api/my-department is mounted behind
+              requireRole('officer') independently, with the department of
+              each individual task re-checked from the database on every
+              write. The route is the convenience; the server is the rule.
+            */}
+            <Route path="tasks" element={<OfficerTasks />} />
                 <Route path="insights" element={<OfficerInsights />} />
                 {/*
                   The officer's own account. Built on PATCH /api/auth/profile and

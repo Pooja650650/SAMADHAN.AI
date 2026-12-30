@@ -1,5 +1,19 @@
+import crypto from 'node:crypto'
 import { AGENT_NAMES } from './constants.js'
 import { appendAuditRecord, listAuditRecords } from './data/auditLog.js'
+import {
+  appendTaskEvent,
+  claimTask,
+  getTask as taskById,
+  insertTask,
+  listTaskEvents,
+  listTaskEventsForGrievance,
+  listTasksForDepartment,
+  listTasksForGrievance,
+  markReady,
+  setTaskStatus,
+  transferTask,
+} from './data/taskQueries.js'
 import {
   currentDecisionsFor,
   listDecisionHistory,
@@ -712,6 +726,216 @@ export function getGrievanceTaluka(grievanceId) {
     .prepare('SELECT broad_location_taluka FROM grievances WHERE id = ?')
     .get(grievanceId)
   return row?.broad_location_taluka ?? null
+}
+
+// ---------------------------------------------------------------------------
+// Linked department tasks (schema version 5, HackFusion extension 03)
+//
+// THE RULES LIVE IN policy/taskGraph.js; this is the part that touches rows.
+// Every operation that changes a task writes its history row in the SAME
+// transaction, so "keep the transfer history" is a property of the storage
+// rather than a habit of the callers.
+// ---------------------------------------------------------------------------
+
+/** A task identifier this application generated. Matches the GLOB 'TSK-*'. */
+export function newTaskId() {
+  return `TSK-${crypto.randomBytes(12).toString('hex')}`
+}
+
+export function getTask(id) {
+  return taskById(db, id)
+}
+
+export function listTasks(grievanceId) {
+  return listTasksForGrievance(db, grievanceId)
+}
+
+export function listDepartmentTasks(departmentId, options) {
+  return listTasksForDepartment(db, departmentId, options)
+}
+
+export function getTaskEvents(taskId, limit) {
+  return listTaskEvents(db, taskId, limit)
+}
+
+export function getGrievanceTaskEvents(grievanceId, limit) {
+  return listTaskEventsForGrievance(db, grievanceId, limit)
+}
+
+/**
+ * Create one linked task, with its CREATED event, atomically.
+ *
+ * The caller has already decided the status (blocked when it waits on
+ * something, ready when it does not) and has already refused a cycle. This
+ * writes what it is given and records that it happened.
+ */
+export function createTask(task, { actorUserId, note = null }) {
+  db.exec('BEGIN')
+  try {
+    const created = insertTask(db, task)
+    appendTaskEvent(db, {
+      taskId: task.id,
+      at: task.createdAt,
+      event: 'CREATED',
+      fromDepartmentId: null,
+      toDepartmentId: task.departmentId,
+      actorUserId,
+      note,
+    })
+    db.exec('COMMIT')
+    return created
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+/**
+ * Claim a task for one officer.
+ *
+ * THE RACE IS DECIDED BY THE DATABASE, not by a read followed by a write. Two
+ * officers pressing Claim together both reach this line; the conditional
+ * UPDATE inside claimTask lets exactly one of them change a row, and the other
+ * is told plainly that it is already taken.
+ *
+ * @returns {{ok: true, task}|{ok: false, reason: 'ALREADY_CLAIMED'|'NOT_READY', task}}
+ */
+export function claimTaskFor(taskId, ownerUserId, at) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const won = claimTask(db, taskId, ownerUserId, at)
+    if (!won) {
+      db.exec('ROLLBACK')
+      const current = taskById(db, taskId)
+      return {
+        ok: false,
+        reason: current?.ownerUserId ? 'ALREADY_CLAIMED' : 'NOT_READY',
+        task: current,
+      }
+    }
+    appendTaskEvent(db, {
+      taskId,
+      at,
+      event: 'CLAIMED',
+      fromDepartmentId: null,
+      toDepartmentId: null,
+      actorUserId: ownerUserId,
+      note: null,
+    })
+    db.exec('COMMIT')
+    return { ok: true, task: taskById(db, taskId) }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+/**
+ * Apply a status transition, record it, and release anything it unblocks.
+ *
+ * ALL THREE IN ONE TRANSACTION. A completion that released a dependant but
+ * failed to record the event - or released nothing because the process died
+ * between statements - would leave a case that can never finish and no trace
+ * of why.
+ *
+ * @param {string[]} releaseIds ids to move blocked -> ready, decided by the caller
+ */
+export function applyTaskStatus(taskId, { from, to, at, actorUserId, note = null, releaseIds = [] }) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const moved = setTaskStatus(db, taskId, { from, to, at })
+    if (!moved) {
+      db.exec('ROLLBACK')
+      return { ok: false, reason: 'STATE_CHANGED', task: taskById(db, taskId) }
+    }
+
+    const eventName =
+      to === 'done' ? 'COMPLETED' : to === 'cancelled' ? 'CANCELLED' : 'PROGRESSED'
+    appendTaskEvent(db, {
+      taskId,
+      at,
+      event: eventName,
+      fromDepartmentId: null,
+      toDepartmentId: null,
+      actorUserId,
+      note,
+    })
+
+    const released = []
+    for (const id of releaseIds) {
+      if (markReady(db, id, at)) {
+        released.push(id)
+        // The released task's OWN history records why it may now start. An
+        // officer opening it sees the reason without cross-referencing.
+        appendTaskEvent(db, {
+          taskId: id,
+          at,
+          event: 'PROGRESSED',
+          fromDepartmentId: null,
+          toDepartmentId: null,
+          actorUserId: null, // the system, not a person
+          note: `Unblocked: prerequisite ${taskId} completed.`,
+        })
+      }
+    }
+
+    db.exec('COMMIT')
+    return { ok: true, task: taskById(db, taskId), released }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+/** Hand a task to another department, with the reason, atomically. */
+export function transferTaskTo(taskId, { fromDepartmentId, toDepartmentId, at, actorUserId, note }) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const moved = transferTask(db, taskId, { toDepartmentId, at })
+    if (!moved) {
+      db.exec('ROLLBACK')
+      return { ok: false, reason: 'NOT_TRANSFERABLE', task: taskById(db, taskId) }
+    }
+    appendTaskEvent(db, {
+      taskId,
+      at,
+      event: 'TRANSFERRED',
+      fromDepartmentId,
+      toDepartmentId,
+      actorUserId,
+      note,
+    })
+    db.exec('COMMIT')
+    return { ok: true, task: taskById(db, taskId) }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+/**
+ * Record that a hand-off loop was stopped and a senior officer alerted.
+ *
+ * ITS OWN EVENT TYPE, because "who took responsibility when the loop stopped"
+ * is a question the brief asks by name and a status column cannot answer.
+ */
+export function recordLoopStopped(taskId, { at, actorUserId, note }) {
+  db.exec('BEGIN')
+  try {
+    appendTaskEvent(db, {
+      taskId,
+      at,
+      event: 'LOOP_STOPPED',
+      fromDepartmentId: null,
+      toDepartmentId: null,
+      actorUserId,
+      note,
+    })
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -105,6 +105,14 @@ describe('M3-T4: an officer can reach every surface they are allowed', () => {
     // their session. myDepartmentRoute.test.js exercises that endpoint against
     // the real middleware, including the admin and citizen refusals and a
     // forged departmentId parameter.
+    //
+    // /officer/tasks joined it with the linked department tasks (extension
+    // 03). It is authorised by the same rule as the rest: the route sits
+    // inside the officer subtree, and /api/my-department/tasks is mounted
+    // behind requireRole('officer') with the department of each individual
+    // task re-checked from the database on every write. taskRoutes.test.js
+    // exercises those endpoints against the real middleware, including the
+    // admin refusal, the citizen refusal and the wrong-department refusal.
     const links = [...nav.matchAll(/to:\s*'([^']+)'/g)].map((m) => m[1])
     assert.deepEqual(links.sort(), [
       '/officer',
@@ -113,6 +121,7 @@ describe('M3-T4: an officer can reach every surface they are allowed', () => {
       '/officer/insights',
       '/officer/profile',
       '/officer/proposals',
+      '/officer/tasks',
     ])
   })
 
