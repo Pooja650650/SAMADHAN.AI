@@ -199,6 +199,86 @@ export function recurrenceCount(db, input = {}) {
 }
 
 /**
+ * The SAME rows recurrenceCount counts, but as dates rather than a number.
+ *
+ * WHY A SECOND QUERY RATHER THAN A WIDER FIRST ONE. recurrenceCount answers
+ * "how many?" and is read on the hot path - the escalation sweep asks it per
+ * case, per minute - so it stays a COUNT(*) that SQLite can satisfy from an
+ * index. This one is asked by an officer looking at one locality, where
+ * carrying a few dozen rows costs nothing and a count cannot answer the
+ * question at all: policy/recurrencePattern.js needs the submission and
+ * resolution dates to tell several reports of one incident from the same
+ * problem coming back.
+ *
+ * IDENTICAL SCOPE AND IDENTICAL EXCLUSIONS, deliberately. Same sensitive = 0
+ * filter, same LOCATION_SQL expression, same window arithmetic. The two must
+ * agree about WHICH rows are in scope or an officer would see a pattern built
+ * from a different set of cases than the count beside it.
+ *
+ * NO COMPLAINT TEXT, NO FEEDBACK, NO RESOLUTION PROSE. Four columns, three of
+ * which are dates. The caller is building something an officer reads, and
+ * nothing here should be able to carry a citizen's words onto that screen.
+ *
+ * @param {object} db
+ * @param {object} input
+ * @param {string} input.categoryId
+ * @param {string|null} input.locationKey  from historyLocationKey
+ * @param {number} [input.windowDays]
+ * @param {string|number} [input.now]
+ * @param {string} [input.excludeGrievanceId]
+ * @returns {{rows: Array|null, windowDays: number, since: string|null}}
+ */
+export function recurrenceEpisodeRows(db, input = {}) {
+  const windowDays =
+    Number.isInteger(input.windowDays) && input.windowDays > 0
+      ? Math.min(input.windowDays, MAX_RECURRENCE_WINDOW_DAYS)
+      : 90
+
+  const categoryId = typeof input.categoryId === 'string' ? input.categoryId.trim() : ''
+  const locationKey = typeof input.locationKey === 'string' ? input.locationKey.trim() : ''
+
+  // NULL, NOT AN EMPTY ARRAY. Without both halves the question was never
+  // asked, and recurrencePattern.js reports that as INSUFFICIENT_DATA rather
+  // than as "no history here" - the same distinction recurrenceCount makes
+  // between a null count and a zero one.
+  if (categoryId === '' || locationKey === '') {
+    return { rows: null, windowDays, since: null }
+  }
+
+  const nowMs = typeof input.now === 'number' ? input.now : Date.parse(input.now ?? '')
+  const anchor = Number.isFinite(nowMs) ? nowMs : Date.now()
+  const since = new Date(anchor - windowDays * MS_PER_DAY).toISOString().slice(0, 10)
+
+  const exclude = typeof input.excludeGrievanceId === 'string' ? input.excludeGrievanceId : ''
+
+  const rows = db
+    .prepare(
+      `SELECT grievance_id, submission_date, resolution_date, status
+         FROM grievance_history
+        WHERE sensitive = 0
+          AND category_id = ?
+          AND ${LOCATION_SQL} = ?
+          AND submission_date IS NOT NULL
+          AND submission_date >= ?
+          AND grievance_id <> ?
+        ORDER BY submission_date ASC
+        LIMIT ?`,
+    )
+    .all(categoryId, locationKey.toLowerCase(), since, exclude, MAX_HISTORY_ROWS)
+
+  return {
+    rows: rows.map((row) => ({
+      grievanceId: row.grievance_id,
+      submissionDate: row.submission_date,
+      resolutionDate: row.resolution_date,
+      status: row.status,
+    })),
+    windowDays,
+    since,
+  }
+}
+
+/**
  * The official place names the history actually uses.
  *
  * The vocabulary policy/locationResolver.js matches a citizen's free text

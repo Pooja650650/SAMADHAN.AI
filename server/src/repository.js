@@ -44,6 +44,7 @@ import {
   historyAvailable,
   knownTalukas,
   recurrenceCount,
+  recurrenceEpisodeRows,
 } from './data/riskStats.js'
 
 // All SQL lives here. Routes and agents call these functions instead of
@@ -1409,6 +1410,19 @@ export function departmentRiskStats() {
 export function historyRecurrence(input = {}) {
   if (!historyAvailable(db)) return { count: null, windowDays: 90, since: null }
   return recurrenceCount(db, input)
+}
+
+/**
+ * The history rows behind a recurrence count, with their dates.
+ *
+ * The same scope and the same exclusions as historyRecurrence; see
+ * data/riskStats.js:recurrenceEpisodeRows. Returns rows: null when the
+ * history is not loaded, which policy/recurrencePattern.js reports as
+ * INSUFFICIENT_DATA rather than as "nothing has happened here".
+ */
+export function historyRecurrenceRows(input) {
+  if (!historyAvailable(db)) return { rows: null, windowDays: 90, since: null }
+  return recurrenceEpisodeRows(db, input)
 }
 
 /** Whether there is any history to reason from at all. */
