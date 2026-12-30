@@ -121,7 +121,7 @@ describe('schema v5: the migration creates exactly what it claims', () => {
     // of being deleted. Every object v5 introduced is still asserted by the
     // tests below; what changed is only which migration is last.
     assert.ok(SCHEMA_VERSION >= 5, 'v5 objects survive every later migration')
-    assert.equal(SCHEMA_VERSION, 6, 'schema version 6 is the dynamic intake answers')
+    assert.equal(SCHEMA_VERSION, 7, 'schema version 7 adds complaint acceptance fields')
   })
 
   it('reports the tables, indexes and columns it created', () => {

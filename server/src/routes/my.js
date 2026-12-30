@@ -12,6 +12,10 @@ import {
 } from '../citizen.js'
 import { PRIORITY_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
+import {
+  emailComplaintAssigned,
+  emailComplaintSubmitted,
+} from '../email/triggers.js'
 import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import { questionsFor, recordAnswers } from '../policy/answerIntake.js'
 import { serialiseAnswers } from '../policy/answerValidation.js'
@@ -20,6 +24,7 @@ import {
   addTimelineEvent,
   deleteGrievance,
   findGrievanceByClientSubmissionId,
+  findUserById,
   getEvidence,
   getGrievance,
   getGrievanceCategoryId,
@@ -164,8 +169,11 @@ myRouter.post('/grievances', async (req, res) => {
     if (raced) {
       return res.status(200).json({ data: toCitizenGrievance(raced), replayed: true })
     }
+
     throw error
   }
+
+  emailComplaintSubmitted({ grievance, recipientEmail: req.user.email })
 
   // The recipient is the authenticated caller, so the provenance is the
   // session. The actor is the pipeline: the citizen asked for a grievance, not
@@ -203,8 +211,19 @@ myRouter.post('/grievances', async (req, res) => {
   // Notify officers assigned to the routed department.
   const deptId = getGrievanceDepartmentId(grievance.id)
   if (deptId) {
+    const officerIds = listOfficerIdsByDepartment(deptId)
+    for (const officerId of officerIds) {
+      const officer = findUserById(officerId)
+      if (officer?.email) {
+        emailComplaintAssigned({
+          grievance,
+          officerEmail: officer.email,
+          officerId,
+        })
+      }
+    }
     notifyUsers(
-      listOfficerIdsByDepartment(deptId),
+      officerIds,
       {
         grievanceId: grievance.id,
         title: 'New complaint assigned',

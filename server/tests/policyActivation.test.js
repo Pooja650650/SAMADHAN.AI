@@ -204,7 +204,7 @@ describe('schema version 4: the policy migration is additive and idempotent', ()
     // The policy store arrived at version 4 and its objects are asserted
     // below; 5 added tasks, verification and idempotency, and 6 - the current
     // schema - added the dynamic intake answers.
-    assert.equal(SCHEMA_VERSION, 6, 'schema version 6 is the dynamic intake answers')
+    assert.equal(SCHEMA_VERSION, 7, 'schema version 7 adds complaint acceptance fields')
   })
 
   it('created the three tables, their indexes and the new reference columns', () => {

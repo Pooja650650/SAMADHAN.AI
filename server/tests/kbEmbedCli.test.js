@@ -384,7 +384,9 @@ describe('kb:embed CLI: npm script', () => {
     assert.deepEqual(Object.keys(pkg.dependencies).sort(), [
       'cors',
       'csv-parse',
+      'dotenv',
       'express',
+      'nodemailer',
       'socket.io',
     ])
   })

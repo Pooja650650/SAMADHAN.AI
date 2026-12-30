@@ -1,13 +1,15 @@
 // Shared rules for the backend. Keeping these in one file makes it easy to
 // change SLA targets, departments, or officer pools later.
 
-export const STATUS_VALUES = ['open', 'in-progress', 'resolved', 'escalated']
+export const STATUS_VALUES = ['open', 'accepted', 'in-progress', 'resolved', 'rejected', 'escalated']
 export const PRIORITY_VALUES = ['critical', 'high', 'medium', 'low']
 
 export const STATUS_LABELS = {
   open: 'Open',
+  accepted: 'Accepted',
   'in-progress': 'In progress',
   resolved: 'Resolved',
+  rejected: 'Rejected',
   escalated: 'Escalated',
 }
 

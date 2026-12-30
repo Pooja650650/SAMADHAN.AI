@@ -901,7 +901,9 @@ describe('architecture: throttling is mounted in front of every router', () => {
     assert.deepEqual(Object.keys(manifest.dependencies).sort(), [
       'cors',
       'csv-parse',
+      'dotenv',
       'express',
+      'nodemailer',
       'socket.io',
     ])
   })

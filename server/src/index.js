@@ -8,6 +8,7 @@ import { closeDatabase, requireDatabase } from './db.js'
 import { DATASET_STATE, getDatasetStatus, loadDatasets } from './data/loader.js'
 import { describeReadiness, getLookups, refreshFromDatabase } from './data/lookupStore.js'
 import { HttpError } from './errors.js'
+import { runDueSoonEmailSweep } from './email/dueSweep.js'
 import { isLlmEnabled } from './llm.js'
 import { agentsRouter } from './routes/agents.js'
 import { analyticsRouter } from './routes/analytics.js'
@@ -313,12 +314,21 @@ const slaTimer = setInterval(() => {
 }, config.slaSweepMs)
 slaTimer.unref()
 
+const emailTimer = setInterval(() => {
+  void runDueSoonEmailSweep().then((count) => {
+    if (count > 0) console.log(`[email] due-soon messages sent: ${count}`)
+  })
+}, config.slaSweepMs)
+emailTimer.unref()
+void runDueSoonEmailSweep()
+
 let shuttingDown = false
 function shutdown(signal) {
   if (shuttingDown) return
   shuttingDown = true
   console.log(`\n${signal} received, shutting down`)
   clearInterval(slaTimer)
+  clearInterval(emailTimer)
   closeSocketServer()
   server.close(() => {
     closeDatabase()

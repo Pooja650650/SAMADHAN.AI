@@ -1,3 +1,5 @@
+import 'dotenv/config'
+
 // ---------------------------------------------------------------------------
 // The supported way to start the API server.
 //

@@ -40,9 +40,11 @@ import { useDepartmentName } from './useDepartmentName'
 
 const STATUS_FILTERS = [
   { value: 'all', label: 'All statuses' },
-  { value: 'open', label: 'Open' },
+  { value: 'open', label: 'Pending acceptance' },
+  { value: 'accepted', label: 'Accepted' },
   { value: 'in-progress', label: 'In progress' },
   { value: 'resolved', label: 'Resolved' },
+  { value: 'rejected', label: 'Rejected' },
   { value: 'escalated', label: 'Escalated' },
 ]
 

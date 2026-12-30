@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { ROLES, requireOfficerForDepartments } from '../auth.js'
 import { STATUS_LABELS } from '../constants.js'
 import { HttpError } from '../errors.js'
+import { emailComplaintResolved } from '../email/triggers.js'
 import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import {
   PROPOSAL_DECISIONS,
@@ -10,6 +11,7 @@ import {
 } from '../policy/proposalState.js'
 import {
   addTimelineEvent,
+  findUserById,
   getGrievance,
   getGrievanceDepartmentId,
   getProposalState,
@@ -292,6 +294,11 @@ proposalsRouter.post(
     // status change already produces, and the reason no new audit vocabulary
     // is needed here.
     if (approved && updated.userId) {
+      const recipientEmail = findUserById(updated.userId)?.email
+      emailComplaintResolved({
+        grievance: { ...updated, updatedAt: at },
+        recipientEmail,
+      })
       notifyWithPolicy(
         {
           userId: updated.userId,

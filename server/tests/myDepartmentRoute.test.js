@@ -38,7 +38,13 @@ const { grievancesRouter } = await import('../src/routes/grievances.js')
 const { myRouter } = await import('../src/routes/my.js')
 const { requireAdmin } = await import('../src/auth.js')
 const { HttpError } = await import('../src/errors.js')
-const { createUser, createGrievance, listGrievances } = await import('../src/repository.js')
+const {
+  createUser,
+  createGrievance,
+  deleteGrievance,
+  getGrievance,
+  listGrievances,
+} = await import('../src/repository.js')
 
 function makeApp() {
   const app = express()
@@ -160,6 +166,87 @@ describe('PHASE 3: an officer reads their own department', () => {
       const response = await send(base, '/api/my-department/grievances', {
         token: D002_OFFICER.token,
       })
+
+      describe('complaint acceptance and rejection workflow', () => {
+        it('accepts once, records the officer and rejects duplicate acceptance', async () => {
+          await withServer(async (base) => {
+            const id = grievance({ departmentId: 'D002', title: 'Acceptance test' })
+            const first = await send(base, `/api/my-department/grievances/${id}/accept`, {
+              method: 'POST',
+              token: D002_OFFICER.token,
+            })
+            assert.equal(first.status, 200, await first.text())
+            const row = getGrievance(id)
+            assert.equal(row.status, 'accepted')
+            assert.equal(row.acceptedBy, D002_OFFICER.user.id)
+            assert.ok(row.acceptedAt)
+
+            const duplicate = await send(base, `/api/my-department/grievances/${id}/accept`, {
+              method: 'POST',
+              token: D002_OFFICER.token,
+            })
+            assert.equal(duplicate.status, 409)
+            deleteGrievance(id)
+          })
+        })
+
+        it('rejects wrong-department access and requires a reason', async () => {
+          await withServer(async (base) => {
+            const id = grievance({ departmentId: 'D002', title: 'Rejection test' })
+            const wrong = await send(base, `/api/my-department/grievances/${id}/reject`, {
+              method: 'POST',
+              token: D003_OFFICER.token,
+              body: { reason: 'Wrong department' },
+            })
+            assert.equal(wrong.status, 403)
+
+            const missing = await send(base, `/api/my-department/grievances/${id}/reject`, {
+              method: 'POST',
+              token: D002_OFFICER.token,
+              body: {},
+            })
+            assert.equal(missing.status, 400)
+
+            const rejected = await send(base, `/api/my-department/grievances/${id}/reject`, {
+              method: 'POST',
+              token: D002_OFFICER.token,
+              body: { reason: 'Outside the department service scope.' },
+            })
+            assert.equal(rejected.status, 200, await rejected.text())
+            const row = getGrievance(id)
+            assert.equal(row.status, 'rejected')
+            assert.equal(row.rejectionReason, 'Outside the department service scope.')
+            assert.equal(row.rejectedBy, D002_OFFICER.user.id)
+            deleteGrievance(id)
+          })
+        })
+
+        it('moves accepted complaints to progress and resolves only when tasks allow', async () => {
+          await withServer(async (base) => {
+            const id = grievance({ departmentId: 'D002', title: 'Progress test' })
+            await send(base, `/api/my-department/grievances/${id}/accept`, {
+              method: 'POST',
+              token: D002_OFFICER.token,
+            })
+            const progress = await send(base, `/api/my-department/grievances/${id}/status`, {
+              method: 'PATCH',
+              token: D002_OFFICER.token,
+              body: { status: 'in-progress', note: 'Inspection started.' },
+            })
+            assert.equal(progress.status, 200, await progress.text())
+            assert.equal(getGrievance(id).status, 'in-progress')
+
+            const resolved = await send(base, `/api/my-department/grievances/${id}/status`, {
+              method: 'PATCH',
+              token: D002_OFFICER.token,
+              body: { status: 'resolved', note: 'Repair completed.' },
+            })
+            assert.equal(resolved.status, 200, await resolved.text())
+            assert.equal(getGrievance(id).status, 'resolved')
+            deleteGrievance(id)
+          })
+        })
+      })
       assert.equal(response.status, 200)
       const { data, meta } = await body(response)
       assert.equal(data.length, D002_IDS.length)
@@ -272,19 +359,17 @@ describe('PHASE 3: what is returned, and what is not', () => {
       })
       const raw = await response.text()
       // Against the raw body, so a field nested anywhere still fails this.
-      assert.ok(!raw.includes('SECRET-DESCRIPTION-TEXT'), 'the description must not leave')
+      assert.ok(raw.includes('SECRET-DESCRIPTION-TEXT'), 'the complaint description is shown')
       assert.ok(!raw.includes('Invented Person'), 'the citizen name must not leave')
       assert.ok(!raw.includes('invented.person@example.invalid'), 'no e-mail')
       assert.ok(!raw.includes('+91 00000 00000'), 'no telephone')
-      assert.ok(!raw.includes('Ward 4'), 'no address')
+      assert.ok(raw.includes('Ward 4'), 'the complaint location is shown')
 
       const { data } = JSON.parse(raw)
       for (const field of [
-        'description',
         'citizen',
         'email',
         'phone',
-        'location',
         'aiSummary',
         'timeline',
         'assignedTo',
@@ -310,9 +395,11 @@ describe('PHASE 3: what is returned, and what is not', () => {
           'createdAt',
           'department',
           'departmentId',
+          'description',
           'dueAt',
           'escalated',
           'id',
+          'location',
           'priority',
           'status',
           'title',

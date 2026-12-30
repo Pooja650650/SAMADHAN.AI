@@ -7,10 +7,12 @@ import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import {
   createUser,
   findUserByEmail,
+  listGrievances,
   listOfficers,
   updateOfficerProfile,
 } from '../repository.js'
 import { clean, isValidEmail, normalizeEmail, requireFields } from '../validation.js'
+import { emailComplaintAssigned } from '../email/triggers.js'
 
 // ---------------------------------------------------------------------------
 // Officer onboarding. ADMIN ONLY, by mount (decision D-4).
@@ -103,6 +105,15 @@ officersRouter.post('/', (req, res) => {
   })
 
   const dept = getLookups()?.getDepartment?.(departmentId)
+  for (const grievance of listGrievances({ departmentId })) {
+    if (grievance.status !== 'resolved') {
+      emailComplaintAssigned({
+        grievance,
+        officerEmail: user.email,
+        officerId: user.id,
+      })
+    }
+  }
   notifyWithPolicy(
     {
       userId: user.id,
