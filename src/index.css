@@ -2743,6 +2743,30 @@ svg {
   gap: 12px;
 }
 
+.password-requirements {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  margin: 7px 0 0;
+  color: var(--red);
+  font-size: 11px;
+  list-style: none;
+}
+
+.password-requirements li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.password-requirements li[data-satisfied='true'] {
+  color: var(--green);
+}
+
+.password-requirements svg {
+  flex-shrink: 0;
+}
+
 .auth-switch {
   padding-top: 16px;
   margin-top: 18px;

@@ -17,7 +17,10 @@ import {
   UserRound,
 } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
+import PasswordRequirements from '../components/PasswordRequirements'
+import { useLang } from '../i18n/useLang'
 import { getInitials } from '../utils/format'
+import { isPasswordValid } from '../utils/passwordValidation'
 import OfficerPageHeader from './OfficerPageHeader'
 import { useDepartmentName } from './useDepartmentName'
 
@@ -110,6 +113,7 @@ function EmptyAccount() {
 
 export default function OfficerProfile() {
   const { user, loading, updateProfile, changePassword, logout } = useAuth()
+  const { t } = useLang()
   const [departmentRetry, setDepartmentRetry] = useState(0)
   const { name: departmentName, state: departmentState } = useDepartmentName(
     user?.departmentId,
@@ -160,8 +164,8 @@ export default function OfficerProfile() {
 
     // Checked here so an obvious mistake does not cost a round trip. The
     // server checks the same things again and is the one that decides.
-    if (passwords.newPassword.length < 8) {
-      setPasswordError('The new password must be at least 8 characters long.')
+    if (!isPasswordValid(passwords.newPassword)) {
+      setPasswordError(t('profile.passwordWeak'))
       return
     }
     if (passwords.newPassword !== passwords.confirmPassword) {
@@ -466,13 +470,15 @@ export default function OfficerProfile() {
                   setPasswords((current) => ({ ...current, newPassword: event.target.value }))
                 }
                 autoComplete="new-password"
-                minLength={8}
-                aria-describedby="officer-password-help"
+                maxLength={200}
+                aria-describedby="officer-new-password-requirements"
                 required
               />
-              <span id="officer-password-help" className="form-hint">
-                At least 8 characters.
-              </span>
+              <PasswordRequirements
+                id="officer-new-password-requirements"
+                password={passwords.newPassword}
+                t={t}
+              />
             </div>
 
             <div className="form-field">
