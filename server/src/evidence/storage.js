@@ -12,6 +12,7 @@ import {
   normalizeMimeType,
   sniffImageType,
 } from './validate.js'
+import { AUTHENTICITY, assessImageAuthenticity, isAuthenticityRefusal } from './authenticity.js'
 
 // ---------------------------------------------------------------------------
 // EVIDENCE STORAGE - private files on disk, with the database holding the facts.
@@ -349,6 +350,40 @@ export async function storeEvidence({
       refuse(metadata.code, metadata.message)
     }
 
+    // IS THIS FILE REALLY AN IMAGE, AND DOES IT SAY WHO MADE IT?
+    //
+    // RUN AFTER THE METADATA REFUSAL ABOVE, DELIBERATELY. That check is a
+    // privacy control and has the stronger claim on a JPEG: a photo carrying
+    // EXIF must be refused whatever else is true of it, and reordering these
+    // would change what an existing upload is told.
+    //
+    // WHAT THIS ADDS. The sniff above reads three bytes and is satisfied; this
+    // walks the container's whole chunk chain, so a JPEG header glued to a zip,
+    // a truncated PNG or a WebP whose declared length disagrees with the bytes
+    // received is caught here rather than stored as a photograph nobody can
+    // open. It also reads what the file's own metadata says about its origin.
+    //
+    // THE VERDICT IS RETURNED, NOT ONLY ENFORCED. Only the two REJECTED_*
+    // outcomes refuse; REVIEW_REQUIRED is a fact about the image that the
+    // caller records, because refusing an unreadable-but-not-invalid photo
+    // would throw away a citizen's only evidence over a check that is honest
+    // about not being sure.
+    const authenticity = assessImageAuthenticity({
+      mimeType: sniffed,
+      head: leading,
+      byteSize,
+      // The walk can only claim completeness when it saw everything there was.
+      wholeFile: byteSize <= JPEG_SCAN_BYTES,
+    })
+    if (isAuthenticityRefusal(authenticity.outcome)) {
+      refuse(
+        authenticity.outcome === AUTHENTICITY.REJECTED_HIGH_CONFIDENCE_SYNTHETIC
+          ? EVIDENCE_ERRORS.IMAGE_SYNTHETIC
+          : EVIDENCE_ERRORS.IMAGE_UNREADABLE,
+        authenticity.message,
+      )
+    }
+
     // Durable before the rename, so the name that the database will record
     // cannot appear while the contents behind it are still in a cache.
     await handle.sync()
@@ -364,6 +399,9 @@ export async function storeEvidence({
       byteSize,
       sha256: hash.digest('hex'),
       mimeType: type,
+      // WHAT THE STRUCTURAL CHECK CONCLUDED. ACCEPTED or REVIEW_REQUIRED by
+      // this point - the refusals never reach here.
+      authenticity,
     }
   } catch (error) {
     // The partial file is removed on EVERY failure path, including a refusal

@@ -9,6 +9,7 @@ import { DATASET_STATE, getDatasetStatus, loadDatasets } from './data/loader.js'
 import { describeReadiness, getLookups, refreshFromDatabase } from './data/lookupStore.js'
 import { HttpError } from './errors.js'
 import { isLlmEnabled } from './llm.js'
+import { describePublicAiStatus } from './observability/aiStatus.js'
 import { agentsRouter } from './routes/agents.js'
 import { analyticsRouter } from './routes/analytics.js'
 import { authRouter } from './routes/auth.js'
@@ -93,6 +94,16 @@ app.get('/api/health', (req, res) => {
     service: 'samadhan-api',
     seeded,
     llmEnabled: isLlmEnabled(),
+    // WHAT THE AI IS ACTUALLY DOING, in three words or fewer each.
+    //
+    // `llmEnabled` above answers only half the question and is kept for every
+    // existing caller. This adds the half that was missing: whether retrieval
+    // is running semantically or has quietly degraded to lexical, which a
+    // single unset environment variable decides and nothing used to report.
+    //
+    // DELIBERATELY MINIMAL - this endpoint needs no session. No model name,
+    // no dimension, no counts: those describe the deployment to whoever asks.
+    ai: describePublicAiStatus(),
     chatbotConfigured: Boolean(config.chatbot.webhookUrl),
     uptimeSeconds: Math.round(process.uptime()),
     datasets: {

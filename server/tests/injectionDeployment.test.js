@@ -768,20 +768,41 @@ describe('what is honestly claimed about retrieval screening', () => {
     )
   })
 
-  it('KNOWLEDGE-BASE SCREENING HAS NO CALLER, AND THE CODE SAYS SO', () => {
-    // Asserted rather than quietly tolerated. If someone wires retrieval into
-    // a prompt, this test fails and they are sent to the note in rag.js that
-    // tells them to call both screenRetrievedEvidence and toEvidenceBlock.
-    const callers = walk(srcRoot).filter(
+  it('KNOWLEDGE-BASE CHUNKS NOW REACH A PROMPT, AND ARE SCREENED ON THE WAY', () => {
+    // THIS TEST USED TO ASSERT THE OPPOSITE.
+    //
+    // It recorded that screenRetrievedEvidence had no production caller, and
+    // said that if anyone wired retrieval into a prompt they should be sent
+    // to the note in rag.js telling them to call BOTH it and toEvidenceBlock.
+    // The officer copilot now does exactly that, so the test records the new
+    // fact - and, more usefully, enforces the pairing that note asked for.
+    const consumers = walk(srcRoot).filter(
       (file) =>
         !file.endsWith(path.join('data', 'rag.js')) &&
-        /screenRetrievedEvidence\(|toEvidenceBlock\(/.test(fs.readFileSync(file, 'utf8')),
+        /toEvidenceBlock\(/.test(fs.readFileSync(file, 'utf8')),
     )
-    assert.deepEqual(callers, [], 'no production path feeds KB chunks into a prompt yet')
+    assert.ok(consumers.length > 0, 'the copilot feeds retrieved chunks into its prompt')
 
-    const rag = fs.readFileSync(path.join(srcRoot, 'data', 'rag.js'), 'utf8')
-    assert.match(rag, /HAS NO PRODUCTION CALLER TODAY/, 'and the module states it plainly')
-    assert.match(rag, /NO ARTIFICIAL CALLER WAS ADDED/)
+    // THE PAIRING IS THE POINT. A file that renders evidence into a prompt
+    // without screening it first is the indirect-injection hole this whole
+    // suite exists for.
+    for (const file of consumers) {
+      const source = fs.readFileSync(file, 'utf8')
+      assert.match(
+        source,
+        /screenRetrievedEvidence\(/,
+        `${path.basename(file)} renders evidence but never screens it`,
+      )
+    }
+
+    // AND THE EVIDENCE IS FENCED, not pasted in as though the prompt wrote it.
+    const officerChat = fs.readFileSync(path.join(srcRoot, 'routes', 'officerChat.js'), 'utf8')
+    assert.match(officerChat, /retrieveKnowledge\(/, 'retrieval actually runs')
+    assert.match(officerChat, /KNOWLEDGE_TIERS\.OFFICER/, 'in the officer tier')
+    assert.match(officerChat, /departmentId,/, 'scoped by the session department')
+
+    const conversation = fs.readFileSync(path.join(srcRoot, 'agents', 'conversation.js'), 'utf8')
+    assert.match(conversation, /asUntrustedBlock\(evidenceText\)/, 'the block is fenced as data')
   })
 })
 

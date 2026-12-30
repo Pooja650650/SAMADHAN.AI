@@ -174,6 +174,168 @@ describe('BM25 orientation and scoring', () => {
   })
 })
 
+// ---------------------------------------------------------------------------
+// STAGE A: DEVANAGARI IS TEXT.
+//
+// WHAT WAS BROKEN, AND HOW BADLY. The tokeniser was /[a-z0-9]+/g, so a Marathi
+// or Hindi complaint produced ZERO terms, fell under MIN_TERMS and was skipped
+// as INSUFFICIENT_TEXT. Duplicate detection did not work poorly for the
+// languages this district mostly writes in - IT NEVER RAN. Measured on the two
+// sentences from the brief: 0 terms against 6. Marathi-to-Marathi was as
+// broken as Marathi-to-English.
+//
+// WHAT THIS IS AND IS NOT. This is UNICODE LEXICAL matching: the same words,
+// in the same script, now compare. It is NOT cross-lingual and nothing here
+// claims it is - 'पाणी' and 'water' share no characters and score zero, by
+// design. Semantic matching across languages needs embeddings, which Stage A
+// deliberately does not touch.
+//
+// THRESHOLDS ARE UNCHANGED. MIN_TERMS, MIN_SHARED_TERMS, MAX_TERMS and
+// MAX_SCAN_ROWS are exactly what they were; nothing was loosened to make
+// Devanagari fit. The tests below assert that.
+// ---------------------------------------------------------------------------
+
+describe('Devanagari complaints are tokenised at all', () => {
+  // The brief's own example pair.
+  const MR_A = 'आमच्या भागात मागील तीन दिवसांपासून पाणी येत नाही.'
+  const MR_B = 'आमच्या भागात तीन दिवसांपासून पाणी येत नाही आहे.'
+  const MR_UNRELATED = 'आमच्या भागात रस्त्यावर मोठे खड्डे आहेत आणि दिवे बंद आहेत.'
+  const HI_A = 'हमारे इलाके में तीन दिनों से पानी नहीं आ रहा है।'
+  const HI_B = 'हमारे इलाके में पिछले तीन दिनों से पानी नहीं आ रहा।'
+
+  it('MARATHI NO LONGER PRODUCES ZERO TERMS - the regression this fixes', () => {
+    const terms = contentTerms(MR_A)
+    assert.ok(terms.length > 0, 'Devanagari produced no terms at all')
+    assert.ok(
+      terms.length >= MIN_TERMS,
+      `${terms.length} terms is below MIN_TERMS (${MIN_TERMS}), so it would still be skipped`,
+    )
+  })
+
+  it('VOWEL SIGNS SURVIVE: a word is one term, not a pile of consonants', () => {
+    // Devanagari writes vowels as combining marks, so 'पाणी' is प + ा + ण + ी.
+    // Dropping \p{Mark} would shatter it into fragments that match nothing -
+    // and would have looked like it worked.
+    assert.deepEqual(contentTerms('पाणी'), ['पाणी'])
+    assert.deepEqual(contentTerms('दिवसांपासून'), ['दिवसांपासून'])
+    assert.deepEqual(contentTerms('खड्डे'), ['खड्डे'])
+  })
+
+  it('MARATHI vs MARATHI: two reports of the same problem actually match', () => {
+    const a = contentTerms(MR_A)
+    const b = contentTerms(MR_B)
+    const { shared } = countShared(a, b)
+    assert.ok(
+      shared >= MIN_SHARED_TERMS,
+      `${shared} shared terms is under MIN_SHARED_TERMS (${MIN_SHARED_TERMS})`,
+    )
+    assert.ok(diceSimilarity(a, b) > 0.6, `scored ${diceSimilarity(a, b)}`)
+  })
+
+  it('HINDI vs HINDI: the same, in the other Devanagari language', () => {
+    const a = contentTerms(HI_A)
+    const b = contentTerms(HI_B)
+    const { shared } = countShared(a, b)
+    assert.ok(shared >= MIN_SHARED_TERMS, `${shared} shared terms`)
+    assert.ok(diceSimilarity(a, b) > 0.6, `scored ${diceSimilarity(a, b)}`)
+  })
+
+  it('UNRELATED MARATHI COMPLAINTS ARE STILL UNRELATED', () => {
+    // Water versus potholes-and-streetlights, in the same ward and category,
+    // sharing only the generic opening words. The absolute floor is what
+    // rejects this, exactly as it does in English.
+    const { shared } = countShared(contentTerms(MR_A), contentTerms(MR_UNRELATED))
+    assert.ok(
+      shared < MIN_SHARED_TERMS,
+      `${shared} shared terms would wrongly clear MIN_SHARED_TERMS (${MIN_SHARED_TERMS})`,
+    )
+  })
+
+  it('CROSS-LINGUAL IS NOT CLAIMED: Marathi and English share nothing', () => {
+    // Stated as a test so no one later mistakes Stage A for semantic search.
+    const english = contentTerms('There has been no water supply in our area for the last three days')
+    assert.equal(diceSimilarity(contentTerms(MR_A), english), 0)
+    assert.equal(diceSimilarity(contentTerms(HI_A), english), 0)
+  })
+
+  it('MIXED SCRIPT KEEPS BOTH SIDES', () => {
+    const terms = contentTerms('Ward 7 मध्ये paani नाही, water supply band aahe')
+    for (const expected of ['ward', 'paani', 'water', 'supply', 'मध्ये', 'नाही']) {
+      assert.ok(terms.includes(expected), `${expected} was dropped`)
+    }
+  })
+
+  it('DEVANAGARI DIGITS ARE DIGITS', () => {
+    assert.deepEqual(contentTerms('वॉर्ड ७'), ['वॉर्ड'])
+    assert.ok(contentTerms('वॉर्ड ७७').includes('७७'), 'a multi-digit run is a term')
+  })
+
+  it('NORMALISATION VARIANTS OF THE SAME WORD ARE THE SAME TERM', () => {
+    // A precomposed qa (U+0958) against the sequence ka + nukta
+    // (U+0915 U+093C). Different bytes, same word; unnormalised they would
+    // share nothing and two identical complaints would look unrelated.
+    const precomposed = String.fromCodePoint(0x0958)
+    const decomposed = String.fromCodePoint(0x0915, 0x093c)
+    assert.notEqual(precomposed, decomposed, 'precondition: the inputs really differ')
+    assert.deepEqual(
+      contentTerms(`${precomposed}िला पाणी नाही`),
+      contentTerms(`${decomposed}िला पाणी नाही`),
+    )
+  })
+
+  it('ENGLISH IS COMPLETELY UNCHANGED - the documented control holds', () => {
+    // 2 * 5 shared / (6 + 7) = 10/13. The baseline from the audit, asserted
+    // exactly: widening the tokeniser must not move an English score at all.
+    const a = contentTerms('There has been no water supply in our area for the last three days')
+    const b = contentTerms('No water supply in our area since three days, please fix it')
+    assert.deepEqual(a, ['water', 'supply', 'area', 'last', 'three', 'days'])
+    assert.equal(countShared(a, b).shared, 5)
+    assert.equal(diceSimilarity(a, b), 10 / 13)
+    assert.equal(diceSimilarity(a, b).toFixed(4), '0.7692')
+  })
+
+  it('ENGLISH STOP WORDS AND SHORT TOKENS BEHAVE EXACTLY AS BEFORE', () => {
+    assert.deepEqual(contentTerms('The the A of pothole pothole road'), ['pothole', 'road'])
+  })
+
+  it('THE THRESHOLDS WERE NOT LOOSENED TO MAKE DEVANAGARI FIT', () => {
+    assert.equal(MIN_TERMS, 4)
+    assert.equal(MIN_SHARED_TERMS, 4)
+    assert.equal(MAX_TERMS, 32)
+    assert.equal(MAX_SCAN_ROWS, 200)
+  })
+
+  it('DEVANAGARI CANNOT BECOME FTS5 SYNTAX EITHER', () => {
+    // The operator characters are still stripped: none of them is a letter,
+    // a mark or a digit in any script.
+    const hostile = 'पाणी" OR x MATCH "y NEAR(क ख) * col:* -नाही ^भागात'
+    for (const term of contentTerms(hostile)) {
+      assert.ok(!/["*:^()-]/.test(term), `term carries an operator character: ${term}`)
+    }
+  })
+
+  it('END TO END: a Marathi duplicate is actually returned by the search', () => {
+    // Through the real FTS5 index and the real scoring path, not just the
+    // tokeniser - unicode61 has to tokenise Devanagari too.
+    const twin = seed({ description: MR_B })
+    seed({ description: MR_UNRELATED })
+    const found = findDuplicateCandidates(db, incoming({ description: MR_A }), OPTIONS)
+
+    assert.equal(found.reason, null, `search refused with ${found.reason}`)
+    assert.ok(idsOf(found).includes(twin), 'the Marathi twin must be found')
+    assert.ok(
+      !idsOf(found).includes('GRV-SEED-0000'),
+      'the unrelated Marathi complaint must not be suggested',
+    )
+  })
+
+  it('END TO END: a Devanagari complaint is no longer skipped as INSUFFICIENT_TEXT', () => {
+    seed({ description: MR_B })
+    const found = findDuplicateCandidates(db, incoming({ description: MR_A }), OPTIONS)
+    assert.notEqual(found.reason, SKIP_REASONS.INSUFFICIENT_TEXT)
+  })
+})
+
 describe('what counts as a candidate', () => {
   it('an identical complaint is a candidate', () => {
     const twin = seed({ description: BASE_TEXT })

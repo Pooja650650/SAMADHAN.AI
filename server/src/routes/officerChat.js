@@ -14,6 +14,12 @@ import {
   fallbackFor,
   toModelMessages,
 } from '../agents/conversation.js'
+import {
+  KNOWLEDGE_TIERS,
+  retrieveKnowledge,
+  screenRetrievedEvidence,
+  toEvidenceBlock,
+} from '../data/rag.js'
 import { clean } from '../validation.js'
 import { UNTRUSTED_SOURCES, scanAll } from '../policy/injectionScan.js'
 
@@ -324,9 +330,61 @@ officerChatRouter.post('/message', async (req, res) => {
   // contains suspicious text when what they actually did was type a question.
   const untrusted = screenRetrieved({ cases, focus })
 
+  // ---------------------------------------------------------------------
+  // OFFICIAL KNOWLEDGE, RETRIEVED BEFORE THE MODEL IS ASKED.
+  //
+  // WHY THIS IS HERE AT ALL. An officer asking "how long do we have for a
+  // water complaint?" will act on the answer. Without retrieval the model
+  // answered from memory, in an official register, with no source - which is
+  // the most dangerous shape a wrong answer can take in a government tool.
+  //
+  // SCOPED BY THE SESSION'S DEPARTMENT, NEVER BY THE REQUEST. `departmentId`
+  // came from ownDepartment(req) at the top of this handler, which reads the
+  // authenticated session. Tier B retrieval REFUSES to run without one
+  // (rag.js reports DEPARTMENT_REQUIRED), so a missing department degrades to
+  // no evidence rather than to everyone's evidence.
+  //
+  // IT NEVER THROWS. retrieveKnowledge reports a retrieval problem in its
+  // result, so a missing index or an unreachable embedding provider costs the
+  // officer a grounded answer and nothing else - the copilot still replies.
+  //
+  // THE QUERY IS THE OFFICER'S OWN TYPED MESSAGE. Not the complaint text: the
+  // officer's question is what they want answered, and sending a citizen's
+  // description to the retriever would search for the problem rather than for
+  // the rule.
+  let evidence = null
+  try {
+    evidence = await retrieveKnowledge({
+      tier: KNOWLEDGE_TIERS.OFFICER,
+      query: message,
+      departmentId,
+    })
+  } catch {
+    // A programming fault, not a retrieval miss. The copilot continues
+    // ungrounded rather than failing the officer's request.
+    evidence = null
+  }
+
+  // Screened exactly like the queue is: a knowledge document is text this
+  // prompt did not write. Reason codes reach the prompt; the matched phrase
+  // never does.
+  const evidenceUntrusted = evidence ? screenRetrievedEvidence(evidence) : null
+  const evidenceBlock = evidence ? toEvidenceBlock(evidence) : ''
+
   const turn = await converseWithLlm(
     {
-      system: buildOfficerSystem({ departmentId, cases, insights, focus, untrusted }),
+      system: buildOfficerSystem({
+        departmentId,
+        cases,
+        insights,
+        focus,
+        untrusted,
+        evidence: evidenceBlock,
+        evidenceUntrusted,
+        // Searched-and-found-nothing is a different fact from never having
+        // searched, and the prompt says so differently.
+        evidenceSearched: Boolean(evidence),
+      }),
       messages: toModelMessages(history, message),
     },
     // An officer gets more room than a citizen: three short steps is a longer
@@ -370,6 +428,25 @@ officerChatRouter.post('/message', async (req, res) => {
       // Codes and case references, never the matched sentence - see
       // screenContext. The same shape as both unavailable branches.
       security: screenContext({ cases, focus }, untrusted),
+      // WHETHER THIS ANSWER HAD ANYTHING TO STAND ON.
+      //
+      // `grounded: false` is not a failure and must not read as one - it
+      // means the copilot answered from the case and the queue alone. An
+      // officer deciding whether to rely on a stated rule needs to be able to
+      // tell those two apart, and nothing else on this response says it.
+      //
+      // THE CITATIONS THE RETRIEVAL ITSELF BUILT, not a list assembled here.
+      //
+      // retrieveKnowledge projects them through rag.js's officer allowlist -
+      // chunk, document, ordinal, title, source file, version - and NEVER the
+      // chunk text. Building them here from the results instead would mean a
+      // second projection that could drift from the audited one.
+      //
+      // NOT toCitizenCitations(): that refuses Tier B outright and would
+      // always return empty for an officer, which would have looked like
+      // "no sources" on every single grounded answer.
+      knowledge: evidence?.citations ?? [],
+      grounded: Boolean(evidenceBlock),
       source: 'in-process-model',
     },
   })

@@ -235,7 +235,16 @@ describe('the conversation: structured replies, safely', () => {
   })
 
   it('the component renders React elements only - never raw HTML', () => {
-    for (const file of ['RichText.jsx', 'Chatbot.jsx', 'ChatCards.jsx', 'ComplaintsPanel.jsx']) {
+    // StreamingRichText.jsx renders EVERY newest assistant reply and was
+    // absent from this list, so the one component that touches live model
+    // output most often was the one component not guarded here.
+    for (const file of [
+      'RichText.jsx',
+      'StreamingRichText.jsx',
+      'Chatbot.jsx',
+      'ChatCards.jsx',
+      'ComplaintsPanel.jsx',
+    ]) {
       assert.ok(!/dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML|document\.write/.test(code(read('user', file))), file)
     }
   })
@@ -243,7 +252,27 @@ describe('the conversation: structured replies, safely', () => {
   const chatbot = code(read('user', 'Chatbot.jsx'))
 
   it('assistant replies are laid out; the citizen’s own words are shown as typed', () => {
-    assert.match(chatbot, /message\.role === 'user' \? message\.text : <RichText text=\{message\.text\} \/>/)
+    // ASSERTED BY BEHAVIOUR, NOT BY FORMATTING.
+    //
+    // This was one regex matching a two-branch ternary written on a single
+    // line. Commit 763f593 added streaming replies, which made it three
+    // branches across seven lines - so the assertion broke while every
+    // guarantee it existed to protect stayed exactly as it was. A test that
+    // fails when the code is reformatted, and would have passed if the
+    // behaviour had silently changed on one line, is guarding the wrong thing.
+    //
+    // The citizen's own words are a bare string, never parsed: React escapes
+    // them, which is what "shown as typed" means and why no markup of theirs
+    // can ever render.
+    assert.match(chatbot, /message\.role === 'user' \? \(\s*message\.text\s*\) :/)
+    // The newest reply streams and older ones are laid out directly. BOTH go
+    // through RichText - StreamingRichText delegates to it - so the parser
+    // this suite guards is the only thing that ever renders assistant text.
+    assert.match(chatbot, /<StreamingRichText text=\{message\.text\} active \/>/)
+    assert.match(chatbot, /<RichText text=\{message\.text\} \/>/)
+    // Only the LAST message streams; replaying the whole conversation
+    // character by character on every render would be unreadable.
+    assert.match(chatbot, /index === messages\.length - 1 \?/)
   })
 
   it('citizen and assistant are visibly different: side, avatar, colour and a name', () => {

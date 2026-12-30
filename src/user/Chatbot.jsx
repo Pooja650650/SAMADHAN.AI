@@ -27,6 +27,7 @@ import { useLang } from '../i18n/useLang'
 import { NextSteps, TicketCard } from './ChatCards'
 import RichText from './RichText'
 import StreamingRichText from './StreamingRichText'
+import { validityKeyForCode } from './submissionErrors'
 import { labelFor } from './portalLogic.js'
 import { useMediaQuery } from './useMediaQuery'
 import VoiceComplaintModal from './VoiceComplaintModal'
@@ -417,7 +418,16 @@ export default function Chatbot({ complaints = [], onSubmitted }) {
       window.dispatchEvent(new Event('samadhan:notifications-changed'))
       onSubmitted?.(created)
     } catch (requestError) {
-      setError(requestError.message ?? t('chat.err.submit'))
+      // THE SERVER'S SENTENCE IS ENGLISH, AND THIS CHAT MAY BE IN MARATHI.
+      //
+      // Until now this line showed `requestError.message` verbatim, so a
+      // citizen conversing entirely in Marathi was refused in English by the
+      // one screen whose whole premise is that it speaks their language. The
+      // code travelling with the refusal is what gets translated; anything
+      // unrecognised still falls back to the server's own words rather than
+      // to silence.
+      const key = validityKeyForCode(requestError.code, requestError.reason)
+      setError(key ? t(key) : (requestError.message ?? t('chat.err.submit')))
     } finally {
       setSubmitting(false)
     }

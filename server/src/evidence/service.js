@@ -5,6 +5,7 @@ import { HttpError } from '../errors.js'
 import {
   addTimelineEvent,
   countEvidence,
+  countEvidenceWithHash,
   getEvidence,
   recordEvidence,
   withdrawEvidenceRecord,
@@ -21,6 +22,12 @@ import {
   validateEvidenceTaskId,
   validateGps,
 } from './validate.js'
+import {
+  AUTHENTICITY,
+  AUTHENTICITY_REASONS,
+  authenticityMessage,
+  authenticityMessageKey,
+} from './authenticity.js'
 
 // ---------------------------------------------------------------------------
 // THE EVIDENCE SERVICE - one implementation, used by two roles.
@@ -111,6 +118,11 @@ const STATUS_BY_CODE = Object.freeze({
   // shares 415 with the other "this file is not acceptable" answers.
   [EVIDENCE_ERRORS.METADATA_PRESENT]: 415,
   [EVIDENCE_ERRORS.METADATA_UNVERIFIED]: 415,
+  // A file that is not really the image it claims to be, and a file whose own
+  // metadata says software made it. Both are refusals about the MEDIA, so they
+  // share 415 with the rest of that family.
+  [EVIDENCE_ERRORS.IMAGE_UNREADABLE]: 415,
+  [EVIDENCE_ERRORS.IMAGE_SYNTHETIC]: 415,
   INVALID_GRIEVANCE_ID: 400,
   INVALID_STORAGE_KEY: 400,
   NOT_FOUND: 404,
@@ -127,7 +139,12 @@ function asHttpError(error) {
   if (error instanceof HttpError) return error
   if (error instanceof EvidenceStorageError) {
     const status = STATUS_BY_CODE[error.code]
-    if (status) return new HttpError(status, error.message)
+    // THE CODE TRAVELS WITH THE REFUSAL, but only for codes this map already
+    // recognises. That keeps a storage-internal code - a path escape, a write
+    // failure - from reaching a client as a label it could probe, while
+    // letting the browser word a known refusal in the citizen's own language
+    // instead of showing the English sentence below it.
+    if (status) return new HttpError(status, error.message, { code: error.code })
     return new HttpError(500, 'The photo could not be saved. Please try again.')
   }
   return null
@@ -319,6 +336,46 @@ export async function receiveEvidence({
     throw asHttpError(error) ?? error
   }
 
+  // --- IS THIS PHOTOGRAPH ALREADY SOMEWHERE? -------------------------------
+  //
+  // CHECKED HERE RATHER THAN IN storage.js because the hash is only known once
+  // the last byte has arrived, and because this is the first layer that may
+  // talk to the database at all.
+  //
+  // NOT A REFUSAL, AND THAT IS A DELIBERATE READING OF THE RULES. Nothing in
+  // this system prohibits attaching the same photograph twice - the existing
+  // verification engine treats re-use as SUSPICIOUS and puts it in front of an
+  // officer. Hard-refusing it here would both contradict that and break the
+  // honest case of a citizen attaching one photo to two genuinely related
+  // complaints. So the verdict becomes REVIEW_REQUIRED and a person decides.
+  let authenticity = stored.authenticity ?? null
+  let duplicate = false
+  try {
+    duplicate = countEvidenceWithHash(stored.sha256) > 0
+  } catch {
+    // A failed duplicate probe must not fail an upload. The image is still
+    // judged on everything else, and the verdict simply does not claim to
+    // know about re-use.
+  }
+  if (duplicate) {
+    // The structural walk already ran against the bytes as they arrived and
+    // those bytes are not held in memory afterwards, so re-running it is not
+    // possible. The duplicate reason is MERGED INTO the existing verdict
+    // rather than replacing it, and the outcome can only move downwards: a
+    // file that was already REJECTED never reaches this line, and one that was
+    // ACCEPTED becomes REVIEW_REQUIRED.
+    const reasons = [
+      ...new Set([...(authenticity?.reasons ?? []), AUTHENTICITY_REASONS.DUPLICATE_BYTES]),
+    ]
+    authenticity = {
+      ...(authenticity ?? {}),
+      outcome: AUTHENTICITY.REVIEW_REQUIRED,
+      reasons,
+      messageKey: authenticityMessageKey(AUTHENTICITY.REVIEW_REQUIRED),
+      message: authenticityMessage(AUTHENTICITY.REVIEW_REQUIRED, reasons),
+    }
+  }
+
   let row
   try {
     row = recordEvidence(
@@ -386,7 +443,54 @@ export async function receiveEvidence({
     // that or report the upload as failed. It is the weaker of the two records.
   }
 
-  return toPublicEvidence(row)
+  // THE PHOTO IS STORED BUT NOT VOUCHED FOR, and that has to be visible.
+  //
+  // WHY THE TIMELINE AND NOT A COLUMN. Recording the verdict on the row would
+  // mean a schema change, which this task is not permitted to make. The
+  // timeline is the record a human actually reads, and writing it here means
+  // an unverified photograph cannot sit in the evidence list looking exactly
+  // like a verified one.
+  //
+  // THE NOTE SAYS NOTHING ABOUT WHY. No reason code, no measurement and no
+  // other complaint's reference: a citizen reads their own timeline, and
+  // "these bytes are also on GRV-2026-1041" would be a disclosure.
+  if (authenticity && authenticity.outcome === AUTHENTICITY.REVIEW_REQUIRED) {
+    try {
+      addTimelineEvent(grievance.id, {
+        at: row.created_at,
+        actor: 'System',
+        action: 'Photo needs checking',
+        note: 'This photograph was stored but could not be confirmed as original, so it needs to be checked before it is relied on as evidence.',
+        type: 'system',
+      })
+    } catch {
+      /* the same reasoning as above: the weaker record must not fail the upload */
+    }
+  }
+
+  return {
+    ...toPublicEvidence(row),
+    // WHAT THE STRUCTURAL CHECK CONCLUDED, so the citizen's page can say so
+    // instead of showing an unqualified success.
+    //
+    // CALLED `imageCheck`, NOT `authenticity`, AND THAT IS NOT COSMETIC. This
+    // API must never tell a citizen their photograph is authentic, verified or
+    // proof of anything - a passing check means no signal contradicted a
+    // photograph, which is a much smaller claim than the word would carry. The
+    // existing suite asserts those words are absent from every response and it
+    // is right to.
+    //
+    // THE REASON CODES ARE NOT INCLUDED. They would tell whoever is probing
+    // exactly which check to defeat, and would mean nothing to the person
+    // reading them.
+    imageCheck: authenticity
+      ? {
+          outcome: authenticity.outcome,
+          messageKey: authenticity.messageKey,
+          message: authenticity.message,
+        }
+      : null,
+  }
 }
 
 /**

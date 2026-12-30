@@ -28,6 +28,7 @@ import {
 } from './data/duplicateDecisions.js'
 import { listDuplicateSuggestions } from './data/duplicateSuggestions.js'
 import {
+  countEvidenceByHash,
   countEvidenceForGrievance,
   getEvidenceById,
   insertEvidence,
@@ -652,6 +653,17 @@ export function listEvidence(grievanceId, options = {}) {
 /** How many usable files a complaint already carries. Backs the per-case cap. */
 export function countEvidence(grievanceId) {
   return countEvidenceForGrievance(db, grievanceId)
+}
+
+/**
+ * How many stored files anywhere already carry these exact bytes.
+ *
+ * Used at upload time to notice that a photograph is being re-used. It returns
+ * a COUNT and nothing else, so noticing a duplicate can never become a way to
+ * read another complaint's evidence.
+ */
+export function countEvidenceWithHash(sha256) {
+  return countEvidenceByHash(db, sha256)
 }
 
 /** Withdraw one row. A status change: no row and no file is deleted. */

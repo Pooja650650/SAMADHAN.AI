@@ -180,8 +180,22 @@ describe('agents routes: roster', () => {
       const body = await (await request(base, '/api/agents', { token: admin.token })).json()
 
       // Envelope preserved.
-      assert.deepEqual(Object.keys(body).sort(), ['data', 'llmEnabled', 'recentRuns'])
+      //
+      // `ai` was added for AI capability reporting and is named here on
+      // purpose: this list is the whole point of the assertion, so a field
+      // reaches an admin only by being written down in two places.
+      assert.deepEqual(Object.keys(body).sort(), ['ai', 'data', 'llmEnabled', 'recentRuns'])
       assert.ok(Array.isArray(body.data))
+
+      // AND IT CARRIES NO SECRET, even on an admin-only route. A key, a base
+      // URL or a filesystem path here would be a disclosure whoever is
+      // reading the roster never asked for.
+      const aiText = JSON.stringify(body.ai)
+      for (const forbidden of ['apiKey', 'token', 'secret', 'http://', 'https://', 'Bearer', 'C:\\']) {
+        assert.ok(!aiText.includes(forbidden), `the ai block leaked ${forbidden}`)
+      }
+      // The two reports of one fact must agree.
+      assert.equal(body.ai.llm.status, body.llmEnabled ? 'ENABLED' : 'DISABLED')
 
       // L-2. The approved roster order, pinned independently of the registry.
       // The registry-derived check below cannot catch a reorder on its own,

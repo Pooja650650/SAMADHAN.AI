@@ -11,9 +11,14 @@ import {
   toCitizenSummary,
 } from '../citizen.js'
 import { PRIORITY_VALUES } from '../constants.js'
+import { getLookups } from '../data/lookupStore.js'
 import { HttpError } from '../errors.js'
 import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import { questionsFor, recordAnswers } from '../policy/answerIntake.js'
+import {
+  GATE_OUTCOMES,
+  assessComplaintSubmission,
+} from '../policy/complaintGate.js'
 import { serialiseAnswers } from '../policy/answerValidation.js'
 import { emitUnreadCount } from '../realtime.js'
 import {
@@ -37,6 +42,39 @@ import {
 import { clean, requireFields } from '../validation.js'
 
 export const myRouter = Router()
+
+/**
+ * Refuse anything that is not a civic complaint. Returns nothing; throws.
+ *
+ * ONE HELPER, THREE CALL SITES - create, edit and the admin route's twin in
+ * routes/grievances.js. The previous gate lived inline in a single handler,
+ * which is exactly why PATCH and the admin route were never covered by it: a
+ * rule written once in the middle of one function does not travel.
+ *
+ * TWO REFUSALS, BOTH 422, BOTH CREATING NOTHING.
+ *
+ *   INVALID_COMPLAINT_*     - this is positively something else.
+ *   COMPLAINT_NEEDS_DETAIL  - it might be a complaint; we cannot tell yet.
+ *
+ * They are separated because the citizen reading them needs different things:
+ * one is told this is the wrong place, the other is asked a question and
+ * invited to try again with the words they already have.
+ */
+function refuseUnlessComplaint({ description, location, title }) {
+  const verdict = assessComplaintSubmission({ description, location, title })
+  if (verdict.outcome === GATE_OUTCOMES.ACCEPT) return verdict
+
+  const clarifying = verdict.outcome === GATE_OUTCOMES.CLARIFICATION_REQUIRED
+  throw new HttpError(422, verdict.message, {
+    code: clarifying ? 'COMPLAINT_NEEDS_DETAIL' : `INVALID_COMPLAINT_${verdict.reason}`,
+    field: verdict.field,
+    // WHICH of the "say a bit more" cases this is, so the browser can ask the
+    // right question instead of a generic one. It names no rule, no score and
+    // no vocabulary - it is the same thing the English sentence beside it
+    // already says, in a form a dictionary can look up.
+    ...(clarifying ? { reason: verdict.reason } : {}),
+  })
+}
 
 function ownedGrievance(req) {
   const grievance = getGrievance(req.params.id)
@@ -126,20 +164,87 @@ myRouter.post('/grievances', async (req, res) => {
     }
   }
 
+  // --- is this actually a complaint? ---------------------------------------
+  //
+  // ENFORCED HERE, BEFORE ANYTHING IS CREATED, and that placement is the
+  // point. A grievance takes a reference number, routes to a department,
+  // starts an SLA clock and notifies someone. "hi" and "asdfasdf" must do
+  // none of that, and a check that ran after creation would leave exactly the
+  // orphaned record it was meant to prevent.
+  //
+  // THE SERVER DECIDES, NOT THE BROWSER. The form checks nothing of this kind;
+  // a caller with curl reaches this line and no other.
+  //
+  // AND IT RUNS BEFORE THE REPLAY LOOKUP, WHICH IS A DELIBERATE REORDERING.
+  // The replay used to answer first, so a junk complaint stored before this
+  // gate existed would replay as a cheerful 200 with a reference number
+  // forever. Validating first means a submission that cannot be registered
+  // today cannot be re-confirmed today either, whatever is already on file.
+  //
+  // THIS IS NOT THE INJECTION SCANNER. A complaint containing "ignore" is a
+  // complaint; policy/injectionScan.js warns an officer and never refuses.
+  refuseUnlessComplaint({ description: body.description, location: body.location, title: body.title })
+
   if (clientSubmissionId) {
-    // THE REPLAY, ANSWERED BEFORE ANY WORK IS DONE. Returning the original
-    // means the citizen sees the reference number they already have, and the
-    // pipeline does not run a second time.
+    // THE REPLAY. Returning the original means the citizen sees the reference
+    // number they already have, and the pipeline does not run a second time.
     const existing = findGrievanceByClientSubmissionId(req.user.id, clientSubmissionId)
     if (existing) {
       return res.status(200).json({ data: toCitizenGrievance(existing), replayed: true })
     }
   }
 
+  // --- the category the citizen actually chose -----------------------------
+  //
+  // THE SERVER CHECKS IT, WHICH IS WHAT MAKES IT TRUSTWORTHY.
+  //
+  // `category` below is still free text and is still treated as untrusted:
+  // the resolver gives it the conservative keyword tier and nothing more.
+  // `categoryId` differs in PROVENANCE, not in privilege - the citizen picked
+  // it from the list this server rendered from the official master, and the
+  // lookup here confirms it is a real, single row before anything downstream
+  // is allowed to rely on it. categoryResolver.js asked for exactly such a
+  // source and recorded that none existed yet; this is it.
+  //
+  // WHY IT MATTERS. A broad label such as 'Water Supply' matches THREE rows in
+  // the V4 master (C003, C004, C005) with three different required-field sets.
+  // The resolver refuses that as AMBIGUOUS - correctly - so the complaint was
+  // stored with category_id NULL, the policy had no required fields to ask
+  // about, and the dynamic questions never appeared. An exact id is
+  // answerable; a broad name is not.
+  //
+  // OPTIONAL: a client that sends no categoryId gets the behaviour it always
+  // had. AN UNKNOWN ID IS REFUSED rather than ignored, because silently
+  // dropping it would leave the citizen believing they had chosen something.
+  const requestedCategoryId = clean(body.categoryId, 40)
+  let verifiedCategoryId = null
+  if (requestedCategoryId) {
+    const lookups = getLookups()
+    if (!lookups || lookups.ready !== true) {
+      throw new HttpError(503, 'The official category list is not loaded on this server.', {
+        code: 'CATEGORY_MASTER_UNAVAILABLE',
+      })
+    }
+    let row = null
+    try {
+      row = lookups.getCategory(requestedCategoryId)
+    } catch {
+      row = null
+    }
+    if (!row || typeof row.category_id !== 'string') {
+      throw new HttpError(400, 'That category is not in the official category list.', {
+        code: 'UNKNOWN_CATEGORY_ID',
+      })
+    }
+    verifiedCategoryId = row.category_id
+  }
+
   const payload = {
     title: clean(body.title, 160),
     description: clean(body.description),
     citizen: req.user.name,
+    // Checked above against the official master. Never copied from the body.
+    verifiedCategoryId,
     email: clean(body.email, 160) || req.user.email,
     phone: clean(body.phone, 40) || req.user.phone,
     category: clean(body.category, 60) || 'Infrastructure',
@@ -316,16 +421,35 @@ myRouter.patch('/grievances/:id', async (req, res) => {
   }
 
   const body = req.body ?? {}
-  const description = clean(body.description, 4000)
-  const location = clean(body.location, 200)
   const titleInput = clean(body.title, 160)
+
+  // THE MERGED COMPLAINT IS WHAT GETS VALIDATED, NOT THE FIELD THAT ARRIVED.
+  //
+  // A PATCH may carry one field or both. Checking only what was sent would
+  // mean a citizen could send `{location: 'Ward 7'}` and have the gate look
+  // at a description it never saw - or, worse, have an omitted field read as
+  // empty and a perfectly good complaint refused for being blank.
+  //
+  // So the stored values fill the gaps first and the RESULT is judged. What
+  // the complaint will actually say after this edit is the only thing worth
+  // judging.
+  const description =
+    body.description === undefined ? grievance.description : clean(body.description, 4000)
+  const location = body.location === undefined ? grievance.location : clean(body.location, 200)
 
   if (!description || !location) {
     throw new HttpError(400, 'Description and location are required.')
   }
-  if (description.length < 10) {
-    throw new HttpError(400, 'Please describe the problem in at least 10 characters.')
-  }
+
+  // THE SAME GATE AS CREATION, AND THAT IS THE POINT OF IT BEING HERE.
+  //
+  // Until now this route checked that the description was ten characters
+  // long and nothing else, so a citizen could register a real complaint and
+  // then rewrite it to "hahahahahahahaha" - which is the same junk the
+  // creation gate exists to keep out, arriving by a different door. An edit
+  // that would not have been accepted as a submission is not accepted as an
+  // edit either.
+  refuseUnlessComplaint({ description, location, title: titleInput })
 
   const title =
     titleInput || (description.length > 100 ? `${description.slice(0, 97).trimEnd()}...` : description)

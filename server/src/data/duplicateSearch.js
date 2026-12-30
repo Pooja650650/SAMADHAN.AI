@@ -182,17 +182,55 @@ const STOP_WORDS = new Set([
 /** Statuses a complaint must NOT have to be worth suggesting as a duplicate. */
 const CLOSED_STATUSES = Object.freeze(['resolved'])
 
-const TOKEN_PATTERN = /[a-z0-9]+/g
+/**
+ * A run of letters, the marks that belong to them, and digits - in ANY script.
+ *
+ * WHY THIS IS NOT [a-z0-9]+ ANY MORE.
+ *
+ * It was, and the consequence was severe and silent: Devanagari matched none
+ * of it, so a Marathi or Hindi complaint produced ZERO terms, fell under
+ * MIN_TERMS, and was skipped as INSUFFICIENT_TEXT. Duplicate detection did not
+ * work badly for the languages most of this district writes in - it did not
+ * run at all. Measured on the two sentences from the brief: 0 terms against 6.
+ *
+ * \p{Mark} IS THE PART THAT MATTERS AND THE PART EASIEST TO LEAVE OUT.
+ * Devanagari writes its vowels as combining marks on the consonant, so
+ * 'पाणी' is प + ा + ण + ी. Without \p{Mark} the marks are treated as
+ * separators and the word shatters into meaningless consonant fragments -
+ * which would have looked like it worked while matching nothing.
+ *
+ * STILL SAFE FOR FTS5. Letters, marks and digits contain no quote, no
+ * asterisk, no colon, no parenthesis, no caret and no hyphen, so every FTS5
+ * operator character is still stripped by tokenising. Verified by test.
+ */
+const TOKEN_PATTERN = /[\p{Letter}\p{Mark}\p{Number}]+/gu
 
 /**
  * Distinct content terms of a complaint, in first-appearance order, capped.
  *
- * Lower-cased and reduced to alphanumeric runs, so punctuation, quotes and
- * every FTS5 operator character are gone before anything is built from them.
- * Single characters are dropped with the stop words.
+ * Lower-cased and reduced to runs of letters, marks and digits, so
+ * punctuation, quotes and every FTS5 operator character are gone before
+ * anything is built from them. Single characters are dropped with the stop
+ * words.
+ *
+ * NORMALISED TO NFC FIRST, because the same word can be typed two ways. A
+ * phone keyboard may send the precomposed 'क़' (U+0958) where another sends
+ * 'क' + the nukta (U+0915 U+093C); unnormalised they are different strings and
+ * two identical complaints would share nothing. NFC settles both on one form
+ * before a single term is read.
+ *
+ * LOWER-CASING IS JAVASCRIPT'S, WHICH IS UNICODE-AWARE - and that is correct
+ * HERE, unlike in asciiLowerCase() below. These terms are compared against
+ * other terms produced by this same function, never against a value SQLite
+ * folded with its ASCII-only LOWER(). The two functions answer different
+ * questions and must not be merged.
  */
 export function contentTerms(...parts) {
-  const text = parts.filter((part) => typeof part === 'string').join(' ').toLowerCase()
+  const text = parts
+    .filter((part) => typeof part === 'string')
+    .join(' ')
+    .normalize('NFC')
+    .toLowerCase()
   const seen = new Set()
   for (const token of text.match(TOKEN_PATTERN) ?? []) {
     if (token.length < 2 || STOP_WORDS.has(token)) continue
@@ -239,11 +277,14 @@ export function countShared(termsA, termsB) {
 /**
  * An FTS5 MATCH expression that cannot be anything but a list of terms.
  *
- * Each term is already [a-z0-9]+ from contentTerms, and is additionally
- * wrapped in double quotes so FTS5 reads it as a literal string rather than as
- * syntax. A complaint containing `pothole" OR x MATCH "y`, `NEAR(a b`, `*` or
- * `col:*` therefore cannot alter the query: the operators are stripped by
- * tokenising, and what survives is quoted. Verified by test.
+ * Each term is already a run of letters, marks and digits from contentTerms -
+ * in any script, but never punctuation - and is additionally wrapped in double
+ * quotes so FTS5 reads it as a literal string rather than as syntax. A
+ * complaint containing `pothole" OR x MATCH "y`, `NEAR(a b`, `*` or `col:*`
+ * therefore cannot alter the query: the operators are stripped by tokenising,
+ * and what survives is quoted. Widening the tokeniser to Unicode did not
+ * weaken this - no FTS5 operator is a letter, a mark or a digit. Verified by
+ * test, in Devanagari as well as Latin.
  */
 function buildMatchQuery(terms) {
   return terms.map((term) => `"${term}"`).join(' OR ')

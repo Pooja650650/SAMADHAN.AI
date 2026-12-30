@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, describe, it } from 'node:test'
 import { createTemporaryDatabase } from '../testing/dbIsolation.js'
+import { png as pngFixture } from '../testing/imageFixtures.js'
 
 // ---------------------------------------------------------------------------
 // Batch 2: the evidence APIs, against the real middleware.
@@ -215,7 +216,9 @@ function withBody(signature, totalBytes = 64) {
 // chain rather than four plausible-looking bytes.
 const JPEG_HEAD = [0xff, 0xd8, 0xff, 0xda, 0x00, 0x02]
 const JPEG = withBody(JPEG_HEAD)
-const PNG = withBody([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+// A REAL PNG. The server walks the chunk chain now, so a bare signature with
+// zeros behind it is a corrupt file rather than a minimal one.
+const PNG = pngFixture()
 
 /** The same JPEG, carrying an APP1 segment - what a real camera produces. */
 function jpegWithExif(totalBytes = 128) {
@@ -403,12 +406,19 @@ describe('evidence API: a citizen attaches, lists and reads their own photo', ()
       // (extension 04) and are named here on purpose. This list is the whole
       // point of the test: a field reaches a client only by being written down
       // in two places, the projection and this assertion.
+      //
+      // `imageCheck` was added for the image authenticity gate and is named
+      // here for the same reason. It is checked field-by-field below, because
+      // it is the one entry here that is NOT a column: it is a verdict, and a
+      // verdict that leaked its reason codes would tell whoever is probing
+      // precisely which check to defeat next.
       assert.deepEqual(Object.keys(data).sort(), [
         'byteSize',
         'capturedAt',
         'fileName',
         'grievanceId',
         'id',
+        'imageCheck',
         'location',
         'mimeType',
         'role',
@@ -417,6 +427,11 @@ describe('evidence API: a citizen attaches, lists and reads their own photo', ()
         'taskId',
         'uploadedAt',
       ])
+
+      // THE VERDICT SAYS WHAT HAPPENED AND NOTHING ELSE.
+      assert.deepEqual(Object.keys(data.imageCheck).sort(), ['message', 'messageKey', 'outcome'])
+      assert.ok(!('reasons' in data.imageCheck), 'reason codes must not be published')
+      assert.ok(!/\d/.test(data.imageCheck.message), 'no measurement reaches the citizen')
     })
   })
 

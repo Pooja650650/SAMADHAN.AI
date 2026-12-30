@@ -409,6 +409,10 @@ export async function runIntake(payload, { userId = null } = {}) {
       trace,
       rootSpanId,
       classificationSource,
+      // Set only when routes/my.js confirmed the id against the official
+      // master. The payload is built field by field in that route, so this
+      // cannot arrive straight from a request body.
+      typeof payload?.verifiedCategoryId === 'string' ? payload.verifiedCategoryId : null,
     )
 
     recordAgentRun({
@@ -922,6 +926,14 @@ function recordAssessment(
   // decision. Defaults to null, in which case the provenance attribute simply
   // says nothing rather than guessing.
   classificationSource = null,
+  // A category id the ROUTE already checked against the official master.
+  //
+  // Passed as a parameter rather than read off the grievance row, because the
+  // row's own category_id is written FROM this assessment - taking it from
+  // there would make the trusted selection depend on the value it is supposed
+  // to produce. Null on every path that has no verified selection, which is
+  // every path that existed before.
+  verifiedCategoryId = null,
 ) {
   const assessmentStartedAt = Date.now()
   const assessment = assessGrievance(
@@ -930,6 +942,9 @@ function recordAssessment(
       description: grievance.description,
       // Untrusted citizen text. Only the keyword tier may use it.
       category: grievance.category,
+      // Server-verified selection, when the citizen picked from the official
+      // list. Absent on every other path.
+      verifiedCategoryId,
       priority: grievance.priority,
       createdAt: grievance.createdAt,
       aiConfidence: grievance.aiConfidence,

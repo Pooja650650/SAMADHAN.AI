@@ -1,7 +1,9 @@
 import { Router } from 'express'
 import { runEscalationSweep } from '../agents/pipeline.js'
 import { AGENT_REGISTRY } from '../agents/registry.js'
+import { requireDatabase } from '../db.js'
 import { isLlmEnabled } from '../llm.js'
+import { describeAiStatus } from '../observability/aiStatus.js'
 import { agentRunCounts, listAgentRuns } from '../repository.js'
 
 export const agentsRouter = Router()
@@ -134,6 +136,14 @@ agentsRouter.get('/', (req, res) => {
     data,
     recentRuns: listAgentRuns(10),
     llmEnabled: isLlmEnabled(),
+    // THE FULL AI PICTURE, ADMIN ONLY.
+    //
+    // This router is mounted behind requireAdmin (src/index.js), which is why
+    // it may carry the model identifier, the embedding dimension and the
+    // knowledge-base chunk COUNT while /api/health may not. It still carries
+    // no key, no base URL and no provider error text - see
+    // observability/aiStatus.js for why those are excluded even here.
+    ai: describeAiStatus({ db: requireDatabase() }),
   })
 })
 

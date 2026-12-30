@@ -23,6 +23,14 @@ import {
   nextQuestionFor,
 } from '../agents/complaintDraft.js'
 import { looksLikeGeneralQuestion } from '../agents/citizenIntent.js'
+import { needsOfficialKnowledge } from '../agents/knowledgeIntent.js'
+import {
+  KNOWLEDGE_TIERS,
+  retrieveKnowledge,
+  screenRetrievedEvidence,
+  toCitizenCitations,
+  toEvidenceBlock,
+} from '../data/rag.js'
 import { looksLikeHistoryQuery } from '../agents/complaintHistoryIntent.js'
 import { answerCitizenTopic } from '../agents/citizenTopics.js'
 import { getLookups } from '../data/lookupStore.js'
@@ -696,6 +704,45 @@ chatRouter.post('/message', async (req, res) => {
         })
       }
 
+      // ---- OFFICIAL KNOWLEDGE, ONLY WHEN THE QUESTION NEEDS IT -----------
+      //
+      // RETRIEVAL IS NOT RUN FOR EVERY QUESTION, DELIBERATELY. This branch is
+      // already past small talk, ticket lookups and complaint intake, but
+      // "who built this app?" is still a question the knowledge base cannot
+      // answer. needsOfficialKnowledge asks the narrower thing - is this about
+      // PROCESS, documents, rules, timelines, who is responsible - and errs
+      // towards not retrieving, because a missed retrieval costs a vaguer
+      // answer while a spurious one costs the citizen latency inside their own
+      // request and hands the model text about nothing they asked.
+      //
+      // TIER A, PUBLIC, AND THAT IS NOT A PARAMETER WORTH GETTING WRONG.
+      // Tier B carries officer notes and resolution history keyed to
+      // grievance ids. A citizen prompt must never be able to ask for it, so
+      // the tier is a literal here and no part of the request can influence it.
+      //
+      // IT NEVER THROWS. A retrieval problem is reported in the result, so a
+      // missing index or an unreachable embedding provider costs grounding
+      // and nothing else - the citizen still gets an answer.
+      let evidence = null
+      if (needsOfficialKnowledge(message)) {
+        try {
+          evidence = await retrieveKnowledge({
+            tier: KNOWLEDGE_TIERS.PUBLIC,
+            query: message,
+          })
+        } catch {
+          // A programming fault, not a retrieval miss. Answer ungrounded
+          // rather than failing a citizen's question.
+          evidence = null
+        }
+      }
+
+      // Screened exactly as the officer path screens it: a knowledge document
+      // is text this prompt did not write, and whoever uploaded it chose its
+      // words. Reason codes reach the prompt; the matched phrase never does.
+      const evidenceUntrusted = evidence ? screenRetrievedEvidence(evidence) : null
+      const evidenceBlock = evidence ? toEvidenceBlock(evidence) : ''
+
       const asked = await converseWithLlm(
         {
           system: buildCitizenSystem({
@@ -703,6 +750,11 @@ chatRouter.post('/message', async (req, res) => {
             complaints,
             directive:
               'Answer the question briefly. If it is about a civic problem, ask what it is and where.',
+            evidence: evidenceBlock,
+            evidenceUntrusted,
+            // Searched-and-found-nothing is a different fact from never having
+            // searched, and the prompt says so differently.
+            evidenceSearched: Boolean(evidence),
           }),
           messages: toModelMessages(history, message),
         },
@@ -726,6 +778,16 @@ chatRouter.post('/message', async (req, res) => {
         reply: clean(asked.text, 4000),
         truncated: asked.truncated === true,
         intent: 'guidance',
+        // WHERE THE ANSWER CAME FROM, so a citizen can see that an official
+        // statement has a source behind it rather than taking the assistant's
+        // word for it.
+        //
+        // toCitizenCitations REFUSES TIER B OUTRIGHT and strips sourceFile,
+        // which for a history document carries a grievance id. The retrieval
+        // above only ever asks for Tier A, so that refusal should never fire -
+        // it is the second lock, not the first.
+        knowledge: toCitizenCitations(evidence),
+        grounded: Boolean(evidenceBlock),
         source: 'in-process-model',
       })
     }

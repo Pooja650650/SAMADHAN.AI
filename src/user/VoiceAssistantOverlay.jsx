@@ -26,6 +26,7 @@ import {
   labelFor,
   recentComplaints,
 } from './portalLogic.js'
+import { validityKeyForCode } from './submissionErrors'
 import { useVoiceComplaint } from './useVoiceComplaint'
 import {
   formatStatusSpeech,
@@ -252,10 +253,18 @@ export default function VoiceAssistantOverlay({ open, onClose }) {
         setDraft({ description: '', location: '', category: null })
         playCue('confirm', muted)
         say(t('va.intake.submitted', { id: result.id }))
-      } catch {
+      } catch (requestError) {
         playCue('error', muted)
+        // THE REASON IS SPOKEN, NOT SWALLOWED.
+        //
+        // This caught with no binding and said "something went wrong" for
+        // every failure, so a citizen whose complaint needed one more
+        // sentence was told nothing they could act on - and in a voice flow
+        // there is no error text on screen to read instead. The draft is
+        // kept and the step stays at confirm, so they can simply say more.
+        const key = validityKeyForCode(requestError?.code, requestError?.reason)
         setFlowStep('confirm_submit')
-        say(t('va.intake.submitError'))
+        say(key ? t(key) : t('va.intake.submitError'))
       } finally {
         setBusy(false)
       }

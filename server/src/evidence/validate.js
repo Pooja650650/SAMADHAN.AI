@@ -121,6 +121,16 @@ export const EVIDENCE_ERRORS = Object.freeze({
   ROLE_INVALID: 'ROLE_INVALID',
   /** A task reference that is not shaped like a task identifier. */
   TASK_INVALID: 'TASK_INVALID',
+  /**
+   * The container's own structure does not hold together - a disguised file,
+   * a truncated one, or an impossible declared size. See evidence/authenticity.js.
+   */
+  IMAGE_UNREADABLE: 'IMAGE_UNREADABLE',
+  /**
+   * The file's OWN METADATA says software generated it. Never inferred from
+   * the absence of metadata; see evidence/authenticity.js for the rule.
+   */
+  IMAGE_SYNTHETIC: 'IMAGE_SYNTHETIC',
 })
 
 // ---------------------------------------------------------------------------

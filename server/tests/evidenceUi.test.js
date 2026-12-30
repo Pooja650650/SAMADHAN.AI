@@ -213,7 +213,14 @@ describe('citizen evidence: submission is never blocked by a photograph', () => 
   it('EACH PHOTO FAILS ON ITS OWN, and the rest still go', () => {
     const source = code(upload)
     assert.match(source, /for \(const item of items\)/)
-    assert.match(source, /\} catch \{/)
+    // The catch binds the error now, so a refusal ABOUT THE PHOTO can be
+    // worded as one - "could not send" is useless advice when the problem is
+    // the file. Only the CODE is read from it:
+    assert.match(source, /\} catch \(error\) \{/)
+    assert.match(source, /evidenceErrorKey\(error\?\.code\)/)
+    // THE SERVER'S OWN SENTENCE IS STILL NEVER SHOWN. It is English, and the
+    // screen words every refusal from the dictionaries instead.
+    assert.ok(!/error\.message|error\?\.message/.test(source), 'the English message must not leak')
     assert.match(source, /failed \+= 1/)
     assert.match(source, /attached \+= 1/)
     // The loop has no `break` and no `throw`, so one failure cannot end it.

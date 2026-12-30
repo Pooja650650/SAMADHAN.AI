@@ -182,7 +182,19 @@ export default function EvidencePicker({
                 {item.status === STAGED_STATUS.UPLOADING && (
                   <span>{t('evidence.sending', { pct: Math.round((item.progress ?? 0) * 100) })}</span>
                 )}
-                {item.status === STAGED_STATUS.DONE && <span>{t('evidence.attached')}</span>}
+                {/* ATTACHED, BUT NOT NECESSARILY USABLE AS EVIDENCE. The
+                    server stores a photo it cannot confirm rather than losing
+                    a citizen's only proof, and says so. Showing a plain
+                    "attached" for that case would hide the one thing the
+                    check exists to say. */}
+                {item.status === STAGED_STATUS.DONE &&
+                  (item.noticeKey ? (
+                    <span className="evidence-staged-notice" role="status">
+                      <TriangleAlert size={14} aria-hidden="true" /> {t(item.noticeKey)}
+                    </span>
+                  ) : (
+                    <span>{t('evidence.attached')}</span>
+                  ))}
                 {item.status === STAGED_STATUS.FAILED && (
                   <span className="evidence-staged-error" role="alert">
                     <TriangleAlert size={14} aria-hidden="true" />{' '}

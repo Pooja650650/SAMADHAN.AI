@@ -314,6 +314,30 @@ export function countEvidenceForGrievance(db, grievanceId) {
 }
 
 /**
+ * How many stored files anywhere already carry these exact bytes.
+ *
+ * A COUNT, NOT ROWS, AND THAT IS THE WHOLE POINT. The caller is deciding
+ * whether an upload needs a human to look at it; handing it evidence records
+ * from other complaints - possibly another department's - would answer a
+ * question it did not ask and must not be able to ask. The number is enough.
+ *
+ * Withdrawn rows are excluded: a photograph a citizen took back is not
+ * something a later upload should be measured against.
+ *
+ * Backed by idx_evidence_sha256, so this stays an index probe rather than a
+ * scan of every photograph in the system.
+ */
+export function countEvidenceByHash(db, sha256) {
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return 0
+  return db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM grievance_evidence
+       WHERE sha256 = ? AND status = 'stored'`,
+    )
+    .get(sha256).n
+}
+
+/**
  * Withdraw one stored row.
  *
  * A STATUS CHANGE, NOT A DELETE, AND NOT A FILE OPERATION. The row stays, the

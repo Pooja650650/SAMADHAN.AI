@@ -646,25 +646,26 @@ export function toCitizenCitations(result) {
  * decides what to say about it.
  *
  * ---------------------------------------------------------------------------
- * THIS HAS NO PRODUCTION CALLER TODAY, AND THAT IS WORTH SAYING PLAINLY.
+ * THIS NOW HAS A PRODUCTION CALLER, AND THAT IS WORTH SAYING PLAINLY.
  *
- * `toEvidenceBlock` below has none either: nothing in this server currently
- * feeds a retrieved knowledge chunk into a model prompt. The screening and the
- * fencing both sit at that boundary, ready for whoever opens it, and NEITHER
- * IS CURRENTLY EXERCISED BY A REQUEST.
+ * For a long time it had none: nothing in this server fed a retrieved
+ * knowledge chunk into a model prompt, so the screening and the fencing both
+ * sat at a boundary nobody had opened. That was recorded here honestly rather
+ * than papered over with an artificial caller.
  *
- * So the accurate claim about extension 02 is this: retrieved GRIEVANCE
- * RECORDS are screened in production, by routes/officerChat.js, on the path
- * that really does paste public text into a prompt. KNOWLEDGE-BASE chunks are
- * screened by this function, which is tested, and which the live system does
- * not yet call because the live system does not yet put them in a prompt.
+ * routes/officerChat.js opened it. The officer copilot retrieves Tier B
+ * knowledge scoped to the session's department, screens it with THIS
+ * function, renders it with toEvidenceBlock, and fences the result with
+ * asUntrustedBlock before it reaches the prompt.
  *
- * NO ARTIFICIAL CALLER WAS ADDED TO CLOSE THAT GAP. Inventing a consumer so a
- * coverage claim reads better would be worse than the gap: it would put a real
- * code path into the server that exists only to be pointed at.
+ * SO BOTH UNTRUSTED CHANNELS ARE NOW SCREENED IN PRODUCTION: retrieved
+ * GRIEVANCE RECORDS, which were always screened on that path, and
+ * KNOWLEDGE-BASE chunks, which are screened here.
  *
- * ANYONE WIRING RETRIEVAL INTO A PROMPT SHOULD CALL BOTH - this for the
- * finding, and toEvidenceBlock for the fenced text.
+ * ANYONE WIRING RETRIEVAL INTO A PROMPT MUST CALL BOTH - this for the
+ * finding, and toEvidenceBlock for the fenced text. injectionDeployment.test.js
+ * enforces that pairing: a file that renders evidence without screening it
+ * fails the suite.
  * ---------------------------------------------------------------------------
  */
 export function screenRetrievedEvidence(result) {

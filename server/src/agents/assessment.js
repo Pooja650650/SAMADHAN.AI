@@ -27,7 +27,7 @@
 // Pure: no database, no I/O, no environment, no clock of its own.
 // ---------------------------------------------------------------------------
 
-import { resolveCategoryFromUntrustedText } from '../policy/categoryResolver.js'
+import { resolveCategory, resolveCategoryFromUntrustedText } from '../policy/categoryResolver.js'
 import { normaliseConfidence } from '../policy/confidence.js'
 import { assessEscalation } from '../policy/escalationClock.js'
 import { POLICY_SOURCES, dueAtFor, resolveEffectivePolicy } from '../policy/effectivePolicy.js'
@@ -65,15 +65,44 @@ export function assessGrievance(input, deps, options = {}) {
     ? context.requestedAction
     : 'CLASSIFY'
 
-  // --- category, from untrusted text only ---------------------------------
-  const category = resolveCategoryFromUntrustedText(
-    {
-      title: context.title,
-      description: context.description,
-      categoryHint: context.category,
-    },
-    deps,
-  )
+  // --- category ------------------------------------------------------------
+  //
+  // TWO PATHS, AND THE DIFFERENCE IS PROVENANCE, NOT CONVENIENCE.
+  //
+  // `verifiedCategoryId` is the source categoryResolver.js's own documentation
+  // asked for and said did not exist yet: an id the SERVER has already looked
+  // up in the official master and confirmed to be a real, single row. It is
+  // set in routes/my.js from a list the server itself rendered, and it is
+  // never copied out of the request body - the route builds its payload field
+  // by field, so a client cannot inject this key.
+  //
+  // WHY IT WAS NEEDED. The citizen form used to send a broad label such as
+  // 'Water Supply'. The V4 master carries THREE rows with that name (C003,
+  // C004, C005) with three different required-field sets, so the resolver
+  // correctly refused as AMBIGUOUS and the complaint was stored with
+  // category_id NULL. No category means no required fields, which means the
+  // policy's dynamic questions were never asked. The resolver was right; the
+  // input was not specific enough to be answerable.
+  //
+  // EVERYTHING ELSE IS STILL UNTRUSTED. Free text keeps the conservative
+  // keyword tier and nothing more. An absent or unverifiable id falls through
+  // to exactly the behaviour that existed before, so nothing that worked
+  // without a selection behaves differently.
+  const verifiedCategoryId =
+    typeof context.verifiedCategoryId === 'string' && context.verifiedCategoryId.trim() !== ''
+      ? context.verifiedCategoryId.trim()
+      : null
+
+  const category = verifiedCategoryId
+    ? resolveCategory({ categoryHint: verifiedCategoryId }, deps, { allowExactMatch: true })
+    : resolveCategoryFromUntrustedText(
+        {
+          title: context.title,
+          description: context.description,
+          categoryHint: context.category,
+        },
+        deps,
+      )
   const categoryId = category.categoryId
 
   // --- priority -----------------------------------------------------------

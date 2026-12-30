@@ -17,6 +17,8 @@ import {
 import PageHeader from '../components/PageHeader'
 import { api } from '../api/client'
 import AnswerQuestions from './AnswerQuestions'
+import CategoryPicker from './CategoryPicker'
+import { needsMoreDetail, validityKeyForCode } from './submissionErrors'
 import { dateText } from '../i18n/relative.js'
 import { useLang } from '../i18n/useLang'
 import { MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES } from '../utils/constants'
@@ -81,8 +83,15 @@ export default function UserNewComplaint() {
     isKnownKind(draft?.category) ? (draft?.description ?? '').trim() : null,
   )
   const [needsChoice, setNeedsChoice] = useState(false)
+  // The exact official category row the citizen picked, e.g. 'C003'. Null
+  // until the choice is unambiguous - a main category whose name covers
+  // several rows leaves this null until the second question is answered.
+  const [categoryId, setCategoryId] = useState(null)
   const [phase, setPhase] = useState('edit') // 'edit' | 'checking' | 'review'
   const [error, setError] = useState('')
+  // True when the server asked for more words rather than refusing. Same text,
+  // different voice: a question with an example, not a red cross.
+  const [needsDetail, setNeedsDetail] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [created, setCreated] = useState(null)
   // The policy's dynamic questions this complaint still owes, if any. Empty
@@ -168,6 +177,7 @@ export default function UserNewComplaint() {
   async function handleReview(event) {
     event.preventDefault()
     setError('')
+    setNeedsDetail(false)
 
     const description = form.description.trim()
     if (!description || !form.location.trim()) {
@@ -254,7 +264,17 @@ export default function UserNewComplaint() {
     // THE KIND IS NEVER SUPPLIED BY DEFAULT. Without one there is nothing to
     // send, and the button that calls this is not shown.
     if (!kind) return
+
+    // AND NEITHER IS THE OFFICIAL CATEGORY. A main category whose name covers
+    // several master rows is not a choice yet, and submitting it would put the
+    // complaint back in exactly the state this change exists to fix: stored
+    // with no category, and no questions asked.
+    if (!categoryId) {
+      setError(t('form.category.chooseSub'))
+      return
+    }
     setError('')
+    setNeedsDetail(false)
     setSubmitting(true)
 
     const description = form.description.trim()
@@ -268,7 +288,19 @@ export default function UserNewComplaint() {
             : deriveTitle(description),
         description,
         location: form.location.trim(),
+        // The broad label, still sent and still treated as untrusted text by
+        // the server. Kept so nothing that read it before changes.
         category: kind,
+        // THE EXACT OFFICIAL ROW THE CITIZEN PICKED, and the reason the
+        // policy's questions can be asked at all.
+        //
+        // A broad name like 'Water Supply' covers three master rows wanting
+        // three different answers, so the server's resolver refuses it as
+        // ambiguous and the complaint ends up with no category - and a
+        // complaint with no category has no required fields, so no questions.
+        // An exact id is answerable. The server re-checks it against the
+        // official master before trusting it.
+        categoryId,
         channel: draftFromAi ? 'AI Assistant' : 'Citizen Portal',
       })
 
@@ -310,7 +342,24 @@ export default function UserNewComplaint() {
         setUploadState({ phase: 'done', ...outcome })
       }
     } catch (requestError) {
-      setError(requestError.message ?? t('form.err.submit'))
+      // THE SERVER REFUSED, AND THE CITIZEN IS TOLD WHY IN THEIR OWN LANGUAGE.
+      //
+      // The API answers in English because every other refusal in this system
+      // does; the code travelling with it is what gets translated. A refusal
+      // this build does not recognise falls back to the server's own sentence
+      // rather than to silence.
+      //
+      // NOTHING IS CLEARED. The description, the place and the chosen category
+      // all stay exactly as they were, because being refused is the moment a
+      // citizen most needs what they wrote. `created` is never set on this
+      // path either, so no success message can appear for a refused complaint.
+      const key = validityKeyForCode(requestError.code, requestError.reason)
+      setError(key ? t(key) : (requestError.message ?? t('form.err.submit')))
+      // A REQUEST FOR MORE WORDS IS NOT AN ACCUSATION, and it should not look
+      // like one. The same text in red beside a cross reads as "you did
+      // something wrong"; the citizen did not, they just have not said enough
+      // yet, and the next thing they do should be to keep typing.
+      setNeedsDetail(needsMoreDetail(requestError.code))
     } finally {
       setSubmitting(false)
     }
@@ -322,10 +371,12 @@ export default function UserNewComplaint() {
     setQuestions([])
     setForm({ description: '', location: '' })
     setKind(null)
+    setCategoryId(null)
     setClassifiedFor(null)
     setNeedsChoice(false)
     setPhase('edit')
     setError('')
+    setNeedsDetail(false)
     setCopied(false)
     setEvidence([])
     setUploadState({ phase: 'idle', attached: 0, failed: 0 })
@@ -487,6 +538,26 @@ export default function UserNewComplaint() {
             )}
           </dl>
 
+          {/*
+            THE OFFICIAL CATEGORY, IN AT MOST TWO STEPS.
+
+            The broad kind above is what the classifier worked out from the
+            words; this is the exact master row the complaint is filed under,
+            and it is what lets the active policy ask its questions. The second
+            step appears ONLY when the chosen name covers more than one
+            official row - seventeen of the sixty do - so an unambiguous choice
+            is never turned into a pointless extra question.
+
+            The list comes from the server, never from a list in this app.
+          */}
+          <section className="form-section" aria-label={t('form.category.mainLabel')}>
+            <CategoryPicker
+              categoryId={categoryId}
+              onChange={setCategoryId}
+              disabled={submitting}
+            />
+          </section>
+
           {/* THE SERVER COULD NOT TELL, so the citizen is asked - in words, with
               no choice made for them. Only the kinds the server accepts are
               offered, and "go back and add words" is always the other way out. */}
@@ -509,11 +580,24 @@ export default function UserNewComplaint() {
             </div>
           )}
 
-          {error && (
-            <div className="form-error" role="alert">
-              <TriangleAlert size={16} aria-hidden="true" /> {error}
-            </div>
-          )}
+          {error &&
+            (needsDetail ? (
+              /* NOT AN ERROR. The complaint was not refused; it is not
+                 finished. Everything the citizen wrote is still in the form
+                 above, and the heading says what to do next. */
+              <div className="form-clarify" role="status">
+                <TriangleAlert size={16} aria-hidden="true" />
+                <span>
+                  <strong>{t('form.clarify.heading')}</strong>
+                  <br />
+                  {error}
+                </span>
+              </div>
+            ) : (
+              <div className="form-error" role="alert">
+                <TriangleAlert size={16} aria-hidden="true" /> {error}
+              </div>
+            ))}
 
           <div className="form-actions">
             <button

@@ -1,5 +1,20 @@
 import { api } from '../api/client'
 import { STAGED_STATUS } from './evidenceStatus'
+import { imageCheckIsProblem, imageCheckKey } from './submissionErrors'
+
+/**
+ * The dictionary key for a refused upload.
+ *
+ * ONLY TWO SERVER CODES ARE RECOGNISED, and everything else keeps the generic
+ * "could not send" wording. A refusal this build does not know about might be
+ * a connection problem, a size limit or a cap; guessing at it would tell the
+ * citizen something that is probably wrong.
+ */
+function evidenceErrorKey(code) {
+  if (code === 'IMAGE_SYNTHETIC') return 'evidence.auth.synthetic'
+  if (code === 'IMAGE_UNREADABLE') return 'evidence.auth.invalid'
+  return 'evidence.sendFailed'
+}
 
 // ---------------------------------------------------------------------------
 // Sending staged photographs, one at a time.
@@ -39,7 +54,7 @@ export async function uploadStagedEvidence({ grievanceId, items, location, onIte
 
     onItemUpdate(item.key, { status: STAGED_STATUS.UPLOADING, progress: 0, errorKey: '' })
     try {
-      await api.uploadMyEvidence({
+      const attachedEvidence = await api.uploadMyEvidence({
         grievanceId,
         blob: item.blob,
         mimeType: item.mimeType,
@@ -49,15 +64,31 @@ export async function uploadStagedEvidence({ grievanceId, items, location, onIte
         location: location ?? undefined,
         onProgress: (fraction) => onItemUpdate(item.key, { progress: fraction }),
       })
-      onItemUpdate(item.key, { status: STAGED_STATUS.DONE, progress: 1 })
+      // STORED IS NOT THE SAME AS USABLE AS EVIDENCE.
+      //
+      // The server stores a photograph it cannot vouch for rather than
+      // throwing away a citizen's only proof, and says so in the verdict. If
+      // this screen showed a plain "attached" for that case, the one thing the
+      // check exists to communicate would be the one thing nobody sees.
+      const outcome = attachedEvidence?.imageCheck?.outcome ?? 'ACCEPTED'
+      onItemUpdate(item.key, {
+        status: STAGED_STATUS.DONE,
+        progress: 1,
+        noticeKey: imageCheckIsProblem(outcome) ? imageCheckKey(outcome) : '',
+      })
       attached += 1
-    } catch {
+    } catch (error) {
       onItemUpdate(item.key, {
         status: STAGED_STATUS.FAILED,
         // A dictionary KEY, not a sentence: the screen words it in the
         // citizen's language. The server's own message is English and is
         // deliberately not shown.
-        errorKey: 'evidence.sendFailed',
+        //
+        // A REFUSAL ABOUT THE IMAGE ITSELF IS WORDED AS ONE. "Could not send"
+        // is useless advice when the problem is the photo rather than the
+        // connection, and a citizen told the wrong thing will retry the same
+        // file until they give up.
+        errorKey: evidenceErrorKey(error?.code),
       })
       failed += 1
     }

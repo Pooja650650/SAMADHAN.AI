@@ -5,6 +5,7 @@ import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
 import { HttpError } from '../errors.js'
 import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import { traceUrl } from '../observability/langfuse.js'
+import { GATE_OUTCOMES, assessComplaintSubmission } from '../policy/complaintGate.js'
 import { grievanceCompletable, summariseTasks } from '../policy/taskGraph.js'
 import {
   addTimelineEvent,
@@ -98,6 +99,33 @@ grievancesRouter.post('/', async (req, res) => {
   if (body.clientSubmissionId !== undefined) {
     throw new HttpError(400, 'clientSubmissionId is only accepted on the citizen submission route.', {
       code: 'CLIENT_SUBMISSION_ID_NOT_ALLOWED',
+    })
+  }
+
+  // THE SAME GATE THE CITIZEN ROUTE APPLIES, FOR THE SAME REASON.
+  //
+  // This route is admin-only, so it is not a way for a citizen to get round
+  // anything - but it reaches the identical runIntake below and wrote
+  // unvalidated rows into the same table. "Only staff can do it" is not a
+  // reason for the data to be worse, and an admin typing a test entry during
+  // a demonstration produces a grievance that routes, notifies and starts an
+  // SLA clock exactly like a real one.
+  //
+  // DELIBERATELY NOT SHARED WITH routes/my.js. That module's helper shapes
+  // its errors for a citizen's browser; this one answers an internal tool.
+  // The judgement is shared - the module below - and the wording is not.
+  const verdict = assessComplaintSubmission({
+    description: body.description,
+    location: body.location,
+    title: body.title,
+  })
+  if (verdict.outcome !== GATE_OUTCOMES.ACCEPT) {
+    throw new HttpError(422, verdict.message, {
+      code:
+        verdict.outcome === GATE_OUTCOMES.CLARIFICATION_REQUIRED
+          ? 'COMPLAINT_NEEDS_DETAIL'
+          : `INVALID_COMPLAINT_${verdict.reason}`,
+      field: verdict.field,
     })
   }
 

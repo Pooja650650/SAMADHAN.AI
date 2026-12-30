@@ -18,6 +18,7 @@ import {
   removeEvidence,
   storeEvidence,
 } from '../src/evidence/storage.js'
+import { png as pngFixture, webp as webpFixture } from '../testing/imageFixtures.js'
 
 // ---------------------------------------------------------------------------
 // Batch 0: what actually lands on disk, and what never does.
@@ -66,7 +67,11 @@ function withBody(signature, totalBytes = 64) {
 // should have.
 const JPEG_HEAD = [0xff, 0xd8, 0xff, 0xda, 0x00, 0x02]
 const JPEG = withBody(JPEG_HEAD)
-const PNG = withBody([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+// A REAL PNG, not a signature with zeros behind it. The server now walks the
+// chunk chain, and a chain that does not exist is a corrupt file by any
+// reader's definition - so a stub here would be testing the corruption check
+// rather than the storage behaviour these cases are about.
+const PNG = pngFixture()
 const ZIP = withBody([0x50, 0x4b, 0x03, 0x04])
 
 /** The same, but carrying an APP1 segment - what a camera would produce. */
@@ -86,12 +91,10 @@ function jpegWithExif(totalBytes = 128) {
   return out
 }
 
+/** A real WebP: RIFF, an agreeing length, and a VP8 keyframe header. */
 function webp(totalBytes = 64) {
-  const out = Buffer.alloc(totalBytes)
-  out.write('RIFF', 0, 'ascii')
-  out.writeUInt32LE(totalBytes - 8, 4)
-  out.write('WEBP', 8, 'ascii')
-  return out
+  const base = webpFixture({ padBytes: 0 })
+  return webpFixture({ padBytes: Math.max(0, totalBytes - base.length) })
 }
 
 /** A jpeg of an exact size, so size limits can be tested at the boundary. */

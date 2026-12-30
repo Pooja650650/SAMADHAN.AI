@@ -75,11 +75,17 @@ function removeLegacySharedSession() {
 removeLegacySharedSession()
 
 export class ApiError extends Error {
-  constructor(message, status, code) {
+  // `reason` is the server's own sub-code, carried so a screen can pick the
+  // RIGHT sentence rather than a generic one. The complaint gate answers
+  // every "say a bit more" case with one code and distinguishes them here, so
+  // a citizen who named a problem with no place is asked for the place rather
+  // than told to start again.
+  constructor(message, status, code, reason = null) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.reason = reason
   }
 }
 
@@ -119,6 +125,7 @@ async function request(path, { method = 'GET', body, envelope = false } = {}) {
       payload?.error ?? `Request failed with status ${response.status}`,
       response.status,
       payload?.code ?? payload?.details?.code,
+      payload?.details?.reason ?? null,
     )
   }
 
@@ -286,6 +293,19 @@ export const api = {
   mySummary: () => request('/my/summary'),
   listMyGrievances: (filters) => request(`/my/grievances${toQuery(filters)}`),
   getMyGrievance: (id) => request(`/my/grievances/${encodeURIComponent(id)}`),
+  // THE OFFICIAL CATEGORY MASTER, as the signed-in role is allowed to see it.
+  //
+  // Mounted at /api/categories behind requireAuth (index.js), so a citizen
+  // receives the citizen projection: categoryId, category, subcategory,
+  // department, slaDays, sensitive and requiredFields. No second hardcoded
+  // list exists in this app - the complaint form renders whatever the active
+  // policy version put in the master.
+  //
+  // ENVELOPE, because `ready` and `total` travel beside the rows and a form
+  // that cannot tell "no categories" from "not loaded yet" would show the
+  // citizen an empty dropdown with no explanation.
+  listCategories: () => requestEnvelope('/categories'),
+
   createMyGrievance: (payload) => request('/my/grievances', { method: 'POST', body: payload }),
 
   // --- the policy's dynamic intake questions (extension 01) ----------------
