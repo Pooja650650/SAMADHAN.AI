@@ -328,7 +328,8 @@ export const config = {
     email: (process.env.ADMIN_EMAIL ?? 'admin@samadhan.gov.in').toLowerCase(),
     // No default password ships with this repository. When ADMIN_PASSWORD is
     // unset, auth.js generates a strong random one at first boot and index.js
-    // prints it once. Set ADMIN_PASSWORD in server/.env for a stable login.
+    // prints it once. A configured password must meet the shared policy and
+    // 200-character limit when the initial admin account is created.
     password: process.env.ADMIN_PASSWORD ?? '',
   },
   // Citizen chatbot bridge. This is intentionally not a fake assistant: when

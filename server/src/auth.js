@@ -9,6 +9,7 @@ import {
   findUserByEmail,
   purgeExpiredSessions,
 } from './repository.js'
+import { passwordValidationError } from './validation.js'
 
 // Passwords are stored as "salt:hash" using Node's built-in scrypt.
 // No external authentication dependency is required.
@@ -186,6 +187,14 @@ export function requireOfficerForDepartments(resolveDepartments, { subject } = {
 // Creates the first admin account so the existing admin dashboard remains usable.
 // Set ADMIN_EMAIL / ADMIN_PASSWORD in server/.env to control the credentials.
 // With no ADMIN_PASSWORD a random one is generated, so no known password ships.
+function generateAdminPassword() {
+  let password
+  do {
+    password = crypto.randomBytes(18).toString('base64url')
+  } while (passwordValidationError(password))
+  return password
+}
+
 export function ensureAdminUser() {
   const existing = findUserByEmail(config.admin.email)
   if (existing) return { created: false, user: existing }
@@ -193,8 +202,12 @@ export function ensureAdminUser() {
   // Generated only when creating a brand-new admin, never on later boots.
   const generatedPassword = config.admin.password
     ? null
-    : crypto.randomBytes(12).toString('base64url')
+    : generateAdminPassword()
   const password = config.admin.password || generatedPassword
+
+  if (password.length > 200) throw new Error('ADMIN_PASSWORD is too long.')
+  const passwordError = passwordValidationError(password, 'ADMIN_PASSWORD')
+  if (passwordError) throw new Error(passwordError)
 
   const now = new Date().toISOString()
   const user = createUser({
