@@ -471,10 +471,28 @@ describe('officer workspace: no new API surface was introduced', () => {
     // claim, status and transfer - all mounted behind requireRole('officer')
     // and department-checked per task. The per-case graph reuses the existing
     // `/my-department/grievances` prefix and so does not widen this list.
+    //
+    // Extension 04 added `/my-department/verification`, which maps to
+    // server/src/routes/verification.js - mounted in index.js behind
+    // requireRole('officer') and department-checked per request. The other
+    // three verification calls (the preview, recording a finding and asking
+    // for more evidence) hang off the existing `/my-department/grievances`
+    // prefix, as does the extension 02 security-review read, so neither
+    // widens this list.
+    //
+    // THE POINT OF THIS ASSERTION IS THAT EVERY ADDITION IS WRITTEN DOWN. A
+    // prefix appearing here with no sentence naming the server file that
+    // answers it is the thing to go and investigate.
     const officerCalls = (code(client).match(/\/my-department\/[a-z-]+/g) ?? []).sort()
+    const prefixes = [...new Set(officerCalls)]
     assert.deepEqual(
-      [...new Set(officerCalls)],
-      ['/my-department/evidence', '/my-department/grievances', '/my-department/tasks'],
+      prefixes,
+      [
+        '/my-department/evidence',
+        '/my-department/grievances',
+        '/my-department/tasks',
+        '/my-department/verification',
+      ],
       'the officer client surface must match the routes the server actually has',
     )
   })

@@ -2,15 +2,17 @@ import { Router } from 'express'
 import {
   countGrievancesMatching,
   getEvidence,
-  getGrievanceCategoryId,
+  getGrievance,
   getGrievanceDepartmentId,
+  getTask,
   listEvidence,
   listGrievances,
 } from '../repository.js'
-import { getLookups } from '../data/lookupStore.js'
-import { sendEvidenceFile, toPublicEvidence } from '../evidence/service.js'
+import { receiveEvidence, sendEvidenceFile, toPublicEvidence } from '../evidence/service.js'
 import { HttpError } from '../errors.js'
 import { PRIORITY_VALUES, STATUS_VALUES } from '../constants.js'
+import { evidenceRelease } from '../policy/evidenceRelease.js'
+import { securityReviewFor } from '../policy/securityEvents.js'
 
 // ---------------------------------------------------------------------------
 // THE OFFICER'S OWN DEPARTMENT CASE LIST.
@@ -233,72 +235,19 @@ function departmentGrievanceId(req, grievanceId) {
 // ---------------------------------------------------------------------------
 
 /**
- * WHY EVIDENCE WAS WITHHELD. Three different facts, told apart.
+ * THE GATE ITSELF NOW LIVES IN policy/evidenceRelease.js.
  *
- * All three withhold exactly as much as before - this changes no decision,
- * only the explanation. The single message they used to share said "this
- * category is restricted", which is TRUE for the first and FALSE for the other
- * two: a case that was never assessed is not in a protected category, and a
- * server whose official data has not loaded is not making a policy judgement
- * at all. An operator chasing a missing photograph was being sent to look at
- * the wrong thing.
+ * It was defined here, beside the one endpoint that used it. Field
+ * verification (extension 04) added a second surface reading the same
+ * photographs as metadata, and a pre-commit review found that surface
+ * answering for cases this one refuses. Rather than copy the rule - two gates
+ * that agree on the day they are written and drift afterwards - it was moved
+ * to policy/, where both routers import the same function.
  *
- * The codes are stable; the sentences are for people.
+ * `EVIDENCE_WITHHELD` is re-exported so this module's public surface is
+ * unchanged for anything that already reads it from here.
  */
-export const EVIDENCE_WITHHELD = Object.freeze({
-  /** The official master marks this category sensitive or identity-hiding. */
-  RESTRICTED_CATEGORY: Object.freeze({
-    code: 'RESTRICTED_CATEGORY',
-    reason:
-      'This case is in a protected category, so its evidence is not released to officers.',
-  }),
-  /** The complaint carries no category id, so nothing is known about it. */
-  UNASSESSED: Object.freeze({
-    code: 'UNASSESSED',
-    reason:
-      'This case has not been assessed against the official category master, so its evidence is withheld until it has been.',
-  }),
-  /** The official master is not loaded in this process, so nothing can be checked. */
-  DATA_UNAVAILABLE: Object.freeze({
-    code: 'DATA_UNAVAILABLE',
-    reason:
-      'The official category data is not loaded on this server, so no evidence can be released until it is.',
-  }),
-})
-
-/**
- * Why this complaint's evidence may not be shown, or null when it may.
- *
- * NULL MEANS RELEASABLE. Every other answer withholds, and each one withholds
- * for a reason the caller can report accurately.
- */
-function evidenceRelease(grievanceId) {
-  const categoryId = getGrievanceCategoryId(grievanceId)
-  // Never assessed against the official master: unknown, therefore withheld.
-  if (typeof categoryId !== 'string' || categoryId === '') return EVIDENCE_WITHHELD.UNASSESSED
-
-  const lookups = getLookups()
-  if (!lookups || lookups.ready !== true || typeof lookups.getPolicyFlags !== 'function') {
-    return EVIDENCE_WITHHELD.DATA_UNAVAILABLE
-  }
-
-  let flags
-  try {
-    flags = lookups.getPolicyFlags(categoryId)
-  } catch {
-    // The lookups are loaded but this id could not be read from them. That is
-    // a fact about the DATA, not about the category's markings.
-    return EVIDENCE_WITHHELD.DATA_UNAVAILABLE
-  }
-  // A category id the loaded master does not carry: the case names a category
-  // nothing can vouch for, which is the unassessed situation in substance.
-  if (!flags || typeof flags !== 'object') return EVIDENCE_WITHHELD.UNASSESSED
-
-  // The two markings this withholds for. Anything other than an explicit
-  // `false` is treated as set, so a missing or malformed flag withholds too.
-  if (flags.sensitive !== true && flags.identityHiding !== true) return null
-  return EVIDENCE_WITHHELD.RESTRICTED_CATEGORY
-}
+export { EVIDENCE_WITHHELD } from '../policy/evidenceRelease.js'
 
 // GET /api/my-department/grievances/:id/evidence
 //
@@ -330,6 +279,117 @@ myDepartmentRouter.get('/grievances/:id/evidence', (req, res) => {
 
   const data = listEvidence(grievanceId).map(toPublicEvidence)
   res.json({ data, meta: { count: data.length, grievanceId, restricted: false } })
+})
+
+// ---------------------------------------------------------------------------
+// GET /api/my-department/grievances/:id/security-review
+//
+// WHETHER A SECURITY CHECK FIRED ON THIS COMPLAINT (extension 02).
+//
+// WHY AN OFFICER IS TOLD AT ALL. The injection scan at intake deliberately
+// changes nothing about the case: the complaint is stored verbatim, routed
+// normally and answered normally, because a report containing an instruction
+// is usually a person in a hurry who copied something, and occasionally a
+// person testing the system - and neither is a reason to lose their water
+// complaint. But the officer who will act on it should know that the text they
+// are reading matched patterns used to issue instructions, so they read it
+// with their own judgement rather than skimming it.
+//
+// WHAT THIS ROUTE CARRIES, AND WHAT IT DOES NOT. Reason codes, counts and
+// timestamps. NOT the matched sentence, NOT the citizen's words, NOT a
+// credential, NOT a user agent or an address. The stored note never contained
+// any of those - see policy/securityEvents.js - so there is nothing here to
+// strip; this projection is narrow because the record is.
+//
+// THE CITIZEN NEVER SEES ANY OF IT. Security events are written to the
+// timeline with type 'security' and actor 'Security Check'. The citizen
+// projection - citizen.js:isPublicTimelineEvent - admits an event only if its
+// type is 'citizen', or its actor is 'Citizen', or its actor is 'Officer' and
+// its action begins 'Status changed'. A security event matches none of those
+// three: its type rules out the first, and its actor rules out the other two.
+//
+// That is an allowlist, not a blocklist somebody has to remember to extend, so
+// an event type nobody has thought about yet is withheld from citizens by
+// default. It is NOT, however, a single rule - the exclusion depends on the
+// actor as well as the type, and both are relied upon here.
+//
+// A FLAG IS NOT A FINDING ABOUT A PERSON. The response says so in words,
+// because a bare "SECURITY" label on a case is exactly the sort of thing that
+// gets read as an accusation by the third person to see it.
+myDepartmentRouter.get('/grievances/:id/security-review', (req, res) => {
+  const grievanceId = departmentGrievanceId(req, req.params.id)
+  const grievance = getGrievance(grievanceId)
+  if (!grievance) throw new HttpError(404, 'Complaint not found.')
+
+  const review = securityReviewFor(grievance.timeline)
+  res.json({
+    data: {
+      grievanceId,
+      flagged: review.flagged,
+      count: review.count,
+      latest: review.latest,
+      events: review.events,
+      notice: review.flagged
+        ? 'Text on this complaint matched patterns used to issue instructions to an AI system. The complaint was kept and processed normally, and no instruction in it was followed. This is not a finding about the person who reported it - please read the complaint and judge it yourself.'
+        : null,
+    },
+  })
+})
+
+// ---------------------------------------------------------------------------
+// POST /api/my-department/grievances/:id/evidence - AN OFFICER'S OWN PHOTOGRAPH.
+//
+// WHY THIS ROUTE HAD TO EXIST. Field verification (extension 04) compares a
+// "before" picture with an "after" one. Until now only a citizen could attach
+// anything, and a citizen cannot supply the proof that a repair was carried
+// out - that is the department's claim, and the department must be the one on
+// record for it. Without this route the comparison had no second half.
+//
+// WHICH ROLES, AND WHY NOT "complaint". The complaint is the citizen's own
+// account of their problem. An officer adding to it would blur whose statement
+// it is, and the case already has a timeline for departmental observations.
+// So: 'before' (the state found on arrival) and 'after' (the state on
+// completion), and nothing else.
+//
+// THE SAME WITHHOLDING RULE AS READING, FAIL CLOSED. For a case whose category
+// is marked sensitive or identity-hiding, an officer may not see the attached
+// photographs. Letting them add one to a comparison they are not allowed to
+// read would be an evidence workflow operating half blind, so the upload is
+// refused for exactly the cases the read is refused for.
+//
+// THE PER-COMPLAINT CEILING STILL APPLIES. receiveEvidence enforces it inside
+// the INSERT, so an officer cannot push a case past the limit a citizen is
+// held to.
+const OFFICER_ROLES = Object.freeze(['before', 'after'])
+
+myDepartmentRouter.post('/grievances/:id/evidence', async (req, res) => {
+  const grievanceId = departmentGrievanceId(req, req.params.id)
+
+  const withheld = evidenceRelease(grievanceId)
+  if (withheld !== null) {
+    throw new HttpError(403, withheld.reason, { code: withheld.code })
+  }
+
+  const evidence = await receiveEvidence({
+    req,
+    grievance: { id: grievanceId },
+    uploaderId: req.user.id,
+    allowedRoles: OFFICER_ROLES,
+    actor: 'Officer',
+    // THE TASK IS CHECKED AGAINST THE DATABASE, NEVER AGAINST THE REQUEST.
+    // A task id is only accepted if the task really exists AND really belongs
+    // to this complaint. The complaint has already been confirmed to be this
+    // officer's department, so a task of this complaint is theirs by the same
+    // fact - there is no path by which a foreign task id survives both checks.
+    verifyTaskId: (taskId) => {
+      const task = getTask(taskId)
+      if (!task || task.grievanceId !== grievanceId) {
+        throw new HttpError(404, 'That task is not on this complaint.')
+      }
+    },
+  })
+
+  res.status(201).json({ data: evidence })
 })
 
 // GET /api/my-department/evidence/:evidenceId/file
