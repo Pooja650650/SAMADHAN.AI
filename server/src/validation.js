@@ -20,3 +20,21 @@ export function normalizeEmail(value) {
 export function isValidEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
 }
+
+export function passwordValidationError(value, label = 'Password') {
+  const password = String(value ?? '')
+  const unmet = []
+
+  if (password.length < 8) unmet.push('at least 8 characters')
+  if (!/[A-Z]/.test(password)) unmet.push('an uppercase letter')
+  if (!/[a-z]/.test(password)) unmet.push('a lowercase letter')
+  if (!/[0-9]/.test(password)) unmet.push('a number')
+  if (!/[^A-Za-z0-9\s]/.test(password)) unmet.push('a special character')
+
+  if (unmet.length === 0) return null
+  const requirements =
+    unmet.length === 1
+      ? unmet[0]
+      : `${unmet.slice(0, -1).join(', ')} and ${unmet[unmet.length - 1]}`
+  return `${label} must include ${requirements}.`
+}

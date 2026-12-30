@@ -13,10 +13,12 @@ import {
   UserRound,
 } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
+import PasswordRequirements from '../components/PasswordRequirements'
 import { useAuth } from '../context/useAuth'
 import { dateText } from '../i18n/relative.js'
 import { useLang } from '../i18n/useLang'
 import { getInitials } from '../utils/format'
+import { isPasswordValid } from '../utils/passwordValidation'
 
 // Messages are held as dictionary KEYS and worded when rendered, so changing
 // language while one is on screen rewrites it rather than leaving it behind.
@@ -69,8 +71,8 @@ export default function UserProfile() {
     setPasswordError('')
     setPasswordNotice('')
 
-    if (passwords.newPassword.length < 8) {
-      setPasswordError('profile.tooShort')
+    if (!isPasswordValid(passwords.newPassword)) {
+      setPasswordError('profile.passwordWeak')
       return
     }
     if (passwords.newPassword !== passwords.confirmPassword) {
@@ -244,13 +246,15 @@ export default function UserProfile() {
                 onChange={(event) =>
                   setPasswords((current) => ({ ...current, newPassword: event.target.value }))
                 }
-                minLength={8}
+                maxLength={200}
                 required
-                aria-describedby="new-password-hint"
+                aria-describedby="new-password-requirements"
               />
-              <span className="form-hint" id="new-password-hint">
-                {t('profile.min')}
-              </span>
+              <PasswordRequirements
+                id="new-password-requirements"
+                password={passwords.newPassword}
+                t={t}
+              />
             </div>
 
             <div className="form-field">

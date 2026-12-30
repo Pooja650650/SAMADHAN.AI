@@ -10,7 +10,13 @@ import {
   listOfficers,
   updateOfficerProfile,
 } from '../repository.js'
-import { clean, isValidEmail, normalizeEmail, requireFields } from '../validation.js'
+import {
+  clean,
+  isValidEmail,
+  normalizeEmail,
+  passwordValidationError,
+  requireFields,
+} from '../validation.js'
 
 // ---------------------------------------------------------------------------
 // Officer onboarding. ADMIN ONLY, by mount (decision D-4).
@@ -30,11 +36,10 @@ import { clean, isValidEmail, normalizeEmail, requireFields } from '../validatio
 //         refuses an admin like any other non-officer.
 //
 // CREDENTIAL PROVISIONING
-//   The admin supplies the initial password, and it is held to EXACTLY the
-//   rules public registration already enforces: at least 8 characters, at most
-//   200, hashed with the same hashPassword used everywhere else. No password
-//   is generated, defaulted, printed, logged or returned - nothing weaker than
-//   the existing convention was invented for this path.
+//   The admin supplies the initial password, and it is held to the same
+//   complexity and length rules as public registration. It is hashed with the
+//   same hashPassword used everywhere else. No password is generated,
+//   defaulted, printed, logged or returned.
 //
 // SELF-SERVICE IS IMPOSSIBLE BY CONSTRUCTION
 //   /api/auth/register hard-codes role 'citizen' and never reads body.role.
@@ -80,9 +85,9 @@ officersRouter.post('/', (req, res) => {
 
   if (!name) throw new HttpError(400, 'Name cannot be empty.')
   if (!isValidEmail(email)) throw new HttpError(400, 'Please enter a valid email address.')
-  // Identical to the public registration rules; nothing weaker.
-  if (password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters long.')
   if (password.length > 200) throw new HttpError(400, 'Password is too long.')
+  const passwordError = passwordValidationError(password)
+  if (passwordError) throw new HttpError(400, passwordError)
   if (findUserByEmail(email)) throw new HttpError(409, 'An account with this email already exists.')
 
   requireKnownDepartment(departmentId)
