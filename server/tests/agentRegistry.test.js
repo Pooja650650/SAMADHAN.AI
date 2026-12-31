@@ -463,6 +463,28 @@ describe('3F-2B: registry integrity', () => {
       },
       { now: FIXED_NOW },
     ],
+    // The task-level ladder, with the same explicit `now` and the same
+    // lookups stub. The subject is ONE TASK - its own department, its own
+    // status and its own overdue deadline - and its own escalation history,
+    // which is empty here, so it is still with its duty officer.
+    assessTaskOwnership: [
+      {
+        id: 'TSK-fixture',
+        grievanceId: 'GRV-2026-0001',
+        departmentId: 'D021',
+        status: 'in_progress',
+        categoryId: 'C001',
+        dueAt: '2026-01-03T00:00:00.000Z',
+      },
+      [],
+      'DEADLINE_MISSED',
+      {
+        lookups: {
+          getPolicyFlags: (categoryId) => ({ categoryId, escalationHours: '12|6' }),
+        },
+      },
+      { now: FIXED_NOW },
+    ],
     // Explicit `now` once more, the qualified condition this entry records.
     // A case owed an answer, asked long enough ago for a reminder to be due.
     assessCitizenSilence: [

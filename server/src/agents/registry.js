@@ -299,6 +299,48 @@ export const AGENT_REGISTRY = Object.freeze([
   }),
 
   path({
+    id: 'task-ownership-ladder',
+    name: 'Task Escalation Agent',
+    description:
+      'Moves ONE department task up the chain of command when the officer holding it misses ' +
+      'their window, on a complaint that was split across several departments. Each task ' +
+      'climbs on its own deadline and its own history, so one slow department never drags ' +
+      'the others up with it. It tells the officers of that task’s department and nobody ' +
+      'else, and it never rewrites the task’s original deadline or the complaint’s ' +
+      'status, owner or deadline.',
+    status: 'executable',
+    // THE DECISION MODULE, as with the ownership ladder above.
+    // agents/taskOwnershipEscalation.js is the acting half; naming it here
+    // would make this entry un-executable in a unit test, because it reads the
+    // database.
+    module: 'src/policy/taskEscalation.js',
+    entryPoint: 'assessTaskOwnership',
+    mode: 'sync',
+    externalIo: false,
+    deterministic: false,
+    deterministicWhen:
+      'a clock is supplied by the caller, as the escalation sweep does; ' +
+      'with no clock supplied it reads the time of day',
+    executionPaths: [
+      {
+        id: 'rules',
+        module: 'src/policy/taskEscalation.js',
+        entryPoint: 'assessTaskOwnership',
+        mode: 'sync',
+        externalIo: false,
+        default: true,
+        conditional: null,
+        deterministic: false,
+        deterministicWhen:
+          'a clock is supplied by the caller, as the escalation sweep does; ' +
+          'with no clock supplied it reads the time of day',
+      },
+    ],
+    triggers: ['escalation-sweep'],
+    invokedFrom: ['src/agents/taskOwnershipEscalation.js:149'],
+  }),
+
+  path({
     id: 'citizen-follow-up',
     name: 'Citizen Follow-up Agent',
     description:

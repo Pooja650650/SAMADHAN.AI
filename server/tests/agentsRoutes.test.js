@@ -210,6 +210,10 @@ describe('agents routes: roster', () => {
           'routing',
           'escalation',
           'ownership-ladder',
+          // 'task-ownership-ladder' sits immediately after the ladder it
+          // mirrors: same rungs, same triggers, but applied to one department
+          // task of a multi-department complaint instead of to the complaint.
+          'task-ownership-ladder',
           // 'citizen-follow-up' sits beside the ladder on purpose: the two
           // are what happens when nothing happens - one when the department
           // goes quiet, one when the citizen does.

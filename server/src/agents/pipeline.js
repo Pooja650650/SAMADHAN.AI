@@ -6,13 +6,19 @@ import { observeDuplicates } from '../duplicatePolicy.js'
 import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import { assessCaseBreachRisk, assessDepartmentDelay } from '../policy/riskModel.js'
 import { escalateOwnership, reconcileOwnershipNotices } from './ownershipEscalation.js'
+import { escalateTaskOwnership, reconcileTaskNotices } from './taskOwnershipEscalation.js'
 import { followUpOnSilence } from './silenceFollowUp.js'
 import { SILENCE_ACTIONS } from '../policy/citizenSilence.js'
 import { ESCALATION_TRIGGERS } from '../policy/ownershipLadder.js'
+import { planIssueRouting } from '../policy/issueOrchestration.js'
 import {
   addTimelineEvent,
   appendAudit,
   createGrievance,
+  getIssue,
+  listEscalatableTasks,
+  saveIssuePlan,
+
   departmentRiskStats,
   getActivePolicyLocalRule,
   getGrievance,
@@ -224,6 +230,142 @@ function initialAnswersJson(answers) {
   return serialised.ok ? serialised.json : null
 }
 
+/**
+ * Persist one complaint's deterministic issue plan (schema version 7).
+ *
+ * EVERY complaint gets its issue record, including the ordinary one-issue
+ * complaint: grievance_issues is the durable source of truth, and a model that
+ * only described unusual complaints would make "which issues does this case
+ * contain" unanswerable for the common case.
+ *
+ * What this function does:
+ *   - stores EVERY detected issue, including unresolved ones whose category
+ *     and department stay NULL; issue_key makes a repeat run a no-op;
+ *   - leaves the parent's id, title, description, primary category,
+ *     department, status, assignment, priority and due date exactly as they
+ *     are - only routing_mode and primary_issue_id are written;
+ *   - creates sibling department tasks ONLY when the plan is dispatchable:
+ *     more than one CONFIRMED issue, no issue awaiting human review, and an
+ *     official category, department and SLA on every one of them;
+ *   - writes NOTHING new to the timeline for a one-issue complaint, so the
+ *     existing citizen-visible intake is byte-for-byte what it was.
+ *
+ * IDEMPOTENT. Running it twice over the same grievance writes nothing the
+ * second time: saveIssuePlan() reuses the existing row for a known issue_key,
+ * and creates a task only for an issue that has none linked to it yet. That
+ * is what makes a retried submission safe.
+ *
+ * Returns the persisted plan on success, or null when nothing was persisted.
+ * Never throws into runIntake: enrichment cannot destroy a stored complaint.
+ *
+ * Exported so a test can run it twice and prove the idempotency above; the
+ * pipeline itself calls it exactly once, from runIntake.
+ */
+export function persistIssuePlan(grievance, at) {
+  let plan
+  try {
+    plan = planIssueRouting(
+      {
+        title: grievance.title,
+        description: grievance.description,
+        priority: grievance.priority,
+        createdAt: grievance.createdAt ?? at,
+        status: grievance.status,
+        taluka: resolveOfficialTaluka(grievance.location),
+      },
+      {
+        lookups: getLookups(),
+        getLocalRule: getActivePolicyLocalRule,
+        now: at,
+      },
+    )
+  } catch (error) {
+    console.warn(`[intake] issue planning unavailable for ${grievance.id}: ${classifyError(error)}`)
+    return null
+  }
+
+  if (plan.issues.length === 0) return null
+
+  // THE WHOLE PLAN IS ONE WRITE, OR IT IS NONE OF IT.
+  //
+  // The issues, the parent's routing columns, the department tasks with their
+  // CREATED events and the timeline note all land in one transaction inside
+  // saveIssuePlan. Written one call at a time, a failure part-way through left
+  // issues on file with the parent still marked SINGLE and no tasks - a
+  // complaint that IS split but does not say so, which nothing afterwards
+  // re-reads or repairs.
+  //
+  // The multi-issue note is built here rather than in the repository because
+  // the wording is a product decision, but saveIssuePlan writes it ONLY if the
+  // run actually added something, so a repeat run tells the citizen nothing
+  // twice.
+  //
+  // ONE EVENT, FOR MULTI-ISSUE COMPLAINTS ONLY, BY AN ACTOR OF ITS OWN.
+  //
+  // A one-issue complaint gets no new timeline event at all: its triage and
+  // routing events already say everything, and adding a line to every
+  // citizen's history to report that nothing unusual happened would be noise,
+  // not transparency.
+  //
+  // The actor is not 'Routing Agent': that actor already writes the single
+  // routing event for this intake, and llmRetryFallback.test.js pins every
+  // actor to at most one timeline event per intake precisely so a retry cannot
+  // double a record. A distinct actor keeps that invariant literally true and
+  // says honestly which component wrote the note.
+  const multi = plan.issues.length > 1
+  const willDispatch = plan.dispatchable && plan.dispatchTasks.length > 0
+  const timelineEvent = multi
+    ? {
+        actor: 'Issue Router',
+        action: willDispatch ? 'Multi-issue routed' : 'Human review required',
+        note: willDispatch
+          ? `This complaint contains ${plan.issues.length} separate issues. A department task was created for each one.`
+          : `This complaint contains ${plan.issues.length} separate issues, and ${plan.needsReview.length} of them could not be matched to an official category and department. An officer will review it; nothing has been assigned automatically.`,
+        // The existing timeline vocabulary only: 'ai' for an automated note. A
+        // new type string would reach every reader of the timeline, including
+        // the citizen UI, and this is an additive note - not a new concept.
+        type: 'ai',
+      }
+    : null
+
+  try {
+    const saved = saveIssuePlan(
+      grievance.id,
+      {
+        issues: plan.issues,
+        routingMode: plan.routingMode,
+        primaryIssueKey: plan.primaryIssue?.issueKey ?? null,
+        tasks: plan.dispatchable
+          ? plan.dispatchTasks.map((proposal) => ({
+              ...proposal,
+              note: 'Created from resolved multi-issue routing.',
+            }))
+          : [],
+        timelineEvent,
+      },
+      at,
+    )
+    // NO EXTRA AUDIT ROW IS WRITTEN HERE, ON PURPOSE.
+    //
+    // pipelineAudit.test.js and llmRetryFallback.test.js both pin "exactly one
+    // audit record per intake" - the CLASSIFY decision that actually governs
+    // the case. A second row would weaken that invariant rather than add
+    // information, because the decision this function made is already durable
+    // and per-issue: every grievance_issues row stores its own review_state,
+    // policy_source, policy_version and resolution_reason, which is a finer
+    // record than one aggregate audit line could be.
+    if (!saved.ok) return null
+    return { plan, stored: saved.issues, createdTasks: saved.tasks, added: saved.added }
+  } catch (error) {
+    // Fail closed, and say so loudly. The transaction rolled back, so the
+    // complaint keeps the single-issue behaviour it had before - a state the
+    // rest of the system already understands - and the citizen's stored
+    // complaint is untouched either way.
+    console.error(`[intake] issue routing NOT stored for ${grievance.id}: ${error.message}`)
+    return null
+  }
+}
+
 export async function runIntake(payload, { userId = null } = {}) {
   // One trace for one real intake. startTrace does no I/O and makes no network
   // call; when Langfuse is unconfigured every record() is dropped on export.
@@ -419,6 +561,10 @@ export async function runIntake(payload, { userId = null } = {}) {
       // cannot arrive straight from a request body.
       typeof payload?.verifiedCategoryId === 'string' ? payload.verifiedCategoryId : null,
     )
+
+    // Schema version 7: conservative multi-issue decomposition and routing.
+    // Additive; single-issue complaints leave this with no changes at all.
+    persistIssuePlan(routed, createdAt)
 
     recordAgentRun({
       agent: 'Routing Agent',
@@ -1309,6 +1455,23 @@ function runEscalationSweepInner(now) {
     sweepError = error
   }
 
+  // EXTENSION 07 AT TASK LEVEL, AS ITS OWN PASS.
+  //
+  // Not folded into the grievance loop above, and not gated on it: a task
+  // climbs its own ladder on its own deadline, and a complaint whose
+  // grievance-level ladder has nothing to do may still own a department task
+  // that is badly overdue. Walking the tasks separately is also the only way
+  // the pass stays cheap - it is one indexed query over non-terminal tasks
+  // rather than a per-case task lookup for every open complaint.
+  //
+  // NEVER FATAL. A task escalation failing must not stop the grievance-level
+  // escalation from being reported, nor the silence pass from running.
+  try {
+    sweepTaskOwnership(nowIso, lookups)
+  } catch (error) {
+    console.warn(`[task-ladder] task pass failed: ${classifyError(error)}`)
+  }
+
   // Its own pass, not folded into the loop above, because it iterates a
   // DIFFERENT set: the follow-up queue is an indexed query over cases whose
   // latest answer event is unsatisfied, which on a healthy system is a handful
@@ -1330,6 +1493,62 @@ function runEscalationSweepInner(now) {
 
   finishTrace(false)
   return escalated
+}
+
+/**
+ * Move every overdue DEPARTMENT TASK up its own ladder (extension 07, task
+ * level).
+ *
+ * INDEPENDENT OF THE GRIEVANCE LADDER IN EVERY DIRECTION. It reads tasks, not
+ * complaints; it decides from each task's own deadline and its own append-only
+ * escalation history; and it writes only to that task and that history. No
+ * parent grievance's status, owner, deadline or timeline is touched here, and
+ * a legacy complaint with no tasks is not visited at all - so the existing
+ * grievance-level behaviour is exactly what it was.
+ *
+ * PER-TASK FAILURE IS CONTAINED: one unreadable task must not stop the rest
+ * being assessed.
+ *
+ * @returns {Array} the tasks this pass actually escalated
+ */
+export function sweepTaskOwnership(nowIso, lookups = getLookups()) {
+  const moved = []
+  const { tasks, truncated, limit } = listEscalatableTasks()
+  if (truncated) {
+    // SAID OUT LOUD. More tasks were eligible than this pass will look at, so
+    // some overdue work is NOT being assessed this minute. Oldest-first means
+    // the backlog is served before new arrivals, but a cap that reported
+    // nothing would let an overdue task sit unescalated indefinitely with no
+    // trace of why.
+    console.warn(
+      `[task-ladder] more than ${limit} escalatable tasks; ${limit} assessed this pass, the rest wait for the next`,
+    )
+  }
+  for (const task of tasks) {
+    try {
+      // The issue's official category, when the task came from one. It decides
+      // the per-rung hours in the category master. A manually created task has
+      // no issue and therefore no category: the ladder then has no official
+      // hours to work from and declines, which is the fail-closed behaviour
+      // the rest of the policy layer uses.
+      const issue = task.issueId ? getIssue(task.issueId) : null
+      const categoryId = issue?.categoryId ?? null
+
+      // The backstop for notices that never went out, on the row as loaded,
+      // before this iteration changes anything.
+      reconcileTaskNotices({ ...task, categoryId }, { now: nowIso })
+
+      const result = escalateTaskOwnership(
+        { task: { ...task, categoryId }, trigger: ESCALATION_TRIGGERS.DEADLINE_MISSED, categoryId },
+        { lookups },
+        { now: nowIso },
+      )
+      if (result.applied) moved.push(result)
+    } catch (error) {
+      console.warn(`[task-ladder] ${task.id} not assessed: ${classifyError(error)}`)
+    }
+  }
+  return moved
 }
 
 /**
