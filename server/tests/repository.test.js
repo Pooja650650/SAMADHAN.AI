@@ -105,12 +105,13 @@ describe('repository: temporary database isolation', () => {
 
   it('has the full migrated schema, including all Step 4 columns', () => {
     const columns = db.prepare('PRAGMA table_info(grievances)').all().map((c) => c.name)
-    // 35 through schema version 4, two more at v5, one more at v6. This count
-    // moves with an additive migration and is expected to: what it guards is
-    // that no column vanished and none appeared unnoticed.
-    assert.equal(columns.length, 38)
+    // 35 through schema version 4, two more at v5, one more at v6, two more
+    // at v7. This count moves with an additive migration and is expected to:
+    // what it guards is that no column vanished and none appeared unnoticed.
+    assert.equal(columns.length, 40)
     for (const column of [...NEW_COLUMNS, ...POLICY_FLAG_COLUMNS, 'resolution_actor',
-      'ai_auto_closed', 'client_submission_id', 'applied_policy_version', 'answers_json']) {
+      'ai_auto_closed', 'client_submission_id', 'applied_policy_version', 'answers_json',
+      'routing_mode', 'primary_issue_id']) {
       assert.ok(columns.includes(column), column)
     }
   })
@@ -306,7 +307,7 @@ describe('repository: the seven official mappings', () => {
     const id = nextId()
     createGrievance({ ...legacyPayload(id), categoryId: 'C001', slaDays: 5 })
     const row = rawRow(id)
-    assert.equal(Object.keys(row).length, 38, 'all 38 columns are present on the row')
+    assert.equal(Object.keys(row).length, 40, 'all 40 columns are present on the row')
     assert.equal(row.title, 'Streetlight out', 'a legacy column is not shifted')
     assert.equal(row.tags, JSON.stringify(['infrastructure', 'medium priority']))
     assert.equal(row.category_id, 'C001')

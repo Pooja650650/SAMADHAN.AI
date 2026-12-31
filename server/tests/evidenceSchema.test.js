@@ -262,8 +262,8 @@ describe('schema version 3: the migration adds one table and its indexes', () =>
     // field verification and idempotent submission. Exactly what the paragraph
     // above describes: one literal, changed deliberately, once per additive
     // migration. Evidence is still version 3 - the assertions below prove its
-    // objects survive - and 5 is now the current schema.
-    assert.equal(SCHEMA_VERSION, 6, 'schema version 6 is the dynamic intake answers')
+    // objects survive - and 7 is now the current schema.
+    assert.equal(SCHEMA_VERSION, 7, 'schema version 7 adds issue-level routing')
   })
 
   it('db.js applies it inside the single migration transaction, before the marker', () => {

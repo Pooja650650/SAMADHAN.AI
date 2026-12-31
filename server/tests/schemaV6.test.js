@@ -131,7 +131,7 @@ const addEvent = (db, over = {}) => {
 
 describe('schema v6: the migration creates exactly what it claims', () => {
   it('the version constant names this migration', () => {
-    assert.equal(SCHEMA_VERSION, 6)
+    assert.equal(SCHEMA_VERSION, 7)
   })
 
   it('reports the table, indexes and column it created', () => {
@@ -246,7 +246,7 @@ describe('schema v6: a database at any earlier version upgrades', () => {
       applyPhase6MigrationBody(db)
       writeSchemaVersion(db, SCHEMA_VERSION)
 
-      assert.equal(readSchemaVersion(db), 6)
+      assert.equal(readSchemaVersion(db), SCHEMA_VERSION)
       assert.ok(tablesOf(db).includes('grievance_answer_events'))
 
       // THE DATA SURVIVED, UNCHANGED.

@@ -29,6 +29,7 @@ import {
 import { createEvidenceSchema } from './evidenceStore.js'
 import { createKnowledgeBaseSchema } from './knowledgeBase.js'
 import { createAnswerSchema } from './answerStore.js'
+import { createIssueSchema } from './issueStore.js'
 import { createPolicySchema } from './policyStore.js'
 import { createTaskSchema } from './taskStore.js'
 import { createVerificationSchema } from './verificationStore.js'
@@ -256,7 +257,7 @@ function hasTable(db, name) {
  * There is no per-version branching to get wrong: running an already-applied
  * body creates nothing and reports nothing.
  */
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 /** Reads PRAGMA user_version. Returns 0 when it has never been set. */
 export function readSchemaVersion(db) {
@@ -738,6 +739,82 @@ export function applyPhase6Migration(db) {
   }
 }
 
+
+/**
+ * Columns added to `grievances` and `grievance_tasks` by schema version 7.
+ *
+ * Strictly additive and nullable/defaulted so existing rows and old writers
+ * remain valid. `grievance_tasks.due_at` is NEVER overwritten by escalation -
+ * `owner_due_at` carries the current owner's window separately.
+ */
+export const NEW_GRIEVANCE_COLUMNS_V7 = [
+  {
+    name: 'routing_mode',
+    definition: `TEXT NOT NULL DEFAULT 'SINGLE' CHECK (routing_mode IN ('SINGLE','MULTI','NEEDS_REVIEW'))`,
+  },
+  { name: 'primary_issue_id', definition: 'TEXT' },
+]
+
+export const NEW_TASK_COLUMNS_V7 = [
+  { name: 'issue_id', definition: 'TEXT REFERENCES grievance_issues(id)' },
+  {
+    name: 'owner_level',
+    definition: `TEXT NOT NULL DEFAULT 'DUTY_OFFICER' CHECK (owner_level IN ('DUTY_OFFICER','SUPERVISOR','SENIOR_OFFICER','HUMAN_INTERVENTION'))`,
+  },
+  { name: 'owner_due_at', definition: 'TEXT' },
+]
+
+/**
+ * Schema version 7. Transaction-neutral, like every body before it.
+ *
+ * Strictly additive: two tables, their indexes, two columns on `grievances`,
+ * and three on `grievance_tasks`. Column ALTERs precede createIssueSchema()
+ * because that module defines the partial index on `grievance_tasks.issue_id`.
+ * Every ALTER is guarded by hasColumn(), since repeating one THROWS.
+ */
+export function applyPhase7MigrationBody(db) {
+  const applied = { tablesCreated: [], indexesCreated: [], grievanceColumnsAdded: [], taskColumnsAdded: [] }
+
+  for (const [table, columns, key] of [
+    ['grievances', NEW_GRIEVANCE_COLUMNS_V7, 'grievanceColumnsAdded'],
+    ['grievance_tasks', NEW_TASK_COLUMNS_V7, 'taskColumnsAdded'],
+  ]) {
+    if (!hasTable(db, table)) continue
+    for (const column of columns) {
+      if (!hasColumn(db, table, column.name)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column.name} ${column.definition}`)
+        applied[key].push(column.name)
+      }
+    }
+  }
+
+  // createIssueSchema references grievances and grievance_tasks by foreign key;
+  // its category/department columns are intentionally not FKs to reloadable
+  // datasets, matching the decision recorded at the top of this file.
+  const issues = createIssueSchema(db)
+  applied.tablesCreated.push(...issues.tablesCreated)
+  applied.indexesCreated.push(...issues.indexesCreated)
+
+  return applied
+}
+
+/** Applies schema version 7 in a transaction of its own. Idempotent. */
+export function applyPhase7Migration(db) {
+  db.exec('BEGIN')
+  try {
+    const applied = applyPhase7MigrationBody(db)
+    db.exec('COMMIT')
+    return applied
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* transaction already resolved */
+    }
+    throw error
+  }
+}
+
 export function applyPhase1Migration(db) {
   db.exec('BEGIN')
   try {
@@ -755,3 +832,4 @@ export function applyPhase1Migration(db) {
     throw error
   }
 }
+

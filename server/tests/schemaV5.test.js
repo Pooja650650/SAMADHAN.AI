@@ -117,11 +117,12 @@ const refused = (fn) => {
 describe('schema v5: the migration creates exactly what it claims', () => {
   it('the version constant has moved past this migration, which still applies', () => {
     // v5 is no longer the CURRENT version - v6 added the dynamic intake
-    // answers - and that is exactly why this assertion reads `>= 5` instead
-    // of being deleted. Every object v5 introduced is still asserted by the
-    // tests below; what changed is only which migration is last.
+    // answers and v7 added issue-level routing - and that is exactly why this
+    // assertion reads `>= 5` instead of being deleted. Every object v5
+    // introduced is still asserted by the tests below; what changed is only
+    // which migration is last.
     assert.ok(SCHEMA_VERSION >= 5, 'v5 objects survive every later migration')
-    assert.equal(SCHEMA_VERSION, 6, 'schema version 6 is the dynamic intake answers')
+    assert.equal(SCHEMA_VERSION, 7, 'schema version 7 adds issue-level routing')
   })
 
   it('reports the tables, indexes and columns it created', () => {

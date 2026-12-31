@@ -11,6 +11,7 @@ import {
   applyPhase4MigrationBody,
   applyPhase5MigrationBody,
   applyPhase6MigrationBody,
+  applyPhase7MigrationBody,
   readSchemaVersion,
   writeSchemaVersion,
 } from './data/migrations.js'
@@ -285,6 +286,9 @@ function migrateIfNeeded(handle, capability, targetIsProtected) {
     // Version 6. Dynamic intake answers and their permanent history, reported
     // under its own key for the same reason as the four above.
     applied.answers = applyPhase6MigrationBody(handle)
+    // Version 7. Issue-level routing and independent task-level escalation
+    // storage, reported under its own key like every additive migration before.
+    applied.issues = applyPhase7MigrationBody(handle)
     writeSchemaVersion(handle, SCHEMA_VERSION)
 
     handle.exec('COMMIT')
