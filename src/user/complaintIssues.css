@@ -1,0 +1,77 @@
+/* ---------------------------------------------------------------------------
+   THE SEPARATE PROBLEMS IN ONE COMPLAINT (citizen detail, schema version 7).
+
+   One complaint can report several problems - a burst pipe AND a damaged
+   footpath - and each goes to its own department under the same ticket
+   number. This styles that breakdown, which is rendered only when there is
+   more than one problem, so an ordinary complaint's page is untouched.
+
+   ITS OWN FILE, NOT index.css. The citizen block at the end of index.css is
+   read by two suites that pin, exactly, which rules live there and how they
+   are scoped - citizenPortalUx.test.js and citizenChatLayout.test.js. Those
+   pins are worth keeping literal, and a feature's styles do not belong in a
+   block about readable sizes and phone layout. Imported by the one screen
+   that uses it, exactly as answerQuestions.css and placeLocation.css are.
+
+   EVERY SELECTOR IS SCOPED UNDER .user-shell, so none of it can reach an
+   officer or admin screen.
+   --------------------------------------------------------------------------- */
+
+.user-shell .complaint-issues-card .issue-progress-pill {
+  align-self: flex-start;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  background: var(--surface-muted, #f1f5f9);
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.user-shell .complaint-issue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.user-shell .complaint-issue {
+  padding: 0.65rem 0.8rem;
+  border-left: 3px solid var(--border, #cbd5e1);
+  border-radius: 6px;
+  background: var(--surface-muted, #f8fafc);
+}
+
+/* Matched to a department, and waiting for one. Colour is never the only
+   signal: both states carry a sentence of their own. */
+.user-shell .complaint-issue.is-routed {
+  border-left-color: #16a34a;
+}
+
+.user-shell .complaint-issue.is-pending {
+  border-left-color: #b45309;
+}
+
+.user-shell .complaint-issue-text {
+  margin: 0;
+  font-weight: 600;
+  font-size: 1rem;
+}
+
+.user-shell .complaint-issue-where {
+  margin: 0.25rem 0 0;
+  font-size: 0.95rem;
+}
+
+.user-shell .complaint-issue-note {
+  margin: 0.25rem 0 0;
+  font-size: 0.9rem;
+  opacity: 0.8;
+}
+
+@media (max-width: 640px) {
+  .user-shell .complaint-issues-card .card-header {
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+}

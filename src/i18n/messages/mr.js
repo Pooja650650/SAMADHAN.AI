@@ -479,6 +479,13 @@ export default {
   'detail.step.resolved.hint': 'उत्तर प्रसिद्ध झाले आहे',
   'detail.target': 'उत्तराची ठरलेली तारीख',
   'detail.due': 'तारीख {date}',
+  'detail.issuesTitle': 'तुमच्या तक्रारीतील वेगवेगळ्या समस्या',
+  'detail.issuesHint':
+    'तुम्ही {count} वेगवेगळ्या समस्या सांगितल्या आहेत. प्रत्येक समस्या याच तिकीट क्रमांकाखाली ती हाताळणाऱ्या विभागाकडे जाते.',
+  'detail.issuesPending': 'विभाग अजून ठरलेला नाही',
+  'detail.issuesReview': 'कोणता विभाग हे पाहील हे अधिकारी ठरवत आहेत.',
+  'detail.issuesSet': '{department} हाताळत आहे',
+  'detail.issuesProgress': '{total} पैकी {done} पूर्ण',
   'detail.detailsTitle': 'तुम्ही काय सांगितले',
   'detail.ticket': 'तिकीट क्रमांक',
   'detail.kind': 'समस्येचा प्रकार',

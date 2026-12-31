@@ -186,7 +186,10 @@
   color: #16a34a;
 }
 
-.notif-panel-icon.type-escalated {
+.notif-panel-icon.type-escalated,
+/* A department task climbing its own ladder. Same urgency, same colour as the
+   complaint-level escalation it sits beside; the wording tells them apart. */
+.notif-panel-icon.type-task-escalated {
   background: #fef2f2;
   color: #dc2626;
 }

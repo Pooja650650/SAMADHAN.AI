@@ -7,7 +7,12 @@ import {
   allowedTransitions,
   canChangeStatus,
   canClaim,
+  hasIssueText,
   isMine,
+  issueDepartmentText,
+  issueForTask,
+  issueStateText,
+  issueWithheldText,
   outstandingText,
   refusalText,
   shouldReload,
@@ -123,10 +128,51 @@ export default function OfficerTaskPanel({ grievanceId, announce, onChange }) {
 
   const tasks = payload?.tasks ?? []
   const outstanding = outstandingText(payload?.pending)
+  // The parts this complaint was split into. Empty for every single-issue and
+  // every legacy complaint, in which case nothing below renders at all.
+  const issues = payload?.issues ?? []
+  const unplaced = issues.filter((issue) => issue.reviewState === 'NEEDS_REVIEW')
 
   return (
     <section className="drawer-panel officer-task-panel">
       <h3>Linked tasks</h3>
+
+      {/* WHAT THIS COMPLAINT ACTUALLY CONTAINS.
+          One citizen can report a burst pipe and a damaged footpath in one
+          message. Shown above the tasks because it is what the tasks are FOR:
+          an officer looking at three tasks needs to know which reported
+          problem each one answers, and which problem has no task because
+          nobody has placed it yet. */}
+      {issues.length > 1 && (
+        <div className="drawer-issue-block">
+          <p className="drawer-issue-head">
+            This complaint reports {issues.length} separate problems.
+            {unplaced.length > 0
+              ? ` ${unplaced.length} still needs an officer to decide which department it belongs to.`
+              : ' Each has been matched to a department.'}
+          </p>
+          <ul className="drawer-issue-list">
+            {issues.map((issue) => (
+              <li
+                key={issue.id}
+                className={`drawer-issue state-${String(issue.reviewState).toLowerCase()}`}
+              >
+                <span className="drawer-issue-dept">{issueDepartmentText(issue)}</span>
+                <span className="drawer-issue-state">{issueStateText(issue)}</span>
+                {/* The citizen's own words, when the server sent them. It
+                    withholds another department's part of the case, and says
+                    so rather than leaving a blank that would read as a bug. */}
+                {hasIssueText(issue) ? (
+                  <p className="drawer-issue-text">{issue.issue}</p>
+                ) : (
+                  <p className="drawer-issue-withheld">{issueWithheldText(issue)}</p>
+                )}
+                {issue.category && <p className="drawer-issue-meta">{issue.category}</p>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {tasks.length === 0 ? (
         <p className="muted-text">
@@ -163,6 +209,9 @@ export default function OfficerTaskPanel({ grievanceId, announce, onChange }) {
             {tasks.map((task) => {
               const waiting = waitingText(task)
               const busy = busyId === task.id
+              // Which reported problem this task answers. Null for a task an
+              // officer created by hand, which is shown exactly as before.
+              const issue = issueForTask(task, issues)
               return (
                 <li key={task.id} className={`drawer-task status-${task.status}`}>
                   <div className="drawer-task-head">
@@ -179,6 +228,11 @@ export default function OfficerTaskPanel({ grievanceId, announce, onChange }) {
                   </div>
 
                   <p className="drawer-task-title">{task.title}</p>
+                  {issue && hasIssueText(issue) && (
+                    <p className="drawer-task-issue">
+                      For: <q>{issue.issue}</q>
+                    </p>
+                  )}
                   <p className="drawer-task-meta">
                     <code>{task.id}</code>
                     {/* The OWNER, when there is one. Never editable: an owner

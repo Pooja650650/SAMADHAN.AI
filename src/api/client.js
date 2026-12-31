@@ -293,6 +293,17 @@ export const api = {
   mySummary: () => request('/my/summary'),
   listMyGrievances: (filters) => request(`/my/grievances${toQuery(filters)}`),
   getMyGrievance: (id) => request(`/my/grievances/${encodeURIComponent(id)}`),
+  // --- the parts one complaint was split into (schema version 7) -----------
+  //
+  // A complaint can report several problems at once - a burst pipe AND a
+  // damaged footpath - and each is routed to its own department under the one
+  // reference number. This reads them back.
+  //
+  // A SEPARATE CALL RATHER THAN A FIELD ON THE DETAIL. The detail route does
+  // carry the same block, but as a SIBLING of `data`, and request() unwraps to
+  // `data` for every existing caller. Reading it here keeps that unwrapping
+  // untouched, so no existing screen changes shape.
+  getMyGrievanceIssues: (id) => request(`/my/grievances/${encodeURIComponent(id)}/issues`),
   // THE OFFICIAL CATEGORY MASTER, as the signed-in role is allowed to see it.
   //
   // Mounted at /api/categories behind requireAuth (index.js), so a citizen

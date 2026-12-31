@@ -34,6 +34,7 @@ import { uploadStagedEvidence } from './evidenceUpload'
 import { timelineAction } from './notificationText.js'
 import { displayStatus, labelFor } from './portalLogic.js'
 import { LOCATION_STATES, useEvidenceLocation } from './useEvidenceLocation'
+import './complaintIssues.css'
 
 const PROGRESS_STEPS = ['submitted', 'open', 'in-progress', 'resolved']
 
@@ -67,6 +68,10 @@ export default function UserComplaintDetail() {
   // Questions the ACTIVE policy still wants answered on this complaint. Refilled
   // on every load, so an update activated since the last visit shows up here.
   const [questions, setQuestions] = useState([])
+  // The issue breakdown for a complaint that reported more than one problem.
+  // Null until read, and null when the read failed - neither is an error the
+  // citizen needs to see, because the rest of the page is unaffected.
+  const [routing, setRouting] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -145,6 +150,16 @@ export default function UserComplaintDetail() {
       setQuestions(state?.pending ?? [])
     } catch {
       setQuestions([])
+    }
+
+    // THE PARTS THIS COMPLAINT WAS SPLIT INTO, read separately for the same
+    // reason the questions are: a routing block that cannot be fetched must
+    // never stop a citizen reading their own case. A complaint that reported
+    // one problem comes back with an empty list and nothing is drawn.
+    try {
+      setRouting(await api.getMyGrievanceIssues(id))
+    } catch {
+      setRouting(null)
     }
   }, [id, t])
 
@@ -268,6 +283,10 @@ export default function UserComplaintDetail() {
         : 'ok'
   const currentStep = STEP_ORDER[complaint.status] ?? 0
   const timeline = complaint.timeline ?? []
+  // Server-supplied, or empty. A failed or absent routing read draws nothing
+  // rather than guessing a breakdown of somebody's complaint.
+  const issues = routing?.issues ?? []
+  const progress = routing?.progress ?? { total: 0, done: 0 }
 
   return (
     <div className="page-stack">
@@ -479,6 +498,49 @@ export default function UserComplaintDetail() {
           </div>
         )}
       </section>
+
+      {/* THE SEPARATE PROBLEMS IN ONE COMPLAINT.
+          Shown only when the citizen genuinely reported more than one, so an
+          ordinary complaint's page is exactly what it was. Every department
+          name and every state sentence comes from the server; the browser
+          decides nothing about routing. */}
+      {issues.length > 1 && (
+        <section className="card complaint-issues-card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">{t('detail.issuesTitle')}</h2>
+              <p className="card-subtitle">
+                {t('detail.issuesHint', { count: issues.length })}
+              </p>
+            </div>
+            {progress.total > 0 && (
+              <span className="issue-progress-pill">
+                {t('detail.issuesProgress', { done: progress.done, total: progress.total })}
+              </span>
+            )}
+          </div>
+          <div className="card-body">
+            <ol className="complaint-issue-list">
+              {issues.map((issue, index) => (
+                <li
+                  key={`${issue.issue}-${index}`}
+                  className={`complaint-issue ${issue.needsReview ? 'is-pending' : 'is-routed'}`}
+                >
+                  <p className="complaint-issue-text">{issue.issue}</p>
+                  <p className="complaint-issue-where">
+                    {issue.department
+                      ? t('detail.issuesSet', { department: issue.department })
+                      : t('detail.issuesPending')}
+                  </p>
+                  {issue.needsReview && (
+                    <p className="complaint-issue-note">{t('detail.issuesReview')}</p>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </div>
+        </section>
+      )}
 
       <div className="detail-grid">
         <div className="detail-main">

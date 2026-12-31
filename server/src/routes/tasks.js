@@ -2,21 +2,29 @@ import { Router } from 'express'
 import { HttpError } from '../errors.js'
 import { notifyUsers } from '../notifyPolicy.js'
 import {
+  addTimelineEvent,
   applyTaskStatus,
   claimTaskFor,
   createTask,
   getGrievance,
   getGrievanceDepartmentId,
+  getGrievanceRouting,
   getGrievanceTaskEvents,
+  getIssue,
   getTask,
   getTaskEvents,
   listDepartmentTasks,
+  listIssues,
   listOfficerIdsByDepartment,
   listTasks,
   newTaskId,
   recordLoopStopped,
+  setIssue,
   transferTaskTo,
 } from '../repository.js'
+import { getLookups } from '../data/lookupStore.js'
+import { categoryRelease } from '../policy/categoryRelease.js'
+import { toOfficerIssue, toOfficerIssueList } from '../issueView.js'
 import {
   ALLOWED_TRANSITIONS,
   TASK_STATUS,
@@ -151,12 +159,26 @@ officerTasksRouter.get('/grievances/:id/tasks', (req, res) => {
   const grievance = getGrievance(req.params.id)
   if (!grievance) throw new HttpError(404, 'Complaint not found.')
 
+  const all = listTasks(grievance.id)
+
+  // TWO WAYS TO BE ENTITLED TO THIS CASE, AND THE SECOND IS NEW.
+  //
+  // The first is the original rule: the complaint itself is routed to this
+  // department. The second exists because a complaint can now be split across
+  // several departments - a burst pipe AND a damaged footpath under one
+  // reference number. Water Supply holds a task on a complaint routed to
+  // Roads, and under the original rule alone they could claim that task and
+  // then be refused the case drawer explaining it.
+  //
+  // BOTH ARE READ FROM THE DATABASE. `own` is the department on the verified
+  // session and the tasks come from the stored rows; nothing here consults a
+  // request body or a query parameter. An officer with no task on a complaint
+  // routed elsewhere is refused exactly as before.
   const caseDepartment = getGrievanceDepartmentId(grievance.id)
-  if (caseDepartment !== own) {
+  const holdsATask = all.some((task) => task.departmentId === own)
+  if (caseDepartment !== own && !holdsATask) {
     throw new HttpError(403, 'This complaint belongs to another department.')
   }
-
-  const all = listTasks(grievance.id)
   const summary = summariseTasks(all)
   const completable = grievanceCompletable(all)
 
@@ -170,9 +192,106 @@ officerTasksRouter.get('/grievances/:id/tasks', (req, res) => {
       canResolve: completable.ok,
       pending: completable.pending,
       cycles: summary.cycles,
+      // ADDITIVE, AND SCOPED PER ISSUE. The drawer can say which part of the
+      // citizen's report each task answers and which part is still waiting to
+      // be placed - but an officer who is here only because they hold ONE task
+      // gets the other departments' parts as shape without words. See
+      // issueTextWithheld for the rule and why each branch exists.
+      //
+      // Both inputs come from the server: `own` is the department on the
+      // verified session, `caseDepartment` is read from the stored row.
+      issues: toOfficerIssueList(listIssues(grievance.id), getLookups(), {
+        officerDepartmentId: own,
+        caseDepartmentId: caseDepartment,
+        release: categoryRelease,
+      }),
+      routingMode: getGrievanceRouting(grievance.id)?.routingMode ?? 'SINGLE',
     },
     meta: summary.counts,
   })
+})
+
+/**
+ * POST /api/my-department/issues/:issueId/review - an officer's decision on
+ * one part of a complaint.
+ *
+ * AN ISSUE IS NEVER REJECTED BY THE SYSTEM. The router refuses to place a part
+ * it cannot match, and that refusal is a NEEDS_REVIEW row, not a rejection.
+ * Deciding that a reported problem is not a separate matter is a judgement
+ * about a citizen's complaint, so it takes a named officer, an authorisation
+ * check and an audit trail - which is what this route is.
+ *
+ * WHO MAY DECIDE. An officer of the department the issue was routed to, or -
+ * for an issue that has no department precisely because it could not be
+ * placed - an officer of the department holding the complaint. Both are read
+ * from the stored rows and the verified session; neither is ever taken from
+ * the request.
+ */
+officerTasksRouter.post('/issues/:issueId/review', (req, res) => {
+  const own = ownDepartment(req)
+  const issue = getIssue(req.params.issueId)
+  if (!issue) throw new HttpError(404, 'Issue not found.')
+
+  const caseDepartment = getGrievanceDepartmentId(issue.grievanceId)
+  const entitled = issue.departmentId ? issue.departmentId === own : caseDepartment === own
+  if (!entitled) {
+    throw new HttpError(403, 'This issue belongs to another department.')
+  }
+
+  const decision = clean(req.body?.decision, 20).toUpperCase()
+  if (decision !== 'CONFIRM' && decision !== 'REJECT') {
+    throw new HttpError(400, 'decision must be CONFIRM or REJECT.', { code: 'UNKNOWN_DECISION' })
+  }
+  // A rejection is a refusal to act on part of someone's complaint, so it is
+  // never accepted without a stated reason an auditor can read back.
+  const note = clean(req.body?.note, 400)
+  if (decision === 'REJECT' && note === '') {
+    throw new HttpError(400, 'A rejection must say why.', { code: 'REASON_REQUIRED' })
+  }
+
+  const at = new Date().toISOString()
+
+  // A CONFIRM NEVER MOVES AN ISSUE BACKWARDS.
+  //
+  // The lifecycle today writes only 'pending_review' (unplaced at intake),
+  // 'ready' (placed at intake) and 'rejected' (an officer's decision), so an
+  // unconditional `status: 'ready'` is harmless at this moment. The CHECK
+  // constraint already admits 'blocked', 'in_progress', 'resolved' and
+  // 'cancelled', though, and the first thing that starts writing them would
+  // find a second confirmation silently resetting work in progress back to
+  // 'ready' - a bug with no symptom until someone noticed the wrong state.
+  //
+  // So a confirmation only moves an issue INTO the working state from one
+  // that is not working yet. An issue already at or past 'ready' keeps the
+  // status it has, and only its review_state is affirmed. This adds no new
+  // workflow and no new vocabulary; it declines to overwrite a value this
+  // route did not set.
+  const CONFIRM_MAY_REPLACE = new Set(['pending_review', 'rejected'])
+  const fields = {
+    reviewState: decision === 'REJECT' ? 'REJECTED' : 'CONFIRMED',
+    // WHO decided, recorded with the decision itself. 'AI_DETECTED' describes
+    // how the issue was FOUND and stays true; the review state and this line
+    // record that a person then ruled on it.
+    resolutionReason: `OFFICER_${decision}:${req.user.id}:${note || 'confirmed'}`,
+    updatedAt: at,
+  }
+  if (decision === 'REJECT') {
+    fields.status = 'rejected'
+  } else if (CONFIRM_MAY_REPLACE.has(issue.status)) {
+    fields.status = 'ready'
+  }
+  const updated = setIssue(issue.id, fields)
+
+  // The complaint's own record of the decision, in the citizen's history.
+  addTimelineEvent(issue.grievanceId, {
+    at,
+    actor: 'Officer',
+    action: decision === 'REJECT' ? 'Part of complaint set aside' : 'Part of complaint confirmed',
+    note: note || null,
+    type: 'officer',
+  })
+
+  res.json({ data: toOfficerIssue(updated, getLookups()) })
 })
 
 /** GET /api/my-department/tasks/:taskId - one task with its full history. */

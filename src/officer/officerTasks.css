@@ -338,3 +338,79 @@
   .task-counts { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
   .task-toolbar { align-items: stretch; }
 }
+
+
+/* ---------------------------------------------------------------------------
+   THE PARTS OF A SPLIT COMPLAINT, inside the case drawer.
+   Shown only when one complaint reported more than one problem; an ordinary
+   complaint renders none of this.
+   --------------------------------------------------------------------------- */
+
+.drawer-issue-block {
+  margin-bottom: 0.75rem;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 8px;
+  background: var(--surface-muted, #f8fafc);
+}
+
+.drawer-issue-head {
+  margin: 0 0 0.5rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.drawer-issue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.drawer-issue {
+  padding: 0.45rem 0.55rem;
+  border-left: 3px solid var(--border, #cbd5e1);
+  border-radius: 4px;
+  background: var(--surface, #fff);
+}
+
+.drawer-issue.state-confirmed { border-left-color: #16a34a; }
+.drawer-issue.state-needs_review { border-left-color: #d97706; }
+.drawer-issue.state-rejected { border-left-color: #94a3b8; }
+
+.drawer-issue-dept {
+  font-weight: 600;
+  font-size: 0.85rem;
+  margin-right: 0.4rem;
+}
+
+.drawer-issue-state {
+  font-size: 0.78rem;
+  opacity: 0.75;
+}
+
+.drawer-issue-text {
+  margin: 0.25rem 0 0;
+  font-size: 0.86rem;
+}
+
+.drawer-issue-meta {
+  margin: 0.15rem 0 0;
+  font-size: 0.78rem;
+  opacity: 0.7;
+}
+
+/* A part of the case this officer may see the shape of but not read. */
+.drawer-issue-withheld {
+  margin: 0.25rem 0 0;
+  font-size: 0.82rem;
+  font-style: italic;
+  opacity: 0.65;
+}
+
+.drawer-task-issue {
+  margin: 0.15rem 0 0;
+  font-size: 0.8rem;
+  opacity: 0.75;
+}

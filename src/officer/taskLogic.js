@@ -214,3 +214,68 @@ export function refusalText(error) {
  * what is actually true, rather than leaving a stale row on screen.
  */
 export const shouldReload = (error) => error?.status === 409 || error?.status === 403
+
+
+// ---------------------------------------------------------------------------
+// THE PARTS OF A COMPLAINT (schema version 7).
+//
+// A complaint can name several problems at once, and each one is routed on its
+// own. These turn an issue row into the two short strings a drawer needs, and
+// they are here - beside the task helpers - because the panel that shows them
+// is the panel that shows the tasks they produced.
+// ---------------------------------------------------------------------------
+
+/** Which department an issue went to, or an honest statement that none did. */
+export function issueDepartmentText(issue) {
+  if (!issue) return ''
+  if (issue.department) return issue.department
+  if (issue.departmentId) return `Department ${issue.departmentId}`
+  // NOT a guess and NOT a blank. An unplaced part is the one an officer has to
+  // do something about, so it says so.
+  return 'No department yet'
+}
+
+/** What is happening to one part of a complaint, in plain words. */
+export function issueStateText(issue) {
+  switch (issue?.reviewState) {
+    case 'CONFIRMED':
+      return 'Matched to a department'
+    case 'REJECTED':
+      return 'Set aside by an officer'
+    case 'NEEDS_REVIEW':
+      return 'Needs an officer to place it'
+    default:
+      return 'Not yet reviewed'
+  }
+}
+
+/** The issue one task answers, or null for a manually created task. */
+export function issueForTask(task, issues) {
+  if (!task?.issueId || !Array.isArray(issues)) return null
+  return issues.find((issue) => issue.id === task.issueId) ?? null
+}
+
+
+/**
+ * The wording for a part of a complaint whose text this officer may not read.
+ *
+ * NOT A BLANK. A missing line reads as a bug or as "nothing was reported";
+ * saying plainly that the words belong to another department's part of the
+ * case is both true and more useful. The server decides this - the browser
+ * only renders what it was given.
+ */
+export function issueWithheldText(issue) {
+  switch (issue?.withheld) {
+    case 'RESTRICTED_CATEGORY':
+      return 'This part is in a protected category and is handled by its own department.'
+    case 'OTHER_DEPARTMENT':
+      return 'This part belongs to another department.'
+    default:
+      return ''
+  }
+}
+
+/** True when the server sent this issue's own wording. */
+export function hasIssueText(issue) {
+  return typeof issue?.issue === 'string' && issue.issue.trim() !== ''
+}

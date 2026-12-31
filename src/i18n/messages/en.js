@@ -490,6 +490,15 @@ export default {
   'detail.step.resolved.hint': 'A reply has been published',
   'detail.target': 'Target date for a response',
   'detail.due': 'Due {date}',
+  // The parts one complaint was split into, when it reported more than one
+  // problem. Never shown for an ordinary single-problem complaint.
+  'detail.issuesTitle': 'The separate problems in your complaint',
+  'detail.issuesHint':
+    'You reported {count} separate problems. Each one goes to the department that handles it, under this same ticket number.',
+  'detail.issuesPending': 'Department not decided yet',
+  'detail.issuesReview': 'An officer is deciding which department should handle this.',
+  'detail.issuesSet': 'Being handled by {department}',
+  'detail.issuesProgress': '{done} of {total} finished',
   'detail.detailsTitle': 'What you reported',
   'detail.ticket': 'Ticket number',
   'detail.kind': 'Kind of problem',

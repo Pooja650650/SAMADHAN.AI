@@ -3583,7 +3583,8 @@ svg {
   background: #fffbeb;
 }
 
-.notification-icon.type-escalated {
+.notification-icon.type-escalated,
+.notification-icon.type-task-escalated {
   color: #b91c1c;
   background: #fef2f2;
 }

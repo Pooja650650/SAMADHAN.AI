@@ -12,6 +12,7 @@ import {
   toCitizenGrievance,
   toCitizenSummary,
 } from '../citizen.js'
+import { toCitizenRouting } from '../issueView.js'
 import { PRIORITY_VALUES } from '../constants.js'
 import { getLookups } from '../data/lookupStore.js'
 import { HttpError } from '../errors.js'
@@ -31,9 +32,12 @@ import {
   getGrievance,
   getGrievanceCategoryId,
   getGrievanceDepartmentId,
+  getGrievanceRouting,
   listAdminIds,
   listEvidence,
   listGrievances,
+  listIssues,
+  listTasks,
   listNotifications,
   listOfficerIdsByDepartment,
   markAllNotificationsRead,
@@ -121,9 +125,49 @@ myRouter.get('/grievances', (req, res) => {
 })
 
 // GET /api/my/grievances/:id — full citizen-safe detail.
+//
+// `routing` IS A SIBLING OF `data`, NOT A FIELD INSIDE IT, and deliberately
+// so: several suites pin the citizen grievance projection's key set exactly,
+// and a complaint's shape should not change because a later extension had
+// something to add. A client that has never heard of multi-issue routing reads
+// `data` and is entirely unaffected.
 myRouter.get('/grievances/:id', (req, res) => {
-  res.json({ data: toCitizenGrievance(ownedGrievance(req)) })
+  const grievance = ownedGrievance(req)
+  res.json({
+    data: toCitizenGrievance(grievance),
+    routing: citizenRoutingFor(grievance.id),
+  })
 })
+
+/**
+ * GET /api/my/grievances/:id/issues — the parts of one complaint.
+ *
+ * ONE COMPLAINT, SEVERAL PARTS, ONE REFERENCE NUMBER. A complaint that
+ * mentioned a burst pipe and a broken footpath went to two departments; this
+ * is where its owner is told so, and told which part is still waiting for a
+ * person to place it.
+ *
+ * OWNERSHIP IS CHECKED BY ownedGrievance, from the authenticated session. A
+ * complaint belonging to someone else is 404, exactly as its detail route is,
+ * so this route cannot be used to discover that a reference number exists.
+ */
+myRouter.get('/grievances/:id/issues', (req, res) => {
+  const grievance = ownedGrievance(req)
+  res.json({ data: citizenRoutingFor(grievance.id) })
+})
+
+/** The citizen-safe routing block for one complaint this caller already owns. */
+function citizenRoutingFor(grievanceId) {
+  const routing = getGrievanceRouting(grievanceId)
+  return toCitizenRouting(
+    {
+      routingMode: routing?.routingMode ?? 'SINGLE',
+      issues: listIssues(grievanceId),
+      tasks: listTasks(grievanceId),
+    },
+    getLookups(),
+  )
+}
 
 // POST /api/my/grievances — submits through the existing agent intake pipeline.
 myRouter.post('/grievances', async (req, res) => {
