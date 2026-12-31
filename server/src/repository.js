@@ -1080,7 +1080,67 @@ export function recordGrievanceAnswers(grievanceId, entry) {
   return getGrievanceAnswersJson(grievanceId)
 }
 
-/** The full answer history for one grievance, oldest first. Read-only. */
+/**
+ * Open cases whose required questions are STILL unanswered - the follow-up queue.
+ *
+ * WHAT MAKES A CASE SILENT. Its LATEST answer event is unsatisfied. Latest,
+ * not any: a case that was unsatisfied in March and answered in April has a
+ * satisfied row on top and is not owed anything. The correlated subquery picks
+ * the newest row per grievance using the same (at, id) ordering
+ * listAnswerEvents uses, so "newest" means the same thing in both places.
+ *
+ * THE INDEX THIS USES ALREADY EXISTED. data/answerStore.js created
+ * idx_answer_events_satisfied with the comment "the follow-up queue: cases
+ * whose required questions are still unanswered" - this is that query. No
+ * schema change was needed to ask the question it was built for.
+ *
+ * FINISHED CASES ARE EXCLUDED IN SQL, not by the caller. Chasing a citizen for
+ * a detail on a complaint that was resolved weeks ago is the kind of thing a
+ * reminder system does when nobody scoped its query.
+ *
+ * IDENTIFIERS ONLY. The caller loads the case it is about to act on anyway -
+ * it needs the timeline to count prior reminders, which no projection carries
+ * - so returning priority, status, dates or the department here would be
+ * fields nobody reads. `department_id` in particular is kept out on purpose:
+ * mapRow omits it deliberately, and a queue is not the place to widen where
+ * the official location of a complaint travels.
+ *
+ * @param {object} [filters]
+ * @param {string} [filters.departmentId]  officer scope; omit for every department
+ * @param {number} [filters.limit]
+ * @returns {Array<{id: string}>} oldest-asked first
+ */
+export function listSilentCases(filters = {}) {
+  if (!tableExists('grievance_answer_events')) return []
+
+  const departmentId =
+    typeof filters.departmentId === 'string' && filters.departmentId.trim() !== ''
+      ? filters.departmentId.trim()
+      : null
+  const limit = Number.isInteger(filters.limit) && filters.limit > 0 ? Math.min(filters.limit, 5000) : 500
+
+  const sql = `
+    SELECT g.id AS id
+      FROM grievances g
+      JOIN grievance_answer_events e ON e.grievance_id = g.id
+     WHERE g.status NOT IN ('resolved', 'closed', 'rejected')
+       AND e.satisfied = 0
+       ${departmentId ? 'AND g.department_id = ?' : ''}
+       AND e.id = (
+             SELECT e2.id
+               FROM grievance_answer_events e2
+              WHERE e2.grievance_id = g.id
+              ORDER BY e2.at DESC, e2.id DESC
+              LIMIT 1
+           )
+     ORDER BY e.at ASC
+     LIMIT ?`
+
+  return departmentId
+    ? db.prepare(sql).all(departmentId, limit)
+    : db.prepare(sql).all(limit)
+}
+
 export function listAnswerEvents(grievanceId, limit = 200) {
   if (typeof grievanceId !== 'string' || grievanceId === '') return []
   return db

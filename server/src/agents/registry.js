@@ -150,7 +150,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['intake', 're-triage'],
-    invokedFrom: ['src/agents/pipeline.js:266', 'src/agents/pipeline.js:505'],
+    invokedFrom: ['src/agents/pipeline.js:411', 'src/agents/pipeline.js:654'],
   }),
 
   path({
@@ -184,7 +184,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['intake', 're-triage'],
-    invokedFrom: ['src/agents/pipeline.js:376', 'src/agents/pipeline.js:516'],
+    invokedFrom: ['src/agents/pipeline.js:521', 'src/agents/pipeline.js:665'],
   }),
 
   path({
@@ -225,7 +225,7 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['escalation-sweep'],
-    invokedFrom: ['src/agents/pipeline.js:1516'],
+    invokedFrom: ['src/agents/pipeline.js:1836'],
   }),
 
   path({
@@ -290,10 +290,51 @@ export const AGENT_REGISTRY = Object.freeze([
       },
     ],
     triggers: ['citizen-dispute', 'escalation-sweep'],
+    // See below: the ladder and the follow-up agent are the two halves of
+    // "what happens when nothing happens", and are read together.
     // The one place the decision is asked for. Its own two callers - the
     // citizen reopen route and the escalation sweep - reach it through
     // escalateOwnership in that file.
     invokedFrom: ['src/agents/ownershipEscalation.js:198'],
+  }),
+
+  path({
+    id: 'citizen-follow-up',
+    name: 'Citizen Follow-up Agent',
+    description:
+      'Chases a citizen who has not supplied required details, up to two reminders, then asks ' +
+      'a person to look instead. Urgent cases reach a person sooner. It never closes, resolves ' +
+      'or downgrades a complaint: silence is not agreement that a problem is fixed, so a ' +
+      'citizen who never replies keeps an open complaint at its original priority and deadline.',
+    status: 'executable',
+    // THE DECISION MODULE, as with the ownership ladder above.
+    // agents/silenceFollowUp.js is the acting half; naming it here would make
+    // this entry un-executable in a unit test, because it reads the database.
+    module: 'src/policy/citizenSilence.js',
+    entryPoint: 'assessCitizenSilence',
+    mode: 'sync',
+    externalIo: false,
+    deterministic: false,
+    deterministicWhen:
+      'a clock is supplied by the caller, as the follow-up sweep does; ' +
+      'with no clock supplied it reads the time of day',
+    executionPaths: [
+      {
+        id: 'rules',
+        module: 'src/policy/citizenSilence.js',
+        entryPoint: 'assessCitizenSilence',
+        mode: 'sync',
+        externalIo: false,
+        default: true,
+        conditional: null,
+        deterministic: false,
+        deterministicWhen:
+          'a clock is supplied by the caller, as the follow-up sweep does; ' +
+          'with no clock supplied it reads the time of day',
+      },
+    ],
+    triggers: ['escalation-sweep'],
+    invokedFrom: ['src/agents/silenceFollowUp.js:167'],
   }),
 
   path({

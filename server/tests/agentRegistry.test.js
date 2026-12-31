@@ -463,6 +463,18 @@ describe('3F-2B: registry integrity', () => {
       },
       { now: FIXED_NOW },
     ],
+    // Explicit `now` once more, the qualified condition this entry records.
+    // A case owed an answer, asked long enough ago for a reminder to be due.
+    assessCitizenSilence: [
+      {
+        status: 'open',
+        priority: 'medium',
+        satisfied: false,
+        cycleStartedAt: '2026-01-01T00:00:00.000Z',
+        timeline: [],
+      },
+      { now: FIXED_NOW },
+    ],
     evaluatePolicy: [
       {
         actor: 'AI_SYSTEM',

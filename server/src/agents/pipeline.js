@@ -6,6 +6,8 @@ import { observeDuplicates } from '../duplicatePolicy.js'
 import { NOTIFY_PROVENANCE, notifyWithPolicy } from '../notifyPolicy.js'
 import { assessCaseBreachRisk, assessDepartmentDelay } from '../policy/riskModel.js'
 import { escalateOwnership, reconcileOwnershipNotices } from './ownershipEscalation.js'
+import { followUpOnSilence } from './silenceFollowUp.js'
+import { SILENCE_ACTIONS } from '../policy/citizenSilence.js'
 import { ESCALATION_TRIGGERS } from '../policy/ownershipLadder.js'
 import {
   addTimelineEvent,
@@ -17,6 +19,7 @@ import {
   getGrievanceTaluka,
   knownTalukaNames,
   listGrievances,
+  listSilentCases,
   nextSequence,
   recordAgentRun,
   saveAssessmentWithAudit,
@@ -1287,16 +1290,114 @@ function runEscalationSweepInner(now) {
     trace.end()
   }
 
+  // EXTENSION 05 RUNS WHATEVER THE ESCALATION PASS DID.
+  //
+  // The two are independent: one chases departments that have run out of
+  // time, the other chases citizens who have not replied. An earlier version
+  // put the silence pass inside the try below, which meant a single
+  // unreadable grievance in the escalation loop silently cancelled every
+  // reminder in the system for that minute - a failure in one feature
+  // disabling another, with nothing said about it.
+  //
+  // So the escalation error is CAUGHT AND HELD, the silence pass runs, and
+  // the original error is then rethrown unchanged so the sweep still fails
+  // exactly as loudly as it did before.
+  let sweepError = null
   try {
     sweep({ nowIso, now, lookups, escalated, trace, rootSpanId })
-    finishTrace(false)
-    return escalated
   } catch (error) {
+    sweepError = error
+  }
+
+  // Its own pass, not folded into the loop above, because it iterates a
+  // DIFFERENT set: the follow-up queue is an indexed query over cases whose
+  // latest answer event is unsatisfied, which on a healthy system is a handful
+  // of rows, while the escalation loop walks every open case.
+  //
+  // NEVER FATAL. A reminder failing must not stop escalation being reported.
+  try {
+    sweepSilentCitizens(nowIso, trace, rootSpanId)
+  } catch (error) {
+    console.warn(`[silence] follow-up pass failed: ${classifyError(error)}`)
+  }
+
+  if (sweepError) {
     // Escalation is the safety net of the whole system. The trace is closed so
     // the failure is visible, and the error is rethrown unchanged.
     finishTrace(true)
-    throw error
+    throw sweepError
   }
+
+  finishTrace(false)
+  return escalated
+}
+
+/**
+ * Chase, or hand over, every case whose citizen has gone quiet (extension 05).
+ *
+ * THE QUEUE IS THE SCOPE. listSilentCases returns open cases whose LATEST
+ * answer event is unsatisfied, ordered oldest-asked first, so this pass does
+ * not touch a case that has answered or one that is finished.
+ *
+ * PER-CASE FAILURE IS CONTAINED. One case that cannot be written must not
+ * stop the rest being chased, and nothing here may throw into the escalation
+ * sweep that calls it.
+ *
+ * NOTHING IN THIS PASS CLOSES, RESOLVES OR DOWNGRADES ANYTHING. See the header
+ * of agents/silenceFollowUp.js - silence is not agreement, and the only
+ * grievance column written anywhere in it is updated_at.
+ *
+ * @returns {{reminded: number, flagged: number}}
+ */
+export function sweepSilentCitizens(nowIso, trace = null, parentSpanId = null) {
+  const result = { reminded: 0, flagged: 0, examined: 0 }
+  const startedAt = Date.now()
+
+  for (const row of listSilentCases()) {
+    result.examined += 1
+    try {
+      // The queue returns identifiers only; followUpOnSilence loads the case
+      // and its answer history, which is what the decision actually needs.
+      const outcome = followUpOnSilence({ grievanceId: row.id }, {}, { now: nowIso })
+      if (!outcome.applied) continue
+      if (outcome.action === SILENCE_ACTIONS.REMIND) result.reminded += 1
+      if (outcome.action === SILENCE_ACTIONS.HUMAN_REVIEW) result.flagged += 1
+    } catch (error) {
+      console.warn(`[silence] ${row.id} not followed up: ${classifyError(error)}`)
+    }
+  }
+
+  // ONE SPAN, AND ONLY WHEN SOMETHING HAPPENED.
+  //
+  // The same rule the escalation root follows: this runs every sixty seconds,
+  // so recording a span unconditionally would publish ~1440 empty traces a day
+  // and bury the ones that matter.
+  //
+  // IT CARRIES NO REFERENCE NUMBER AND NO COUNT. One pass covers many
+  // citizens, and identity hiding is a per-TRACE flag, so a single span cannot
+  // hide one case's id and show another's - which is why the escalation sweep
+  // puts no ids on its own per-case spans either. The stage is the only
+  // attribute, and it is already on the allowlist. What a reader gets is
+  // "the silence pass ran inside this sweep", which is the reconstruction that
+  // was missing, with nothing about any individual complainant.
+  if (trace && (result.reminded > 0 || result.flagged > 0)) {
+    try {
+      trace.record({
+        name: 'silence-follow-up',
+        type: 'span',
+        spanId: trace.reserveSpanId(),
+        parentSpanId,
+        startMs: startedAt,
+        endMs: Date.now(),
+        attributes: { pipelineStage: 'ESCALATION_SWEEP' },
+        failed: false,
+      })
+    } catch (error) {
+      console.warn(`[silence] span not recorded: ${classifyError(error)}`)
+    }
+  }
+
+  return result
 }
 
 /** The timeline action that records a pre-emptive alert, and makes it idempotent. */

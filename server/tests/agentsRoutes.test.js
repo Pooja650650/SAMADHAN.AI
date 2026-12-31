@@ -210,6 +210,10 @@ describe('agents routes: roster', () => {
           'routing',
           'escalation',
           'ownership-ladder',
+          // 'citizen-follow-up' sits beside the ladder on purpose: the two
+          // are what happens when nothing happens - one when the department
+          // goes quiet, one when the citizen does.
+          'citizen-follow-up',
           'resolution',
           'policy-gate',
           'insights',
