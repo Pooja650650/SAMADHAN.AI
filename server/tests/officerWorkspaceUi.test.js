@@ -150,8 +150,15 @@ describe('officer queue: View case', () => {
     const calls = apiCalls(drawer)
     assert.deepEqual(
       calls,
-      ['api.decideDuplicate', 'api.decideProposal', 'api.getProposal', 'api.listDuplicateDecisionsFor'],
-      'the drawer may call only the existing officer endpoints',
+      [
+        'api.decideDuplicate',
+        'api.decideIntake',
+        'api.decideProposal',
+        'api.getIntakeDecision',
+        'api.getProposal',
+        'api.listDuplicateDecisionsFor',
+      ],
+      'the drawer may call only officer endpoints, and never one that returns the case itself',
     )
   })
 
@@ -438,7 +445,70 @@ describe('officer drawer: the drafted resolution', () => {
   })
 
   it('Escape belongs to the confirmation dialog while one is open', () => {
-    assert.match(code(drawer), /if \(pendingProposal \|\| pendingDuplicate \|\| busy\) return/)
+    // Every pending decision on the drawer must be named here. A dialog that
+    // is open on top of the drawer owns Escape; one that was forgotten would
+    // be dismissed along with the drawer underneath it.
+    assert.match(
+      code(drawer),
+      /if \(pendingProposal \|\| pendingDuplicate \|\| pendingIntake \|\| busy\) return/,
+    )
+  })
+})
+
+// ===========================================================================
+// Accepting a complaint, and handing one back
+// ===========================================================================
+
+describe('officer drawer: is this complaint for your department?', () => {
+  it('it asks the officer intake endpoint, and the case row supplies the status', () => {
+    assert.match(joined(drawer), /api\.getIntakeDecision\(grievanceId\)/)
+    assert.match(code(drawer), /caseStatus=\{caseRow\.status\}/)
+  })
+
+  it('NEITHER BUTTON DECIDES ANYTHING: both go through the confirmation', () => {
+    const source = code(drawer)
+    assert.match(source, /onClick=\{\(\) => onDecide\(\{ decision: 'ACCEPTED' \}\)\}/)
+    // Returning opens a form first, so the reason is written before the
+    // dialog; the submit handler is what sets the pending decision.
+    assert.match(source, /onDecide\(\{ decision: 'REJECTED', reason: reason\.trim\(\) \}\)/)
+    assert.match(joined(drawer), /async function confirmIntake\(\)[\s\S]{0,500}api\.decideIntake/)
+  })
+
+  it('A RETURN CANNOT BE SENT WITHOUT A REASON, and the browser says so first', () => {
+    assert.match(code(drawer), /disabled=\{reason\.trim\(\)\.length < MIN_RETURN_REASON\}/)
+    // The browser is not what enforces it - the server is - but an officer
+    // should not have to be refused to find that out.
+    assert.match(flat(drawer), /An administrator and the citizen both read this sentence/)
+  })
+
+  it('IT SAYS PLAINLY THAT RETURNING CLOSES NOTHING', () => {
+    // The one claim this panel must never get wrong. A department cannot
+    // dispose of a citizen's complaint, and an officer pressing a button
+    // labelled "not for this department" must know that before they press it.
+    const text = flat(drawer)
+    assert.match(text, /does <strong>not<\/strong> close or reject the complaint/)
+    assert.match(text, /stays open, keeps its reference number and its deadline/)
+    assert.match(text, /an administrator decides\s+where it goes next/)
+  })
+
+  it('the confirmation names the consequence and shows the reason back', () => {
+    const source = code(drawer)
+    assert.match(source, /open=\{pendingIntake !== null\}/)
+    assert.match(source, /detail=\{pendingIntake\?\.reason \?\? null\}/)
+    assert.match(flat(drawer), /Nothing is closed or rejected/)
+    assert.match(flat(drawer), /It is not resolved by this/)
+  })
+
+  it('an answer that was already given is reported, never asked again', () => {
+    assert.match(code(drawer), /if \(intake\?\.decided\)/)
+    assert.match(flat(drawer), /Your department returned this complaint to the administrator/)
+  })
+
+  it('and it has its own loading, failure and retry, like every other panel', () => {
+    const source = code(drawer)
+    assert.match(source, /Checking this complaint/)
+    assert.match(source, /This complaint could not be checked/)
+    assert.match(source, /const retry = \(\) => \{/)
   })
 })
 

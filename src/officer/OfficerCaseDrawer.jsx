@@ -3,6 +3,7 @@ import {
   AlarmClock,
   CalendarClock,
   CheckCircle2,
+  ClipboardCheck,
   Copy,
   FileText,
   ListChecks,
@@ -12,9 +13,11 @@ import {
   ShieldCheck,
   Sparkles,
   TriangleAlert,
+  Undo2,
   X,
 } from 'lucide-react'
 import ConfirmDialog from '../components/ConfirmDialog'
+import PanelBoundary from '../components/PanelBoundary'
 import PriorityBadge from '../components/PriorityBadge'
 import StatusBadge from '../components/StatusBadge'
 import { api } from '../api/client'
@@ -37,7 +40,9 @@ import './officerTasks.css'
 // Nothing here asks a second endpoint for them, because no endpoint an officer
 // may call returns them.
 //
-// THREE PANELS, THREE EXISTING ENDPOINTS, NO NEW ONES:
+// THE PANELS AND THE ENDPOINTS BEHIND THEM:
+//   accept / return      GET  /api/my-department/grievances/:id/intake-decision
+//                        POST /api/my-department/grievances/:id/intake-decision
 //   photographs          GET  /api/my-department/grievances/:id/evidence
 //   possible duplicates  GET  /api/duplicates/grievance/:id
 //                        POST /api/duplicates/:suggestionId/decision
@@ -68,6 +73,195 @@ function dueState(row) {
 function newRequestKey() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
   return `req-${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
+// --- is this complaint for this department? --------------------------------
+//
+// THE FIRST QUESTION ON THE CASE, SO IT IS THE FIRST PANEL. Everything below
+// it - the photographs, the duplicates, the drafted reply, the tasks - assumes
+// the department is going to work on this complaint. This panel is where that
+// assumption is actually answered.
+//
+// RETURNING IS NOT REJECTING THE COMPLAINT, AND THE PANEL SAYS SO RATHER THAN
+// LEAVING AN OFFICER TO GUESS. The case stays open, keeps its reference number
+// and keeps its deadline; an administrator is asked to re-route it. Only an
+// administrator can close a complaint, and nothing on this screen can.
+//
+// THE REASON IS TYPED BEFORE THE CONFIRMATION, NOT INSIDE IT. It is read by an
+// administrator and by the citizen, so it is written in the panel where there
+// is room for it, and the confirmation then shows it back with a plain
+// statement of who will receive it.
+
+const MIN_RETURN_REASON = 15
+
+function IntakePanel({ grievanceId, caseStatus, onDecide, announce }) {
+  const [state, setState] = useState('loading')
+  const [intake, setIntake] = useState(null)
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  // The return form is a disclosure, not a field that is always on screen: a
+  // textarea sitting open under a case invites a return nobody intended.
+  const [returning, setReturning] = useState(false)
+  const [reason, setReason] = useState('')
+
+  const load = useCallback(() => {
+    api
+      .getIntakeDecision(grievanceId)
+      .then((response) => {
+        setIntake(response ?? null)
+        setError('')
+        setState('ready')
+        // A decision has been recorded, so a half-typed return no longer
+        // belongs to anything. Cleared here rather than on the button, so it
+        // also clears when another tab or officer answered first.
+        if (!response?.pending) {
+          setReturning(false)
+          setReason('')
+        }
+      })
+      .catch((caught) => {
+        setIntake(null)
+        setError(caught?.message ?? 'This complaint could not be checked.')
+        setState('failed')
+      })
+  }, [grievanceId])
+
+  // Same shape as every other panel here: `announce` is bumped by the drawer
+  // after a successful decision, so the server is re-read rather than the
+  // screen guessing what the record now says.
+  useEffect(() => {
+    load()
+  }, [load, attempt, announce])
+
+  const retry = () => {
+    setError('')
+    setState('loading')
+    setAttempt((current) => current + 1)
+  }
+
+  if (state === 'loading') {
+    return (
+      <p className="evidence-hint" role="status" aria-live="polite">
+        <Loader2 size={13} className="spin" aria-hidden="true" /> Checking this complaint&hellip;
+      </p>
+    )
+  }
+  if (state === 'failed') {
+    return (
+      <div className="empty-state empty-state-error" role="alert">
+        <p>{error}</p>
+        <button type="button" className="btn btn-secondary" onClick={retry}>
+          <RefreshCw size={14} aria-hidden="true" /> Try again
+        </button>
+      </div>
+    )
+  }
+
+  // ALREADY ANSWERED. What was recorded, and when - never a button that would
+  // record it again.
+  if (intake?.decided) {
+    return (
+      <p className="evidence-hint" role="status">
+        <CheckCircle2 size={13} aria-hidden="true" />{' '}
+        {intake.decision === 'ACCEPTED'
+          ? 'Your department accepted this complaint'
+          : 'Your department returned this complaint to the administrator'}
+        {intake.decidedAt ? ` on ${formatDateTime(intake.decidedAt)}` : ''}.
+        {intake.decision === 'REJECTED'
+          ? ' The complaint is still open and keeps its reference number; an administrator decides where it goes next.'
+          : ''}
+      </p>
+    )
+  }
+
+  // NOT ANSWERED, AND NOT ASKABLE EITHER. The question belongs to a complaint
+  // that is waiting to be taken up; one that has moved on is not refused with
+  // a disabled button and no explanation.
+  if (!intake?.pending) {
+    return (
+      <p className="evidence-hint" role="status">
+        This complaint is {caseStatus === 'resolved' ? 'resolved' : `no longer waiting to be taken up (${caseStatus ?? 'unknown status'})`}
+        , so there is nothing to accept or return. Work on it continues in the panels below.
+      </p>
+    )
+  }
+
+  return (
+    <>
+      <p className="evidence-hint">
+        This complaint was routed to your department
+        {intake.askedAt ? ` on ${formatDateTime(intake.askedAt)}` : ''}. Accepting starts work on it
+        and tells the citizen. Returning it does <strong>not</strong> close or reject the complaint:
+        it stays open, keeps its reference number and its deadline, and an administrator decides
+        where it goes next.
+      </p>
+
+      <div className="officer-case-actions">
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => onDecide({ decision: 'ACCEPTED' })}
+        >
+          <CheckCircle2 size={14} aria-hidden="true" /> Accept &amp; start work
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => setReturning(true)}
+          aria-expanded={returning}
+          aria-controls={`intake-return-${grievanceId}`}
+        >
+          <Undo2 size={14} aria-hidden="true" /> Not for this department
+        </button>
+      </div>
+
+      {returning && (
+        <form
+          id={`intake-return-${grievanceId}`}
+          className="officer-intake-return"
+          onSubmit={(event) => {
+            event.preventDefault()
+            onDecide({ decision: 'REJECTED', reason: reason.trim() })
+          }}
+        >
+          <label className="officer-intake-label" htmlFor={`intake-reason-${grievanceId}`}>
+            Why is this not your department&rsquo;s to act on?
+          </label>
+          <textarea
+            id={`intake-reason-${grievanceId}`}
+            className="officer-intake-textarea"
+            rows={3}
+            maxLength={500}
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder="For example: this is a drainage blockage on a private plot, which the Sanitation department handles."
+          />
+          <p className="officer-intake-note">
+            An administrator and the citizen both read this sentence. The complaint stays open.
+          </p>
+          <div className="officer-case-actions">
+            <button
+              type="submit"
+              className="btn btn-danger"
+              disabled={reason.trim().length < MIN_RETURN_REASON}
+            >
+              Return to the administrator
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setReturning(false)
+                setReason('')
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </>
+  )
 }
 
 // --- possible duplicates ---------------------------------------------------
@@ -290,6 +484,7 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
   // The decision asked for but NOT yet confirmed. Nothing is sent from here.
   const [pendingProposal, setPendingProposal] = useState(null)
   const [pendingDuplicate, setPendingDuplicate] = useState(null)
+  const [pendingIntake, setPendingIntake] = useState(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
@@ -307,7 +502,7 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
     function onKeyDown(event) {
       if (event.key === 'Escape') {
         // A dialog is open on top of this one; it owns Escape.
-        if (pendingProposal || pendingDuplicate || busy) return
+        if (pendingProposal || pendingDuplicate || pendingIntake || busy) return
         onClose?.()
         return
       }
@@ -335,7 +530,7 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
       const returnTo = returnFocusRef.current
       returnTo?.focus?.()
     }
-  }, [caseRow, onClose, pendingProposal, pendingDuplicate, busy])
+  }, [caseRow, onClose, pendingProposal, pendingDuplicate, pendingIntake, busy])
 
   if (!caseRow) return null
 
@@ -353,6 +548,28 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
         decision === 'APPROVED'
           ? 'Approved. The case is resolved and the citizen has been sent the approved text.'
           : 'Rejected. The case stays open and the citizen was not contacted.',
+      )
+      setChanged((current) => current + 1)
+      // The queue behind the drawer now holds a stale status.
+      onCaseChanged?.()
+    } catch (caught) {
+      setFailure(caught?.message ?? 'The decision could not be recorded.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function confirmIntake() {
+    const target = pendingIntake
+    setPendingIntake(null)
+    setBusy(true)
+    setFailure('')
+    try {
+      await api.decideIntake(caseRow.id, target.decision, target.reason ?? '')
+      setNotice(
+        target.decision === 'ACCEPTED'
+          ? 'Accepted. The complaint is now in progress and the citizen has been told work has started.'
+          : 'Returned to the administrator. The complaint is still open, keeps its reference number, and the citizen has been told it is being re-checked.',
       )
       setChanged((current) => current + 1)
       // The queue behind the drawer now holds a stale status.
@@ -476,17 +693,44 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
             examined - and it never quotes the text that matched, which is in
             the complaint where it belongs and can be read in context.
           */}
-          <OfficerSecurityNotice grievanceId={caseRow.id} announce={changed} />
+          <PanelBoundary label="The security note">
+            <OfficerSecurityNotice grievanceId={caseRow.id} announce={changed} />
+          </PanelBoundary>
 
           {/* Extension 07. Renders nothing at all for a case that has never
               escalated, which is almost all of them. */}
-          <OfficerEscalationPanel grievanceId={caseRow.id} announce={changed} />
+          <PanelBoundary label="The escalation history">
+            <OfficerEscalationPanel grievanceId={caseRow.id} announce={changed} />
+          </PanelBoundary>
+
+          {/*
+            THE FIRST QUESTION, AND THEREFORE THE FIRST PANEL. Every panel
+            below this one assumes the department is going to act on the
+            complaint; this is where that is actually decided. It sits under
+            the security and escalation notices because those change how the
+            case should be read before it is answered.
+          */}
+          <section className="officer-case-section" aria-label="Accept or return this complaint">
+            <h3>
+              <ClipboardCheck size={14} aria-hidden="true" /> Is this complaint for your department?
+            </h3>
+            <PanelBoundary label="The accept-or-return panel">
+              <IntakePanel
+                grievanceId={caseRow.id}
+                caseStatus={caseRow.status}
+                announce={changed}
+                onDecide={setPendingIntake}
+              />
+            </PanelBoundary>
+          </section>
 
           <section className="officer-case-section" aria-label="Photographs">
             <h3>
               <ShieldCheck size={14} aria-hidden="true" /> Photographs from the citizen
             </h3>
-            <OfficerEvidencePanel grievanceId={caseRow.id} />
+            <PanelBoundary label="The photographs">
+              <OfficerEvidencePanel grievanceId={caseRow.id} />
+            </PanelBoundary>
           </section>
 
           <section className="officer-case-section" aria-label="Possible duplicates">
@@ -497,22 +741,26 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
               Deciding records a judgement. Nothing is merged, nothing is closed, and both
               reference numbers are kept.
             </p>
-            <DuplicatePanel
-              grievanceId={caseRow.id}
-              announce={changed}
-              onDecide={setPendingDuplicate}
-            />
+            <PanelBoundary label="Possible duplicates">
+              <DuplicatePanel
+                grievanceId={caseRow.id}
+                announce={changed}
+                onDecide={setPendingDuplicate}
+              />
+            </PanelBoundary>
           </section>
 
           <section className="officer-case-section" aria-label="Drafted resolution">
             <h3>
               <FileText size={14} aria-hidden="true" /> Drafted resolution
             </h3>
-            <ProposalPanel
-              grievanceId={caseRow.id}
-              announce={changed}
-              onDecide={setPendingProposal}
-            />
+            <PanelBoundary label="The drafted resolution">
+              <ProposalPanel
+                grievanceId={caseRow.id}
+                announce={changed}
+                onDecide={setPendingProposal}
+              />
+            </PanelBoundary>
           </section>
 
           {/*
@@ -526,16 +774,18 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
             <h3>
               <ListChecks size={14} aria-hidden="true" /> Linked tasks
             </h3>
-            <OfficerTaskPanel
-              grievanceId={caseRow.id}
-              announce={changed}
-              onChange={() => {
-                setChanged((current) => current + 1)
-                // Completing a task can make the case closable, so the queue
-                // behind the drawer now holds a stale view of it.
-                onCaseChanged?.()
-              }}
-            />
+            <PanelBoundary label="The linked tasks">
+              <OfficerTaskPanel
+                grievanceId={caseRow.id}
+                announce={changed}
+                onChange={() => {
+                  setChanged((current) => current + 1)
+                  // Completing a task can make the case closable, so the queue
+                  // behind the drawer now holds a stale view of it.
+                  onCaseChanged?.()
+                }}
+              />
+            </PanelBoundary>
           </section>
 
           {/*
@@ -549,16 +799,18 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
             <h3>
               <ScanSearch size={14} aria-hidden="true" /> Field verification
             </h3>
-            <OfficerVerificationPanel
-              grievanceId={caseRow.id}
-              announce={changed}
-              onChange={() => {
-                setChanged((current) => current + 1)
-                // Attaching evidence changes what the queue behind the drawer
-                // would show for this case.
-                onCaseChanged?.()
-              }}
-            />
+            <PanelBoundary label="Field verification">
+              <OfficerVerificationPanel
+                grievanceId={caseRow.id}
+                announce={changed}
+                onChange={() => {
+                  setChanged((current) => current + 1)
+                  // Attaching evidence changes what the queue behind the drawer
+                  // would show for this case.
+                  onCaseChanged?.()
+                }}
+              />
+            </PanelBoundary>
           </section>
 
           <p className="officer-case-note">
@@ -568,6 +820,37 @@ export default function OfficerCaseDrawer({ caseRow, onClose, onCaseChanged }) {
           </p>
         </div>
       </aside>
+
+      {/*
+        ACCEPTING AND RETURNING ARE BOTH CONFIRMED, AND FOR DIFFERENT REASONS.
+        Accepting tells the citizen work has started, which is a promise made
+        in the department's name. Returning sends an officer's written reason
+        to an administrator AND to the citizen, and the reason is shown back
+        inside the dialog so it is read once more before it goes.
+
+        THE DIALOG IS ALSO WHERE THE LIMIT IS STATED: a return closes nothing.
+      */}
+      <ConfirmDialog
+        open={pendingIntake !== null}
+        busy={busy}
+        title={
+          pendingIntake?.decision === 'ACCEPTED'
+            ? `Accept ${caseRow.id} and start work?`
+            : `Return ${caseRow.id} to the administrator?`
+        }
+        consequence={
+          pendingIntake?.decision === 'ACCEPTED'
+            ? 'The complaint moves to In progress and the citizen is told your department has taken it up. It is not resolved by this.'
+            : 'The complaint stays open, keeps its reference number and keeps its deadline. Nothing is closed or rejected. An administrator is asked to re-route it, and both they and the citizen are sent the reason below.'
+        }
+        detail={pendingIntake?.reason ?? null}
+        confirmLabel={
+          pendingIntake?.decision === 'ACCEPTED' ? 'Accept & start work' : 'Return to administrator'
+        }
+        tone={pendingIntake?.decision === 'ACCEPTED' ? 'primary' : 'danger'}
+        onCancel={() => setPendingIntake(null)}
+        onConfirm={confirmIntake}
+      />
 
       {/*
         THE CONSEQUENCE IS NAMED BEFORE ANYTHING HAPPENS, and the text that

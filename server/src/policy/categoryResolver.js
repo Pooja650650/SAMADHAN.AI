@@ -629,12 +629,47 @@ const FUNCTION_WORDS = new Set([
   'now', 'again', 'because', 'every', 'some', 'any', 'all',
 ])
 
+/**
+ * Spellings the master and ordinary speech use for the SAME civic object.
+ *
+ * WHY THIS IS A LIST AND NOT A STEMMER. The plural rule above already covers
+ * the only regular variation that matters here - 'potholes' and 'pothole' both
+ * reduce to `pothole`, so C001 is found either way. What it cannot reach is a
+ * DERIVATIONAL difference: the master row C008 is named 'Blocked drainage',
+ * and a citizen writes "the drain is blocked". `drainage` and `drain` share no
+ * suffix rule, so the two scored as unrelated words, the row matched on
+ * `blocked` alone, and MIN_KEYWORD_TOKENS correctly refused a one-token match.
+ * The complaint reached no category and therefore no department.
+ *
+ * A general stemmer would fix that case and silently change every other one.
+ * Porter stemming maps 'housing' to 'hous' and 'operating' to 'oper', and the
+ * scoring here is rarity-weighted against a thirty-row master, so a single
+ * over-aggressive conflation moves complaints between departments with no
+ * symptom until someone reads the queue. This list is therefore EXACTLY the
+ * variants observed to break a real complaint, and nothing else.
+ *
+ * ADDING AN ENTRY IS A CLASSIFICATION CHANGE. Each one needs a regression test
+ * naming the official row it is meant to reach, and a control proving it does
+ * not pull in an unrelated row.
+ *
+ * Applied to BOTH sides of the comparison, because stemOf is the single
+ * tokenising path for the master phrase and the citizen's text alike - so the
+ * two cannot drift into spelling the same object differently.
+ */
+const STEM_ALIASES = new Map([
+  // C008 'Drainage and Flooding / Blocked drainage' <- "the drain is blocked"
+  ['drainage', 'drain'],
+])
+
 /** A single word reduced to its scoring form, or null when it cannot score. */
 function stemOf(word) {
   if (word.length < MIN_TOKEN_LENGTH) return null
   if (FUNCTION_WORDS.has(word)) return null
   if (NON_DISCRIMINATING.has(word)) return null
-  const stem = word.length > MIN_TOKEN_LENGTH && word.endsWith('s') ? word.slice(0, -1) : word
+  const plural = word.length > MIN_TOKEN_LENGTH && word.endsWith('s') ? word.slice(0, -1) : word
+  // AFTER the plural rule, so 'drainages' and 'drainage' arrive at the same
+  // canonical form rather than only the singular being aliased.
+  const stem = STEM_ALIASES.get(plural) ?? plural
   // The singular form may itself be filler: 'services' -> 'service'.
   return NON_DISCRIMINATING.has(stem) ? null : stem
 }

@@ -1,0 +1,77 @@
+{
+  "_note": "Synthetic demonstration accounts. Every name is invented; every address uses the reserved .invalid TLD and can never resolve. No password is recorded here - create accounts through the registration form and choose your own.",
+  "citizens": [
+    {
+      "id": "DEMO-CIT-001",
+      "name": "Asha Kulkarni",
+      "email": "asha.kulkarni@example.invalid",
+      "phone": "+91 00000 00001",
+      "preferredLanguage": "mr",
+      "ward": "Ward 4, Nanded",
+      "usedFor": "Single-category complaints and the Marathi chat intake path"
+    },
+    {
+      "id": "DEMO-CIT-002",
+      "name": "Imran Shaikh",
+      "email": "imran.shaikh@example.invalid",
+      "phone": "+91 00000 00002",
+      "preferredLanguage": "hi",
+      "ward": "Ward 7, Nanded",
+      "usedFor": "Multi-category complaints; the primary multi-department demonstration"
+    },
+    {
+      "id": "DEMO-CIT-003",
+      "name": "Rekha Pawar",
+      "email": "rekha.pawar@example.invalid",
+      "phone": "+91 00000 00003",
+      "preferredLanguage": "en",
+      "ward": "Ward 2, Nanded",
+      "usedFor": "Evidence upload and the before/after verification flow"
+    },
+    {
+      "id": "DEMO-CIT-004",
+      "name": "Sandeep More",
+      "email": "sandeep.more@example.invalid",
+      "phone": "+91 00000 00004",
+      "preferredLanguage": "en",
+      "ward": "Ward 9, Nanded",
+      "usedFor": "The silence follow-up path - files a complaint, then never answers the question it asks"
+    }
+  ],
+  "officers": [
+    {
+      "id": "DEMO-OFF-001",
+      "name": "Officer D021",
+      "email": "officer.roads@example.invalid",
+      "role": "officer",
+      "departmentId": "D021",
+      "departmentName": "Road Inspection Cell",
+      "usedFor": "Owns C001 road work; the department that holds the parent complaint in the multi-issue demo"
+    },
+    {
+      "id": "DEMO-OFF-002",
+      "name": "Officer D022",
+      "email": "officer.water@example.invalid",
+      "role": "officer",
+      "departmentId": "D022",
+      "departmentName": "Water Operations Cell",
+      "usedFor": "Owns C003 pipeline work; holds a task on a complaint routed to D021 - the cross-department visibility case"
+    },
+    {
+      "id": "DEMO-OFF-003",
+      "name": "Officer D005",
+      "email": "officer.power@example.invalid",
+      "role": "officer",
+      "departmentId": "D005",
+      "departmentName": "Electricity Distribution Department",
+      "usedFor": "Holds neither the complaint nor any of its tasks - the department that must be refused"
+    }
+  ],
+  "admin": {
+    "id": "DEMO-ADM-001",
+    "name": "Samadhan Administrator",
+    "email": "admin@example.invalid",
+    "role": "admin",
+    "note": "The real administrator account is seeded from ADMIN_EMAIL and ADMIN_PASSWORD at boot. Those values are never committed; see 06_Setup_Instructions/Environment_Configuration.md."
+  }
+}

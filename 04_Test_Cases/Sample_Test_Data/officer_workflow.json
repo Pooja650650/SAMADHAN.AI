@@ -1,0 +1,89 @@
+{
+  "_note": "A worked officer sequence against complaint DEMO-MC-001 (two problems, two departments). Each step names the surface an officer uses and what the server does or refuses. Synthetic throughout.",
+  "scenario": "A complaint reporting a pothole and a burst pipe is split across Road Inspection (D021) and Water Operations (D022). The parent complaint is routed to D021.",
+  "steps": [
+    {
+      "step": 1,
+      "actor": "DEMO-OFF-001 (D021, holds the complaint)",
+      "action": "Opens the case drawer",
+      "surface": "GET /api/my-department/grievances/:id/tasks",
+      "sees": "Both issues in full, both tasks, and the dependency state",
+      "why": "The complaint is routed to their department"
+    },
+    {
+      "step": 2,
+      "actor": "DEMO-OFF-002 (D022, holds only the water task)",
+      "action": "Opens the same case drawer",
+      "surface": "GET /api/my-department/grievances/:id/tasks",
+      "sees": "Their own water issue in full; the road issue as department, state and deadline only, marked withheld: OTHER_DEPARTMENT",
+      "why": "Holding one task entitles them to understand why their task waits - not to read another department's part of a citizen's complaint"
+    },
+    {
+      "step": 3,
+      "actor": "DEMO-OFF-003 (D005, holds nothing)",
+      "action": "Attempts the same request",
+      "surface": "GET /api/my-department/grievances/:id/tasks",
+      "sees": "403 - This complaint belongs to another department.",
+      "why": "Neither the complaint nor any of its tasks is theirs"
+    },
+    {
+      "step": 4,
+      "actor": "DEMO-OFF-002",
+      "action": "Claims the water task",
+      "surface": "POST /api/my-department/tasks/:taskId/claim",
+      "result": "Task moves to in_progress with their user id as owner; a CREATED/CLAIMED event is appended",
+      "note": "Two officers claiming at once: exactly one wins - the guard is a conditional UPDATE, not a read-then-write"
+    },
+    {
+      "step": 5,
+      "actor": "DEMO-CIT-002 (citizen)",
+      "action": "Uploads a 'before' photograph",
+      "surface": "POST /api/my/grievances/:id/evidence",
+      "result": "Stored with a SHA-256 hash; a reused hash is detected",
+      "note": "On a sensitive category this evidence would be withheld from officers entirely"
+    },
+    {
+      "step": 6,
+      "actor": "DEMO-OFF-002",
+      "action": "Records a before/after verification",
+      "surface": "POST /api/my-department/verification",
+      "result": "Outcome is MATCHED, SUSPICIOUS or UNCERTAIN - never a silent pass"
+    },
+    {
+      "step": 7,
+      "actor": "System (Resolution Agent)",
+      "action": "Drafts a citizen-facing reply",
+      "result": "A proposal plus an audit row. Status is NOT changed.",
+      "humanGate": "An officer must approve or reject. Without a model configured the draft is refused at rule G6 and the refusal is audited."
+    },
+    {
+      "step": 8,
+      "actor": "DEMO-OFF-001",
+      "action": "Approves the drafted resolution",
+      "surface": "POST /api/proposals/:id/approve",
+      "result": "The reply reaches the citizen and the approval is recorded against the officer"
+    },
+    {
+      "step": 9,
+      "actor": "System (sweep, 60s)",
+      "action": "The water task misses its own deadline",
+      "result": "That task alone climbs to SUPERVISOR; an append-only escalation row is written; D022 officers are notified",
+      "note": "The road task does not move. The parent complaint's status, owner and deadline are untouched. The task's original due_at is never overwritten - the new owner's window goes in owner_due_at."
+    },
+    {
+      "step": 10,
+      "actor": "DEMO-OFF-001",
+      "action": "Sets aside a part of the complaint that cannot be acted on",
+      "surface": "POST /api/my-department/issues/:issueId/review  { decision: 'REJECT', note: '...' }",
+      "result": "Refused with 400 REASON_REQUIRED if no reason is given. With a reason: the issue is REJECTED, the officer's id and reason are stored, and a timeline event is written for the citizen.",
+      "note": "A later re-run of the router will NOT resurrect it."
+    }
+  ],
+  "_refusalsToDemonstrate": [
+    { "attempt": "An officer of another department claims a task", "result": "403" },
+    { "attempt": "An admin writes to a task", "result": "404/403 - there is no admin write path for departmental work" },
+    { "attempt": "A citizen calls any task route", "result": "403 - no task route is mounted under /api/my" },
+    { "attempt": "Starting a blocked task", "result": "409 - its prerequisite is not done" },
+    { "attempt": "Creating a task that closes a dependency loop", "result": "Refused, with the path that would have closed it" }
+  ]
+}

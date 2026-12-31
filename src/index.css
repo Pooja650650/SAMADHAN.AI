@@ -6197,6 +6197,53 @@ tr[tabindex]:focus-visible {
   margin-top: 12px;
 }
 
+/* --- returning a complaint to the administrator -------------------------- */
+.officer-intake-return {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 13px;
+  margin-top: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.officer-intake-label {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.officer-intake-textarea {
+  width: 100%;
+  padding: 9px 11px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  resize: vertical;
+}
+
+.officer-intake-textarea:focus-visible {
+  border-color: var(--primary);
+  outline: 2px solid var(--primary-soft);
+  outline-offset: 1px;
+}
+
+.officer-intake-note {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.officer-intake-return .officer-case-actions {
+  margin-top: 4px;
+}
+
 /* AI output is marked as AI output wherever it appears. */
 .officer-ai-label {
   display: flex;

@@ -17,7 +17,6 @@ import {
 import PageHeader from '../components/PageHeader'
 import { api } from '../api/client'
 import AnswerQuestions from './AnswerQuestions'
-import CategoryPicker from './CategoryPicker'
 import { needsMoreDetail, validityKeyForCode } from './submissionErrors'
 import { dateText } from '../i18n/relative.js'
 import { useLang } from '../i18n/useLang'
@@ -265,14 +264,17 @@ export default function UserNewComplaint() {
     // send, and the button that calls this is not shown.
     if (!kind) return
 
-    // AND NEITHER IS THE OFFICIAL CATEGORY. A main category whose name covers
-    // several master rows is not a choice yet, and submitting it would put the
-    // complaint back in exactly the state this change exists to fix: stored
-    // with no category, and no questions asked.
-    if (!categoryId) {
-      setError(t('form.category.chooseSub'))
-      return
-    }
+    // THE OFFICIAL CATEGORY IS NO LONGER ASKED ON THE REVIEW SCREEN, so there
+    // is nothing here to block on. `categoryId` is still declared, still sent
+    // in the payload below, and is simply null unless something else sets it.
+    //
+    // THE SERVER FALLBACK IS WHAT RESOLVES IT NOW. routes/my.js records that
+    // "a client that sends no categoryId gets the behaviour it always had":
+    // the free-text `category` goes to the resolver's conservative keyword
+    // tier. An unambiguous name resolves; a broad one such as 'Water Supply',
+    // which covers three master rows, is refused as ambiguous and the
+    // complaint is stored with category_id NULL - exactly as it behaved before
+    // the picker existed.
     setError('')
     setNeedsDetail(false)
     setSubmitting(true)
@@ -538,25 +540,6 @@ export default function UserNewComplaint() {
             )}
           </dl>
 
-          {/*
-            THE OFFICIAL CATEGORY, IN AT MOST TWO STEPS.
-
-            The broad kind above is what the classifier worked out from the
-            words; this is the exact master row the complaint is filed under,
-            and it is what lets the active policy ask its questions. The second
-            step appears ONLY when the chosen name covers more than one
-            official row - seventeen of the sixty do - so an unambiguous choice
-            is never turned into a pointless extra question.
-
-            The list comes from the server, never from a list in this app.
-          */}
-          <section className="form-section" aria-label={t('form.category.mainLabel')}>
-            <CategoryPicker
-              categoryId={categoryId}
-              onChange={setCategoryId}
-              disabled={submitting}
-            />
-          </section>
 
           {/* THE SERVER COULD NOT TELL, so the citizen is asked - in words, with
               no choice made for them. Only the kinds the server accepts are

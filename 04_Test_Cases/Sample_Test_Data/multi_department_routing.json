@@ -1,0 +1,69 @@
+{
+  "_note": "The routing table a reviewer can check by hand. Every row was read from hackfusion-data/HackFusion_Policy_Updates/V4/grievance_category_master.csv and department_directory.csv. The application never hardcodes any of it.",
+  "_escalationHoursFormat": "supervisorHours|seniorHours - the window each rung gets after the one below it misses its deadline",
+  "routing": [
+    {
+      "phrase": "Potholes damaged roads on the main street",
+      "categoryId": "C001",
+      "category": "Roads and Infrastructure",
+      "subcategory": "Potholes / damaged roads",
+      "departmentId": "D021",
+      "department": "Road Inspection Cell",
+      "slaDays": 3,
+      "sensitive": false,
+      "escalationHours": "12|6"
+    },
+    {
+      "phrase": "Footpath sidewalk damage near school",
+      "categoryId": "C002",
+      "category": "Roads and Infrastructure",
+      "subcategory": "Footpath / sidewalk damage",
+      "departmentId": "D001",
+      "department": "Public Works Department",
+      "slaDays": 7,
+      "sensitive": false,
+      "escalationHours": "48|24"
+    },
+    {
+      "phrase": "Water pipeline leakage near the market",
+      "categoryId": "C003",
+      "category": "Water Supply",
+      "subcategory": "Pipeline leakage",
+      "departmentId": "D022",
+      "department": "Water Operations Cell",
+      "slaDays": 1,
+      "sensitive": false,
+      "escalationHours": "12|6"
+    },
+    {
+      "phrase": "Streetlight not working at night",
+      "categoryId": "C009",
+      "category": "Street Lighting and Electricity",
+      "subcategory": "Streetlight not working",
+      "departmentId": "D005",
+      "department": "Electricity Distribution Department",
+      "slaDays": 2,
+      "sensitive": false,
+      "escalationHours": "48|24"
+    }
+  ],
+  "_refusals": [
+    {
+      "phrase": "Water Supply",
+      "result": "NO CATEGORY",
+      "why": "The V4 master carries three Water Supply rows (C003, C004, C005) with three different deadlines. A broad label cannot choose between them, so the resolver refuses as ambiguous rather than picking one."
+    },
+    {
+      "phrase": "There is some civic trouble near my home",
+      "result": "NO CATEGORY",
+      "why": "No distinctive vocabulary from any master row. The resolver needs at least two distinctive tokens and a 1.5x margin over the runner-up."
+    }
+  ],
+  "_resolverRules": {
+    "minimumDistinctiveTokens": 2,
+    "marginOverRunnerUp": "1.5x",
+    "onAmbiguity": "return null - the complaint is stored with no category and goes to human review",
+    "exactMatchAllowed": false,
+    "whyNoExactMatch": "Free text from a request body is untrusted; allowing an exact match would let a caller choose a deliberately benign policy row for a case that is not benign."
+  }
+}

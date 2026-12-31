@@ -1,19 +1,33 @@
 import { Router } from 'express'
 import {
+  addTimelineEvent,
   countGrievancesMatching,
   getEvidence,
   getGrievance,
   getGrievanceDepartmentId,
   getTask,
+  listAdminIds,
   listEvidence,
   listGrievances,
+  updateGrievance,
 } from '../repository.js'
 import { receiveEvidence, sendEvidenceFile, toPublicEvidence } from '../evidence/service.js'
 import { HttpError } from '../errors.js'
-import { PRIORITY_VALUES, STATUS_VALUES } from '../constants.js'
+import { PRIORITY_VALUES, STATUS_LABELS, STATUS_VALUES } from '../constants.js'
+import { NOTIFY_PROVENANCE, notifyUsers, notifyWithPolicy } from '../notifyPolicy.js'
 import { evidenceRelease } from '../policy/evidenceRelease.js'
+import {
+  DECISION_ACTIONS,
+  INTAKE_DECISIONS,
+  INTAKE_DECISION_VALUES,
+  MAX_RETURN_REASON,
+  MIN_RETURN_REASON,
+  OFFICER_ACTOR,
+  deriveIntakeDecision,
+} from '../policy/intakeDecision.js'
 import { currentLevel, ladderDeadline, ladderMoves } from '../policy/ownershipLadder.js'
 import { securityReviewFor } from '../policy/securityEvents.js'
+import { clean } from '../validation.js'
 
 // ---------------------------------------------------------------------------
 // THE OFFICER'S OWN DEPARTMENT CASE LIST.
@@ -396,6 +410,224 @@ myDepartmentRouter.get('/grievances/:id/escalations', (req, res) => {
         currentLevel(grievance.timeline) === 'HUMAN_INTERVENTION'
           ? 'This case has passed every automatic level and is waiting on a person. No further escalation will happen on its own.'
           : null,
+    },
+  })
+})
+
+// ---------------------------------------------------------------------------
+// THE DEPARTMENT'S ANSWER TO THE ROUTING: accept the case, or hand it back.
+//
+// WHY THIS HAD TO EXIST. A complaint landed in this department's queue because
+// the Routing Agent put it there, and the department had no way to answer
+// that. An officer could decide a drafted resolution and a duplicate
+// suggestion; they could not take the case up, and they could not say "this
+// is not ours" when the routing was wrong. A misrouted case therefore sat at
+// Open, visible to the one department that could not act on it, while its SLA
+// clock ran against the citizen.
+//
+// WHAT EACH ANSWER DOES, IN FULL:
+//
+//   ACCEPTED  status Open -> In progress, and the citizen is told that their
+//             complaint has been taken up. Nothing is resolved and nothing is
+//             promised beyond "work has started", which is the only thing an
+//             acceptance actually establishes.
+//
+//   REJECTED  NOTHING IS CLOSED, DELETED OR MARKED INVALID. The case keeps its
+//             status, its reference number and its deadline; what changes is
+//             that the administrators are told the department will not act on
+//             it and why, and the citizen is told their complaint is being
+//             re-checked and is still open. A department cannot dispose of a
+//             citizen's complaint - see policy/rules.js, which states that
+//             rejecting a complaint is not an outcome this system produces -
+//             so the strongest thing an officer can do here is hand it back to
+//             somebody who can re-route it.
+//
+// A RETURN MUST SAY WHY, AND THE REASON IS NOT OPTIONAL. An administrator
+// receiving "not ours" with no explanation has to re-triage from scratch, and
+// the citizen receiving it has been told nothing at all. The minimum length is
+// enforced on the server, so a browser cannot wave it through.
+//
+// SCOPED EXACTLY LIKE EVERY OTHER CASE ROUTE HERE. departmentGrievanceId
+// re-establishes ownership from the database on every request, so knowing an
+// identifier is never enough, and the department recorded in the note is the
+// one from the SESSION - never from the body.
+//
+// THE DECISION IS A TIMELINE EVENT, NOT A COLUMN. policy/intakeDecision.js
+// derives the current answer from the append-only trail, for the reason
+// policy/proposalState.js gives: a stored flag can be quietly rewritten and a
+// recorded event cannot.
+//
+// WHICH OFFICER DECIDED IS RECORDED IN THE NOTE, AND THAT IS A PARTIAL
+// IDENTITY. timeline_events has no identity column; routes/proposals.js
+// documents the same limitation for the same reason. The note is free text and
+// therefore not queryable, and a durable fix needs a schema change that is out
+// of scope here.
+// ---------------------------------------------------------------------------
+
+/** The derived state, computed from the stored timeline on every read. */
+function intakeStateFor(grievance) {
+  return deriveIntakeDecision({ timeline: grievance.timeline, status: grievance.status })
+}
+
+// GET /api/my-department/grievances/:id/intake-decision
+//
+// READ-ONLY. Opening a case asks this question and records nothing, so an
+// officer may look as often as they like without leaving a decision behind.
+myDepartmentRouter.get('/grievances/:id/intake-decision', (req, res) => {
+  const grievanceId = departmentGrievanceId(req, req.params.id)
+  const grievance = getGrievance(grievanceId)
+  if (!grievance) throw new HttpError(404, 'Complaint not found.')
+
+  res.json({
+    data: {
+      grievanceId,
+      status: grievance.status,
+      ...intakeStateFor(grievance),
+    },
+  })
+})
+
+// POST /api/my-department/grievances/:id/intake-decision
+myDepartmentRouter.post('/grievances/:id/intake-decision', (req, res) => {
+  const departmentId = ownDepartment(req)
+  const grievanceId = departmentGrievanceId(req, req.params.id)
+  const grievance = getGrievance(grievanceId)
+  if (!grievance) throw new HttpError(404, 'Complaint not found.')
+
+  const decision = clean(req.body?.decision, 16).toUpperCase()
+  if (!INTAKE_DECISION_VALUES.includes(decision)) {
+    throw new HttpError(400, 'Decision must be ACCEPTED or REJECTED.', {
+      code: 'INTAKE_DECISION_INVALID',
+      field: 'decision',
+    })
+  }
+
+  // RE-AUTHORISED AGAINST THE RECORD, NEVER AGAINST THE SCREEN. The browser
+  // decides which buttons to draw; this decides whether a decision may be
+  // recorded, and it reads the stored timeline to do it.
+  const state = intakeStateFor(grievance)
+  if (!state.pending) {
+    throw new HttpError(
+      409,
+      state.decided
+        ? 'Your department has already answered for this complaint.'
+        : 'This complaint is no longer waiting to be taken up.',
+      { code: 'INTAKE_ALREADY_DECIDED', decision: state.decision, status: grievance.status },
+    )
+  }
+
+  const accepted = decision === INTAKE_DECISIONS.ACCEPTED
+  const reason = clean(req.body?.reason, MAX_RETURN_REASON)
+  if (!accepted && reason.length < MIN_RETURN_REASON) {
+    throw new HttpError(
+      400,
+      `Say why this complaint is being returned, in at least ${MIN_RETURN_REASON} characters. An administrator and the citizen both receive this sentence.`,
+      { code: 'RETURN_REASON_REQUIRED', field: 'reason' },
+    )
+  }
+
+  const at = new Date().toISOString()
+
+  // THE STATUS WRITE, AND ONLY ON AN ACCEPTANCE. Before the timeline event, so
+  // that a reader who sees the Officer event is looking at a case whose status
+  // already agrees with it - the order routes/grievances.js and
+  // routes/proposals.js both use. A return writes no status at all.
+  if (accepted) {
+    updateGrievance(grievanceId, { status: 'in-progress', updatedAt: at })
+  } else {
+    updateGrievance(grievanceId, { updatedAt: at })
+  }
+
+  const updated = addTimelineEvent(grievanceId, {
+    at,
+    actor: OFFICER_ACTOR,
+    action: DECISION_ACTIONS[decision],
+    note: accepted
+      ? `Officer ${req.user.id} (${departmentId}) accepted this complaint for their department.`
+      : `Officer ${req.user.id} (${departmentId}) returned this complaint to the administrator. Reason: ${reason}`,
+    type: 'human',
+  })
+  if (!updated) throw new HttpError(404, 'Complaint not found.')
+
+  // A SECOND EVENT ON ACCEPTANCE, AND THE TWO SAY DIFFERENT THINGS.
+  //
+  // src/citizen.js admits an Officer event into the citizen's view only when
+  // its action begins "Status changed", so the decision event above - which
+  // carries an internal user id and a department code - is correctly invisible
+  // to them. The citizen's own record of what happened is this one, written
+  // exactly as the admin status path writes it, so an accepted case is
+  // indistinguishable from a manually started one everywhere downstream.
+  if (accepted) {
+    addTimelineEvent(grievanceId, {
+      at,
+      actor: OFFICER_ACTOR,
+      action: `Status changed to ${STATUS_LABELS['in-progress']}`,
+      note: 'The department has taken up this complaint and work has started.',
+      type: 'human',
+    })
+  }
+
+  // THE CITIZEN IS TOLD, EITHER WAY.
+  //
+  // Their complaint being picked up and their complaint going back for
+  // re-routing are both things that happened to them, and a system that tells
+  // them only about the good one is not keeping them informed.
+  //
+  // The recipient is the STORED owner of the grievance, resolved server-side
+  // and never from a request body, so the provenance is the recipient
+  // directory. The acceptance sentence deliberately matches the template the
+  // admin status path already writes, so the citizen's browser translates it
+  // into their own language with no change to the server.
+  if (grievance.userId) {
+    notifyWithPolicy(
+      {
+        userId: grievance.userId,
+        grievanceId,
+        title: accepted ? 'Complaint in progress' : 'Complaint being re-checked',
+        message: accepted
+          ? `Your complaint ${grievanceId} is now ${STATUS_LABELS['in-progress']}. The department has taken it up and work has started.`
+          : `Your complaint ${grievanceId} is being re-checked by the administrator and remains open. Reason given by the department: ${reason}`,
+        type: 'status',
+        createdAt: at,
+      },
+      {
+        actor: 'HUMAN_OFFICER',
+        provenance: NOTIFY_PROVENANCE.DIRECTORY,
+        categoryId: grievance.categoryId ?? null,
+        grievanceId,
+      },
+    )
+  }
+
+  // THE ADMINISTRATORS ARE TOLD ONLY ABOUT A RETURN, because only a return
+  // leaves work for them. An acceptance needs nobody's attention: it is a
+  // department getting on with its own case.
+  if (!accepted) {
+    notifyUsers(
+      listAdminIds(),
+      {
+        grievanceId,
+        title: 'Complaint returned by a department',
+        message: `${grievanceId} was returned by ${grievance.department ?? departmentId}. It is still open and needs re-routing. Reason: ${reason}`,
+        type: 'status',
+        createdAt: at,
+      },
+      {
+        actor: 'HUMAN_OFFICER',
+        excludeUserId: req.user?.id ?? null,
+        categoryId: grievance.categoryId ?? null,
+      },
+    )
+  }
+
+  res.json({
+    data: {
+      grievanceId,
+      status: updated.status,
+      // The state as the SERVER now reads it back off the record, not an echo
+      // of what was asked for. A screen that trusted the request would show a
+      // decision the database may not hold.
+      ...intakeStateFor(updated),
     },
   })
 })

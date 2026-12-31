@@ -554,11 +554,17 @@ export default {
   'notif.title.reopened': 'Complaint reopened',
   'notif.title.open': 'Complaint received',
   'notif.title.in-progress': 'Complaint in progress',
+  'notif.title.returned': 'Complaint being re-checked',
   'notif.msg.registered': 'Your complaint {id} has been registered and sent to {department}.',
   'notif.msg.reopened': 'Your complaint {id} has been reopened for review.',
   'notif.msg.escalated': 'Your complaint {id} has been flagged for priority review.',
   'notif.msg.resolved': 'Your complaint {id} has been resolved.',
   'notif.msg.status': 'Your complaint {id} is now {status}.',
+  // The department it was sent to could not act on it. The complaint is NOT
+  // closed or rejected: it stays open and an administrator decides where it
+  // goes next. The department's own reason follows this sentence.
+  'notif.msg.returned':
+    'Your complaint {id} is being re-checked by the administrator and is still open. The department gave this reason:',
 
   // ---- profile -------------------------------------------------------------
   'profile.title': 'My profile',

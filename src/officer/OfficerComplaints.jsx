@@ -16,6 +16,7 @@ import SkeletonRows from '../components/SkeletonRows'
 import StatusBadge from '../components/StatusBadge'
 import { useAuth } from '../context/useAuth'
 import { isOverdue } from './departmentMetrics'
+import PanelBoundary from '../components/PanelBoundary'
 import OfficerCaseDrawer from './OfficerCaseDrawer'
 import OfficerPageHeader from './OfficerPageHeader'
 import { useDepartmentName } from './useDepartmentName'
@@ -379,11 +380,19 @@ export default function OfficerComplaints() {
         list behind it is re-read. The drawer stays open on the row it was
         opened with; the refreshed status appears in the table underneath.
       */}
-      <OfficerCaseDrawer
-        caseRow={openCase}
-        onClose={() => setOpenCase(null)}
-        onCaseChanged={load}
-      />
+      {/*
+        AND THE DRAWER ITSELF CANNOT TAKE THE PAGE DOWN WITH IT. Each panel
+        inside it already has its own boundary; this one covers the drawer's
+        own frame, so the worst case is a readable message over a queue that
+        still works rather than a blank browser window.
+      */}
+      <PanelBoundary label="The case view">
+        <OfficerCaseDrawer
+          caseRow={openCase}
+          onClose={() => setOpenCase(null)}
+          onCaseChanged={load}
+        />
+      </PanelBoundary>
     </div>
   )
 }

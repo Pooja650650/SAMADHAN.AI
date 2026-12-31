@@ -21,6 +21,7 @@ const TITLE_KEYS = Object.freeze({
   'complaint reopened': 'notif.title.reopened',
   'complaint open': 'notif.title.open',
   'complaint in progress': 'notif.title.in-progress',
+  'complaint being re-checked': 'notif.title.returned',
 })
 
 const STATUS_NAMES = Object.freeze({
@@ -53,6 +54,17 @@ export function notificationMessage(message, t) {
   if (match) {
     const note = (match[2] ?? '').trim()
     return `${t('notif.msg.resolved', { id: match[1] })}${note ? ` ${note}` : ''}`
+  }
+
+  // A department handed the complaint back to the administrator. The sentence
+  // is translated; the officer's own reason is free text and is appended
+  // UNCHANGED, exactly as a resolution note is.
+  match = text.match(
+    /^Your complaint (\S+) is being re-checked by the administrator and remains open\. Reason given by the department:(?:\s+([\s\S]*))?$/,
+  )
+  if (match) {
+    const reason = (match[2] ?? '').trim()
+    return `${t('notif.msg.returned', { id: match[1] })}${reason ? ` ${reason}` : ''}`
   }
 
   match = text.match(/^Your complaint (\S+) is now (Open|In progress|Resolved|Escalated)\.(?:\s+([\s\S]*))?$/)

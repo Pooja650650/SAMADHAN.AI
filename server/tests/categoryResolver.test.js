@@ -919,3 +919,100 @@ describe('categoryResolver: allowExactMatch defaults to deny', () => {
     assert.deepEqual({ ...before }, { ...explicit })
   })
 })
+
+// ===========================================================================
+// Morphological aliases (F4)
+//
+// A citizen does not write the master's vocabulary. C008 is named 'Blocked
+// drainage'; people report "the drain is blocked". Before STEM_ALIASES those
+// were unrelated words, the row matched on `blocked` alone, MIN_KEYWORD_TOKENS
+// refused the one-token match, and a real complaint reached no department at
+// all.
+//
+// These tests pin BOTH directions of that fix: the variants must converge, and
+// the narrowness must hold. The second half is the one that matters in six
+// months - it is what fails if somebody "improves" the list into a stemmer.
+// ===========================================================================
+
+describe('morphological aliases reach the official row without widening the match', () => {
+  const idFor = (text) =>
+    resolveCategoryFromUntrustedText({ title: text, description: text, categoryHint: null }, deps)
+      .categoryId
+  const departmentFor = (id) => (id ? (rowOf(id)?.responsible_department_id ?? null) : null)
+
+  it('"blocked drainage" - the master\'s own wording - resolves to the drainage row', () => {
+    const id = idFor('blocked drainage')
+    assert.equal(id, 'C008')
+    assert.equal(departmentFor(id), 'D003')
+  })
+
+  it('"drain blocked" resolves to the SAME official category as "blocked drainage"', () => {
+    assert.equal(idFor('drain blocked'), idFor('blocked drainage'))
+    assert.equal(idFor('drain blocked'), 'C008')
+  })
+
+  it('a citizen sentence about a blocked drain reaches the drainage department', () => {
+    const id = idFor(
+      'The nearby drain is also blocked with garbage and overflowing, creating filth and foul smell',
+    )
+    assert.equal(id, 'C008', 'this is the segment that previously reached no category')
+    assert.equal(departmentFor(id), 'D003')
+  })
+
+  it('"pothole" and "potholes" resolve consistently, by the pre-existing plural rule', () => {
+    // No alias entry exists for this pair, and none is needed: stemOf already
+    // strips a trailing 's'. The test exists so a future change to that rule
+    // cannot quietly break the singular or the plural.
+    assert.equal(idFor('pothole on the main road'), 'C001')
+    assert.equal(idFor('potholes on the main road'), 'C001')
+    assert.equal(idFor('pothole on the main road'), idFor('potholes on the main road'))
+    assert.equal(departmentFor(idFor('potholes on the main road')), 'D001')
+  })
+
+  it('unrelated words still match nothing - the alias is not a fuzzy matcher', () => {
+    for (const text of [
+      'brain drain in the city',
+      'the weather is nice today',
+      'thank you for your help',
+      'draining my energy',
+    ]) {
+      assert.equal(idFor(text), null, `${text} must not resolve to a civic category`)
+    }
+  })
+
+  it('a single aliased token is still not enough on its own', () => {
+    // MIN_KEYWORD_TOKENS is what keeps the alias honest: `drain` alone names
+    // no complaint, and widening the vocabulary must not lower that floor.
+    assert.equal(idFor('drain'), null)
+    assert.equal(idFor('drainage'), null)
+  })
+
+  it('the exact tiers still outrank keywords, so priority is unchanged', () => {
+    const exact = resolveTrusted({ categoryHint: 'C001' })
+    assert.equal(exact.categoryId, 'C001')
+    assert.equal(exact.matchedOn, MATCHED_ON.EXACT_ID)
+  })
+
+  it('no other master row changes its answer because of the alias', () => {
+    // Every single-row category name must still resolve to its own row. If an
+    // alias ever conflated two civic objects, this is where it shows up.
+    //
+    // SENSITIVE ROWS ARE EXCLUDED, and not as a convenience: the resolver
+    // REFUSES to select a sensitive category from a weak tier on purpose, so
+    // 'Public Safety' correctly answers null. Asserting otherwise would be
+    // asserting that a safety rule is absent.
+    const sensitive = new Set(lookups.getSensitiveCategoryIds())
+    let checked = 0
+    for (const name of singleRowNames) {
+      const own = lookups.getSubcategories(name)[0]?.category_id
+      if (!own || sensitive.has(own)) continue
+      checked += 1
+      assert.equal(
+        resolveTrusted({ categoryHint: name }).categoryId,
+        own,
+        `${name} must still resolve to its own row`,
+      )
+    }
+    assert.ok(checked > 0, 'the sweep must actually check something')
+  })
+})

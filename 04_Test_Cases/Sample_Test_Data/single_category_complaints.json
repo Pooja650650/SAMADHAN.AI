@@ -1,0 +1,87 @@
+{
+  "_note": "Complaints that name exactly one problem. These exercise the ordinary path: one parent grievance, one issue record, routing_mode SINGLE, and no automatic department task. Category and department codes are read from the shipped V4 master and are reproduced here only so a reviewer can check the routing by hand.",
+  "complaints": [
+    {
+      "id": "DEMO-SC-001",
+      "submittedBy": "DEMO-CIT-001",
+      "title": "Damaged road near the junction",
+      "description": "Potholes have damaged the road surface on the main street near the market junction. Two-wheelers are swerving into the opposite lane to avoid them.",
+      "location": "Ward 4, Nanded",
+      "priority": "high",
+      "channel": "Citizen Portal",
+      "expected": {
+        "routingMode": "SINGLE",
+        "issueCount": 1,
+        "categoryId": "C001",
+        "category": "Roads and Infrastructure / Potholes / damaged roads",
+        "departmentId": "D021",
+        "department": "Road Inspection Cell",
+        "slaDays": 3,
+        "automaticTasks": 0,
+        "newTimelineEventFromIssueRouter": false
+      }
+    },
+    {
+      "id": "DEMO-SC-002",
+      "submittedBy": "DEMO-CIT-003",
+      "title": "Water pipeline leaking",
+      "description": "There is a water pipeline leakage near the market. Water has been running down the lane since yesterday morning.",
+      "location": "Ward 2, Nanded",
+      "priority": "high",
+      "channel": "Citizen Portal",
+      "expected": {
+        "routingMode": "SINGLE",
+        "issueCount": 1,
+        "categoryId": "C003",
+        "category": "Water Supply / Pipeline leakage",
+        "departmentId": "D022",
+        "department": "Water Operations Cell",
+        "slaDays": 1,
+        "automaticTasks": 0
+      }
+    },
+    {
+      "id": "DEMO-SC-003",
+      "submittedBy": "DEMO-CIT-001",
+      "title": "Streetlight out",
+      "description": "The streetlight is not working at night on our lane. It has been dark for about a week.",
+      "location": "Ward 4, Nanded",
+      "priority": "medium",
+      "channel": "Citizen Portal",
+      "expected": {
+        "routingMode": "SINGLE",
+        "issueCount": 1,
+        "categoryId": "C009",
+        "category": "Street Lighting and Electricity / Streetlight not working",
+        "departmentId": "D005",
+        "department": "Electricity Distribution Department",
+        "slaDays": 2,
+        "automaticTasks": 0
+      }
+    },
+    {
+      "id": "DEMO-SC-004",
+      "submittedBy": "DEMO-CIT-002",
+      "title": "Footpath broken near the school",
+      "description": "Footpath and sidewalk damage near the school gate. Children are walking on the carriageway because the slabs are lifted.",
+      "location": "Ward 7, Nanded",
+      "priority": "medium",
+      "channel": "Citizen Portal",
+      "expected": {
+        "routingMode": "SINGLE",
+        "issueCount": 1,
+        "categoryId": "C002",
+        "category": "Roads and Infrastructure / Footpath / sidewalk damage",
+        "departmentId": "D001",
+        "department": "Public Works Department",
+        "slaDays": 7,
+        "automaticTasks": 0
+      }
+    }
+  ],
+  "_whatToObserve": [
+    "The title is a summary, not a second problem: a descriptive title plus a one-problem description still produces ONE issue.",
+    "A single-issue complaint gets no extra timeline note. Its history looks exactly as it did before multi-issue routing existed.",
+    "No department task is created automatically for a single issue; tasks remain something an officer creates."
+  ]
+}

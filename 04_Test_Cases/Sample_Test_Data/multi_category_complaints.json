@@ -1,0 +1,107 @@
+{
+  "_note": "Complaints that name several problems in one message. These are the multi-category / multi-department cases. Expected values were checked against the shipped V4 master; see multi_department_routing.json for the routing table.",
+  "complaints": [
+    {
+      "id": "DEMO-MC-001",
+      "label": "Two clear problems, two departments - the dispatchable case",
+      "submittedBy": "DEMO-CIT-002",
+      "title": "",
+      "description": "Potholes damaged roads on the main street. Water pipeline leakage near the market.",
+      "location": "Ward 7, Nanded",
+      "priority": "high",
+      "expected": {
+        "parentGrievances": 1,
+        "routingMode": "MULTI",
+        "issueCount": 2,
+        "issues": [
+          { "text": "Potholes damaged roads on the main street", "categoryId": "C001", "departmentId": "D021", "slaDays": 3, "reviewState": "CONFIRMED" },
+          { "text": "Water pipeline leakage near the market", "categoryId": "C003", "departmentId": "D022", "slaDays": 1, "reviewState": "CONFIRMED" }
+        ],
+        "automaticTasks": 2,
+        "taskDepartments": ["D021", "D022"],
+        "timelineNote": "One note by the 'Issue Router' actor"
+      }
+    },
+    {
+      "id": "DEMO-MC-002",
+      "label": "Three clear problems, three departments",
+      "submittedBy": "DEMO-CIT-002",
+      "title": "",
+      "description": "Potholes damaged roads on the main street. Water pipeline leakage near the market. Footpath sidewalk damage near school.",
+      "location": "Ward 7, Nanded",
+      "priority": "high",
+      "expected": {
+        "parentGrievances": 1,
+        "routingMode": "MULTI",
+        "issueCount": 3,
+        "issues": [
+          { "text": "Potholes damaged roads on the main street", "categoryId": "C001", "departmentId": "D021", "slaDays": 3 },
+          { "text": "Water pipeline leakage near the market", "categoryId": "C003", "departmentId": "D022", "slaDays": 1 },
+          { "text": "Footpath sidewalk damage near school", "categoryId": "C002", "departmentId": "D001", "slaDays": 7 }
+        ],
+        "automaticTasks": 3,
+        "note": "One reference number. Three independently tracked issues, three deadlines, three departments."
+      }
+    },
+    {
+      "id": "DEMO-MC-003",
+      "label": "Mixed - two placeable, one that cannot be placed. Dispatch is BLOCKED.",
+      "submittedBy": "DEMO-CIT-002",
+      "title": "",
+      "description": "Potholes damaged roads on the main street. Water pipeline leakage near the market. There is some other civic trouble near my home.",
+      "location": "Ward 7, Nanded",
+      "priority": "high",
+      "expected": {
+        "parentGrievances": 1,
+        "routingMode": "NEEDS_REVIEW",
+        "issueCount": 3,
+        "issues": [
+          { "text": "Potholes damaged roads on the main street", "categoryId": "C001", "departmentId": "D021", "reviewState": "CONFIRMED" },
+          { "text": "Water pipeline leakage near the market", "categoryId": "C003", "departmentId": "D022", "reviewState": "CONFIRMED" },
+          { "text": "There is some other civic trouble near my home", "categoryId": null, "departmentId": null, "slaDays": null, "dueAt": null, "reviewState": "NEEDS_REVIEW" }
+        ],
+        "automaticTasks": 0,
+        "why": "No sibling task is dispatched while any issue still needs a human decision. The two resolved issues are kept, not dropped - they simply wait."
+      }
+    },
+    {
+      "id": "DEMO-MC-004",
+      "label": "Nothing placeable - the whole complaint waits for an officer",
+      "submittedBy": "DEMO-CIT-004",
+      "title": "",
+      "description": "There is some civic trouble near my home and nobody is doing anything about it.",
+      "location": "Ward 9, Nanded",
+      "priority": "medium",
+      "expected": {
+        "parentGrievances": 1,
+        "routingMode": "NEEDS_REVIEW",
+        "issueCount": 1,
+        "issues": [
+          { "categoryId": null, "departmentId": null, "slaDays": null, "dueAt": null, "reviewState": "NEEDS_REVIEW" }
+        ],
+        "automaticTasks": 0,
+        "why": "The resolver found no official category with enough confidence. It records that, rather than guessing a department."
+      }
+    },
+    {
+      "id": "DEMO-MC-005",
+      "label": "Same department, two different categories - still two issues",
+      "submittedBy": "DEMO-CIT-003",
+      "title": "",
+      "description": "Water pipeline leakage near the market. Sewage drainage blockage overflow in the lane.",
+      "location": "Ward 2, Nanded",
+      "priority": "high",
+      "expected": {
+        "parentGrievances": 1,
+        "issueCountAtLeast": 2,
+        "why": "Two problems that happen to share a department are still two issues with two issue keys. They are never collapsed into one."
+      }
+    }
+  ],
+  "_whatToObserve": [
+    "One parent grievance throughout - one reference number, one original text, one primary category.",
+    "An unplaceable part keeps NULL category, NULL department and NULL deadline. Nothing is guessed.",
+    "NEEDS_REVIEW blocks the dispatch of every sibling, not just the unplaceable one.",
+    "Re-running intake on the same complaint adds no duplicate issue, no duplicate task and no second timeline note."
+  ]
+}

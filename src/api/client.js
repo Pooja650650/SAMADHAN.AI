@@ -557,6 +557,26 @@ export const api = {
       { method: 'POST', body: payload },
     ),
 
+  // --- the department's answer to the routing ------------------------------
+  //
+  // OFFICER ONLY, OWN DEPARTMENT ONLY, re-checked by the server against the
+  // stored department on every request. Reading is free of consequence:
+  // opening a case asks the question and records nothing.
+  //
+  // ACCEPTING MOVES THE CASE TO IN PROGRESS. RETURNING CLOSES NOTHING - the
+  // complaint keeps its status, its reference number and its deadline, and
+  // what changes is that an administrator is asked to re-route it. The reason
+  // is required by the server and is never defaulted here: a sentence the
+  // browser invented would reach both an administrator and the citizen.
+  getIntakeDecision: (grievanceId) =>
+    request(`/my-department/grievances/${encodeURIComponent(grievanceId)}/intake-decision`),
+
+  decideIntake: (grievanceId, decision, reason) =>
+    request(`/my-department/grievances/${encodeURIComponent(grievanceId)}/intake-decision`, {
+      method: 'POST',
+      body: { decision, reason },
+    }),
+
   // --- adversarial text (extension 02) -------------------------------------
   //
   // WHETHER A SECURITY CHECK FIRED ON THIS COMPLAINT. Reason codes and counts
@@ -664,6 +684,20 @@ export const api = {
   getDepartmentInsights: () => requestEnvelope('/insights/departments'),
   // UNWRAPPED: an array of at-risk cases.
   getAtRiskCases: () => request('/insights/at-risk'),
+
+  // The recurring-hotspot surface (Extension 06). Read-only: it returns a
+  // proposal for officer review but creates nothing and changes no record.
+  // An officer receives only their own department's patterns; the server enforces
+  // that scope, so the client never sends a department. windowDays is clamped
+  // server-side (30..1095); omit it for the default 730-day look-back.
+  getHotspots: (windowDays) => {
+    const params = new URLSearchParams()
+    if (typeof windowDays === 'number' && Number.isFinite(windowDays)) {
+      params.set('windowDays', String(windowDays))
+    }
+    const qs = params.toString()
+    return request(`/insights/hotspots${qs ? `?${qs}` : ''}`)
+  },
 
   // Admin only. Officer onboarding.
   // UNWRAPPED. The server assigns the officer role itself and never reads a

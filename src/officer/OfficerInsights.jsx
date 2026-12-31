@@ -5,6 +5,7 @@ import PriorityBadge from '../components/PriorityBadge'
 import SkeletonRows from '../components/SkeletonRows'
 import StatCard from '../components/StatCard'
 import OfficerPageHeader from './OfficerPageHeader'
+import OfficerHotspots from './OfficerHotspots'
 
 // ---------------------------------------------------------------------------
 // Where the delays are, and which open cases are heading for one.
@@ -280,6 +281,11 @@ export default function OfficerInsights() {
           )}
         </div>
       </section>
+
+      {/* Extension 06: read-only recurring-hotspot surface. Renders its own
+          loading / error / empty states so a hotspot failure never hides the
+          delay-and-risk view above. Department scope is enforced server-side. */}
+      <OfficerHotspots />
     </div>
   )
 }

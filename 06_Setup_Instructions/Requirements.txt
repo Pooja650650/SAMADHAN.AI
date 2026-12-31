@@ -1,0 +1,125 @@
+===============================================================================
+SAMADHAN.AI - RUNTIME AND DEPENDENCY REQUIREMENTS
+===============================================================================
+
+THIS IS A NODE.JS PROJECT. There is no Python component, so this file is not a
+pip requirements file and `pip install -r Requirements.txt` will not work. It is
+included because the HackFusion folder structure asks for it, and it records the
+exact runtime and the exact direct dependencies read from package.json.
+
+Install with npm, not pip:
+
+    npm install                      # frontend, from the repository root
+    npm --prefix server install      # backend
+
+
+-------------------------------------------------------------------------------
+1. RUNTIME
+-------------------------------------------------------------------------------
+
+Node.js        >= 22.5.0            REQUIRED
+                                    The project uses two built-in modules that
+                                    are not available earlier:
+                                      node:sqlite  - the database driver
+                                      node:test    - the test runner
+                                    Verified working on Node v26.15.1.
+
+npm            >= 10                REQUIRED (ships with Node 22+)
+
+Operating system                    Any platform Node 22+ supports. Developed
+                                    and tested on Windows 11.
+
+Disk                                ~400 MB for node_modules across both
+                                    workspaces, plus the SQLite file.
+
+NOT REQUIRED:
+  - No database server. SQLite is embedded via node:sqlite.
+  - No Python, no native build toolchain, no Docker.
+  - No API key to run the application or the test suite.
+
+
+-------------------------------------------------------------------------------
+2. DIRECT DEPENDENCIES - FRONTEND  (package.json, repository root)
+-------------------------------------------------------------------------------
+
+runtime:
+  react                      ^19.3.1     UI library
+  react-dom                  ^19.3.1     DOM renderer
+  react-router-dom           ^7.18.7     routing; role separation by mount
+  recharts                   ^3.11.3     analytics charts
+  lucide-react               ^1.91.0     icon set
+  socket.io-client           ^4.8.4      live notification channel
+
+development:
+  vite                       ^8.4.0      dev server and production build
+  @vitejs/plugin-react       ^6.3.0      React fast refresh
+  @types/react               ^19.3.0     type definitions
+  @types/react-dom           ^19.3.0     type definitions
+  oxlint                     ^1.94.0     linter
+  concurrently               ^10.1.0     runs web and api together in dev
+
+
+-------------------------------------------------------------------------------
+3. DIRECT DEPENDENCIES - BACKEND  (server/package.json)
+-------------------------------------------------------------------------------
+
+runtime:
+  express                    ^5.1.0      HTTP server, 18 routers
+  socket.io                  ^4.8.4      server push
+  cors                       ^2.8.5      origin allowlist
+  csv-parse                  7.0.3       official dataset loading
+                                         (pinned exactly, not a caret range)
+
+development:
+  none. The test runner is node:test, built in.
+
+
+-------------------------------------------------------------------------------
+4. DEPENDENCY POLICY  -  PRESERVED, NOT RESTATED
+-------------------------------------------------------------------------------
+
+The project's standing policy is that a capability is added without a new
+runtime dependency wherever that is possible. Three consequences are visible
+above and are deliberate:
+
+  * NO AI SDK. The LLM and embedding clients are plain fetch() calls against an
+    OpenAI-compatible endpoint. A local Ollama and a hosted API are therefore
+    the same code path, and neither adds a package.
+
+  * NO DATABASE DRIVER. node:sqlite is built into Node 22+, which is the reason
+    for the version floor above.
+
+  * NO TEST FRAMEWORK. node:test is built in. 181 test files and 5,632
+    assertions run with zero test dependencies.
+
+Anything added to either package.json should be justified against this policy
+first.
+
+
+-------------------------------------------------------------------------------
+5. OPTIONAL EXTERNAL SERVICES
+-------------------------------------------------------------------------------
+
+None of these is needed to start the application or to run the tests. Each one
+activates a capability that is otherwise inert - and the application says so
+rather than pretending the capability is working.
+
+  Ollama (or any OpenAI-compatible endpoint)
+      Enables   : model-based triage, drafted resolutions, vector embeddings
+      Without it: the rule engine classifies and reports NO confidence; every
+                  drafted resolution is refused at policy rule G6 and the
+                  refusal is written to the audit log
+      Install   : https://ollama.com  - then `ollama pull nomic-embed-text`
+      Config    : LLM_BASE_URL, LLM_MODEL, LLM_API_KEY,
+                  EMBEDDING_BASE_URL, EMBEDDING_MODEL
+
+  Langfuse
+      Enables   : export of agent hand-off and policy-decision traces
+      Without it: tracing is still instrumented; every span is simply dropped
+                  at export, at no cost to the request
+      Config    : LANGFUSE_ENABLED, LANGFUSE_BASE_URL, LANGFUSE_PROJECT_ID,
+                  LANGFUSE_SECRET_KEY
+
+See 06_Setup_Instructions/Environment_Configuration.md for every variable name,
+its purpose, and whether it is required. No secret value appears in any
+document in this repository.
