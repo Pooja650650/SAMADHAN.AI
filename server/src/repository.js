@@ -2,8 +2,10 @@ import crypto from 'node:crypto'
 import { AGENT_NAMES } from './constants.js'
 import { appendAuditRecord, listAuditRecords } from './data/auditLog.js'
 import {
+  advanceTaskOwner,
   appendTaskEvent,
   claimTask,
+  listEscalatableTasks as escalatableTasks,
   getTask as taskById,
   insertTask,
   listTaskEvents,
@@ -35,6 +37,18 @@ import {
   listEvidenceForGrievance,
   withdrawEvidence,
 } from './data/evidenceStore.js'
+import {
+  escalationDedupeKey,
+  findAnyIssueByKey,
+  findIssueByKey,
+  getIssue as issueById,
+  insertIssue,
+  listIssuesForGrievance,
+  listTaskEscalations,
+  newIssueId,
+  recordTaskEscalation,
+  updateIssue,
+} from './data/issueQueries.js'
 import { getActiveLocalRule, getActiveVersion, getFields } from './data/policyStore.js'
 import { requireDatabase } from './db.js'
 import { DECISION_ACTIONS, deriveProposalState, OFFICER_ACTOR } from './policy/proposalState.js'
@@ -104,6 +118,9 @@ const FIELD_TO_COLUMN = {
   // able to record that it happened. NULL means no recorded version has ever
   // evaluated this grievance.
   appliedPolicyVersion: 'applied_policy_version',
+  // --- schema version 7: routing metadata -----------------------------------
+  routingMode: 'routing_mode',
+  primaryIssueId: 'primary_issue_id',
 }
 
 /**
@@ -170,6 +187,10 @@ const INSERT_FIELDS = [
   // FIELD_TO_COLUMN: every later change goes through recordGrievanceAnswers(),
   // which appends a history row in the same transaction.
   ['answers_json', (data) => data.answersJson ?? null],
+  // --- schema version 7 ------------------------------------------------------
+  // SINGLE is the default for every legacy/single-category complaint.
+  ['routing_mode', (data) => data.routingMode ?? 'SINGLE'],
+  ['primary_issue_id', (data) => data.primaryIssueId ?? null],
 ]
 
 const INSERT_SQL = `
@@ -488,6 +509,11 @@ export function deleteGrievance(id) {
 
   db.exec('BEGIN IMMEDIATE')
   try {
+    // CHILD-FIRST, IN FOREIGN-KEY ORDER. Every table that references a row we
+    // are deleting is cleared inside this one transaction, so a grievance with
+    // tasks, issues, evidence or escalation history can be deleted without
+    // leaving orphans or hitting an FK failure. Any failure rolls all of it
+    // back, including the parent delete.
     if (tableExists('duplicate_decisions') && tableExists('duplicate_suggestions')) {
       db.prepare(
         `DELETE FROM duplicate_decisions
@@ -502,8 +528,34 @@ export function deleteGrievance(id) {
         id,
       )
     }
+    // Task-level escalation history must go before its task.
+    if (tableExists('grievance_task_escalations')) {
+      db.prepare('DELETE FROM grievance_task_escalations WHERE grievance_id = ?').run(id)
+    }
+    if (tableExists('grievance_task_events')) {
+      db.prepare(
+        `DELETE FROM grievance_task_events
+         WHERE task_id IN (SELECT id FROM grievance_tasks WHERE grievance_id = ?)`,
+      ).run(id)
+    }
+    // Evidence verifications reference both tasks and evidence.
+    if (tableExists('evidence_verifications')) {
+      db.prepare('DELETE FROM evidence_verifications WHERE grievance_id = ?').run(id)
+    }
     if (tableExists('grievance_evidence')) {
       db.prepare('DELETE FROM grievance_evidence WHERE grievance_id = ?').run(id)
+    }
+    // Tasks reference their parent and their issue; delete all tasks for this
+    // grievance in one statement so depends_on_task_id has no dangling target.
+    if (tableExists('grievance_tasks')) {
+      db.prepare('DELETE FROM grievance_tasks WHERE grievance_id = ?').run(id)
+    }
+    // Issues come after tasks because grievance_tasks.issue_id references them.
+    if (tableExists('grievance_issues')) {
+      db.prepare('DELETE FROM grievance_issues WHERE grievance_id = ?').run(id)
+    }
+    if (tableExists('grievance_answer_events')) {
+      db.prepare('DELETE FROM grievance_answer_events WHERE grievance_id = ?').run(id)
     }
     if (tableExists('notifications')) {
       db.prepare('DELETE FROM notifications WHERE grievance_id = ?').run(id)
@@ -530,6 +582,251 @@ export function addTimelineEvent(grievanceId, event) {
     event.type,
   )
   return getGrievance(grievanceId)
+}
+
+// ---------------------------------------------------------------------------
+// ISSUE-LEVEL ROUTING STORAGE (schema version 7).
+//
+// Issues are the durable source of truth for multi-category/multi-department
+// complaints. The parent grievance keeps its original id, primary category and
+// department for backward compatibility; routing_mode and primary_issue_id
+// describe how its issues were resolved.
+// ---------------------------------------------------------------------------
+
+export function getGrievanceRouting(grievanceId) {
+  const row = db
+    .prepare('SELECT routing_mode, primary_issue_id FROM grievances WHERE id = ?')
+    .get(grievanceId)
+  if (!row) return null
+  return {
+    routingMode: row.routing_mode ?? 'SINGLE',
+    primaryIssueId: row.primary_issue_id ?? null,
+  }
+}
+
+export function listIssues(grievanceId) {
+  return listIssuesForGrievance(db, grievanceId)
+}
+
+export function getIssue(id) {
+  return issueById(db, id)
+}
+
+export function findIssue(grievanceId, issueKey) {
+  return findIssueByKey(db, grievanceId, issueKey)
+}
+
+/**
+ * Create one issue idempotently for a grievance. Returns the existing issue
+ * when the same issue_key is already on file, or null when the grievance does
+ * not exist.
+ *
+ * A REJECTED ISSUE IS RETURNED, NOT REPLACED. The dedupe index deliberately
+ * excludes rejected rows, so the database would happily accept a second row
+ * with the same key - and a re-run of the planner would then undo an officer's
+ * decision to set that part of the complaint aside, silently and with no
+ * record that it had happened. Reversing an authorised human decision takes
+ * another authorised human decision, so this declines and hands back what is
+ * already there.
+ */
+export function createIssue(issue) {
+  const exists = db.prepare('SELECT id FROM grievances WHERE id = ?').get(issue.grievanceId)
+  if (!exists) return null
+  const existing = findAnyIssueByKey(db, issue.grievanceId, issue.issueKey)
+  if (existing) return existing
+  const created = { id: newIssueId(), ...issue }
+  insertIssue(db, created)
+  return issueById(db, created.id)
+}
+
+export function setIssue(id, fields) {
+  return updateIssue(db, id, fields)
+}
+
+/**
+ * Write one complaint's whole routing plan, or none of it.
+ *
+ * WHY THIS EXISTS RATHER THAN A LOOP IN THE CALLER. The plan is several
+ * writes across three tables - the issues, the parent's routing columns, the
+ * department tasks with their CREATED events, and one timeline note. Done one
+ * call at a time, a failure part-way through leaves issues on file with the
+ * parent still marked SINGLE and no tasks: a complaint that IS split but does
+ * not say so, which nothing afterwards re-reads or repairs. Intake has already
+ * succeeded by then, so the citizen is told nothing is wrong.
+ *
+ * One transaction makes the plan all-or-nothing. On failure the caller reports
+ * it and the complaint keeps the single-issue behaviour it had before, which
+ * is a state the rest of the system already understands.
+ *
+ * THE PRIMITIVES ARE THE INJECTED-HANDLE ONES ON PURPOSE. createIssue() and
+ * createTask() open transactions of their own, and SQLite has no nested
+ * BEGIN - calling them here would throw. insertIssue/insertTask/
+ * appendTaskEvent/insertTimeline write without opening anything.
+ *
+ * IDEMPOTENT. An issue_key already on file is reused rather than inserted
+ * (including one an officer rejected), and a task is written only for an issue
+ * that has none, so a second run over the same complaint writes nothing.
+ *
+ * @param {string} grievanceId
+ * @param {object} plan
+ * @param {Array}  plan.issues    issue records to store, in order
+ * @param {string} plan.routingMode
+ * @param {string} plan.primaryIssueKey  which stored issue is the parent's primary
+ * @param {Array}  plan.tasks     {issueKey, departmentId, title, status, required, dueAt}
+ * @param {object|null} plan.timelineEvent written only when tasks or issues were added
+ * @param {string} at
+ * @returns {{ok: boolean, issues: Array, tasks: Array, added: boolean}}
+ */
+export function saveIssuePlan(grievanceId, plan, at) {
+  const exists = db.prepare('SELECT id FROM grievances WHERE id = ?').get(grievanceId)
+  if (!exists) return { ok: false, issues: [], tasks: [], added: false }
+
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const storedIssues = []
+    let added = false
+    for (const issue of plan.issues ?? []) {
+      const existing = findAnyIssueByKey(db, grievanceId, issue.issueKey)
+      if (existing) {
+        storedIssues.push(existing)
+        continue
+      }
+      const created = { ...issue, id: newIssueId(), grievanceId, createdAt: at }
+      insertIssue(db, created)
+      storedIssues.push(issueById(db, created.id))
+      added = true
+    }
+
+    const primary =
+      storedIssues.find((issue) => issue.issueKey === plan.primaryIssueKey) ?? null
+    // updateGrievance opens no transaction of its own, so it composes here.
+    updateGrievance(grievanceId, {
+      routingMode: plan.routingMode,
+      primaryIssueId: primary?.id ?? null,
+    })
+
+    // Only an issue that has no task yet gets one, so a repeat run adds none.
+    const alreadyLinked = new Set(
+      listTasksForGrievance(db, grievanceId)
+        .map((task) => task.issueId)
+        .filter(Boolean),
+    )
+    const storedTasks = []
+    for (const proposal of plan.tasks ?? []) {
+      const issue = storedIssues.find((row) => row.issueKey === proposal.issueKey)
+      // A REJECTED issue never gets work created for it, however the plan was
+      // built: the officer who set it aside decided there is nothing to do.
+      if (!issue || issue.reviewState === 'REJECTED' || alreadyLinked.has(issue.id)) continue
+      const task = {
+        id: newTaskId(),
+        grievanceId,
+        departmentId: proposal.departmentId,
+        title: proposal.title,
+        status: proposal.status,
+        required: proposal.required,
+        dueAt: proposal.dueAt,
+        issueId: issue.id,
+        createdAt: at,
+      }
+      insertTask(db, task)
+      appendTaskEvent(db, {
+        taskId: task.id,
+        at,
+        event: 'CREATED',
+        fromDepartmentId: null,
+        toDepartmentId: task.departmentId,
+        actorUserId: null,
+        note: proposal.note ?? null,
+      })
+      storedTasks.push(taskById(db, task.id))
+      added = true
+    }
+
+    if (added && plan.timelineEvent) {
+      insertTimeline.run(
+        grievanceId,
+        at,
+        plan.timelineEvent.actor,
+        plan.timelineEvent.action,
+        plan.timelineEvent.note ?? null,
+        plan.timelineEvent.type,
+      )
+    }
+
+    db.exec('COMMIT')
+    return { ok: true, issues: storedIssues, tasks: storedTasks, added }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+export function setGrievanceRouting(grievanceId, { routingMode, primaryIssueId }) {
+  return updateGrievance(grievanceId, { routingMode, primaryIssueId })
+}
+
+/** Append one task-escalation record; false when dedupeKey already exists. */
+export function addTaskEscalation(record) {
+  const dedupeKey = record.dedupeKey ?? escalationDedupeKey(record)
+  return recordTaskEscalation(db, { ...record, dedupeKey })
+}
+
+export function getTaskEscalations(taskId, limit) {
+  return listTaskEscalations(db, taskId, limit)
+}
+
+/**
+ * Apply one task-level escalation atomically: advance the task's own ladder
+ * window and append its history row. Never touches original due_at, nor the
+ * parent grievance's assigned_to, due_at or status.
+ */
+export function applyTaskEscalation(taskId, decision, { at, note }) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const task = taskById(db, taskId)
+    if (!task) {
+      db.exec('ROLLBACK')
+      return { ok: false, reason: 'TASK_NOT_FOUND' }
+    }
+    const moved = advanceTaskOwner(db, taskId, {
+      fromLevel: decision.from,
+      toLevel: decision.to,
+      ownerDueAt: decision.dueAt ?? null,
+      // The task's own `updated_at`, like every other write that changes a
+      // task row. `due_at` - the deadline the work was given - is untouched.
+      at,
+    })
+    if (!moved) {
+      db.exec('ROLLBACK')
+      return { ok: false, reason: 'LEVEL_CHANGED', task }
+    }
+    const added = recordTaskEscalation(db, {
+      taskId,
+      grievanceId: task.grievanceId,
+      fromLevel: decision.from,
+      toLevel: decision.to,
+      trigger: decision.trigger,
+      dueAt: decision.dueAt ?? null,
+      note: note ?? decision.note,
+      actor: 'AI_SYSTEM',
+      dedupeKey: escalationDedupeKey({
+        taskId,
+        fromLevel: decision.from,
+        toLevel: decision.to,
+        trigger: decision.trigger,
+      }),
+      createdAt: at,
+    })
+    if (!added) {
+      db.exec('ROLLBACK')
+      return { ok: false, reason: 'ALREADY_RECORDED', task }
+    }
+    db.exec('COMMIT')
+    return { ok: true, task: taskById(db, taskId) }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 /**
@@ -772,6 +1069,17 @@ export function listTasks(grievanceId) {
 
 export function listDepartmentTasks(departmentId, options) {
   return listTasksForDepartment(db, departmentId, options)
+}
+
+/**
+ * Every task the task-level escalation sweep could still have to act on.
+ *
+ * Read-only, and narrow on purpose: a terminal task, a task with no department
+ * and a task with no deadline of any kind can never escalate, so none of them
+ * is loaded.
+ */
+export function listEscalatableTasks(options) {
+  return escalatableTasks(db, options)
 }
 
 export function getTaskEvents(taskId, limit) {
@@ -1729,6 +2037,35 @@ export function hasNotificationSince(userId, grievanceId, type, since) {
        LIMIT 1`,
     )
     .get(userId, grievanceId, type, since)
+  return Boolean(row)
+}
+
+/**
+ * The same question for ONE TASK of a complaint.
+ *
+ * WHY THE PLAIN VERSION IS NOT ENOUGH. hasNotificationSince keys on
+ * (user, grievance, type) and has no task dimension, because when it was
+ * written a complaint had one ladder. A complaint can now have several
+ * department tasks climbing their own ladders, and two of them in the same
+ * department escalate on the same sweep with the SAME timestamp. The plain
+ * check would then see the first task's notification, conclude the second
+ * task's officer had already been told, and never send - which is precisely
+ * the gap the reconcile pass exists to close.
+ *
+ * The task id is matched inside the message because notifications carry no
+ * task column. instr() is used rather than LIKE so the id needs no wildcard
+ * escaping; task ids are server-generated and match 'TSK-' + hex.
+ */
+export function hasTaskNotificationSince(userId, grievanceId, taskId, type, since) {
+  if (!userId || !grievanceId || !taskId || !since) return false
+  const row = db
+    .prepare(
+      `SELECT 1 FROM notifications
+       WHERE user_id = ? AND grievance_id = ? AND type = ? AND created_at >= ?
+         AND instr(message, ?) > 0
+       LIMIT 1`,
+    )
+    .get(userId, grievanceId, type, since, taskId)
   return Boolean(row)
 }
 

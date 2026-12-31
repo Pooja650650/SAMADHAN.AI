@@ -17,7 +17,8 @@
 // could remove one.
 // ---------------------------------------------------------------------------
 const TASK_COLUMNS = `id, grievance_id, department_id, title, status,
-  depends_on_task_id, owner_user_id, required, due_at, created_at, updated_at`
+  depends_on_task_id, owner_user_id, required, due_at, created_at, updated_at,
+  issue_id, owner_level, owner_due_at`
 
 /** Row -> the camelCase shape the rest of the server speaks. */
 export function mapTaskRow(row) {
@@ -34,6 +35,10 @@ export function mapTaskRow(row) {
     dueAt: row.due_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    // Schema version 7: issue linkage and independent ownership ladder.
+    issueId: row.issue_id ?? null,
+    ownerLevel: row.owner_level ?? 'DUTY_OFFICER',
+    ownerDueAt: row.owner_due_at ?? null,
   }
 }
 
@@ -41,8 +46,9 @@ export function insertTask(db, task) {
   db.prepare(
     `INSERT INTO grievance_tasks
        (id, grievance_id, department_id, title, status, depends_on_task_id,
-        owner_user_id, required, due_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+        owner_user_id, required, due_at, created_at, updated_at,
+        issue_id, owner_level, owner_due_at)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     task.id,
     task.grievanceId,
@@ -57,6 +63,9 @@ export function insertTask(db, task) {
     task.dueAt ?? null,
     task.createdAt,
     task.updatedAt ?? task.createdAt,
+    task.issueId ?? null,
+    task.ownerLevel ?? 'DUTY_OFFICER',
+    task.ownerDueAt ?? null,
   )
   return getTask(db, task.id)
 }
@@ -226,4 +235,54 @@ export function listTaskEventsForGrievance(db, grievanceId, limit = 500) {
       actorUserId: row.actor_user_id,
       note: row.note,
     }))
+}
+
+
+/**
+ * Advance ONE TASK's ownership ladder window (schema version 7).
+ *
+ * due_at is the original task SLA and is NEVER touched. owner_due_at holds
+ * the current owner's window, and the append-only escalation table holds the
+ * history. Guarded on the level it leaves so two sweeps cannot both win.
+ *
+ * @returns {boolean} true when this call advanced the ownership level
+ */
+export function advanceTaskOwner(db, id, { fromLevel, toLevel, ownerDueAt, at }) {
+  const result = db
+    .prepare(
+      'UPDATE grievance_tasks SET owner_level = ?, owner_due_at = ?, updated_at = ? WHERE id = ? AND owner_level = ?',
+    )
+    .run(toLevel, ownerDueAt ?? null, at, id, fromLevel)
+  return result.changes === 1
+}
+
+
+/**
+ * Every task that could still need escalating: not terminal, has a department,
+ * and carries either its own SLA deadline or a current owner window.
+ *
+ * READ ONLY, and deliberately narrow. The sweep walks this list once a minute,
+ * so a task that can never escalate - done, cancelled, or with no deadline at
+ * all - must not be loaded at all.
+ *
+ * THE CAP IS REPORTED, NOT HIDDEN. One more row than the limit is fetched, so
+ * the caller can tell "there were exactly `limit`" from "there were more and
+ * some were not looked at". A sweep that silently stopped assessing the oldest
+ * 500 tasks and said nothing is how an overdue case goes unnoticed for good;
+ * the caller logs the shortfall instead.
+ *
+ * @returns {{tasks: Array, truncated: boolean, limit: number}}
+ */
+export function listEscalatableTasks(db, { limit = 500 } = {}) {
+  const rows = db
+    .prepare(
+      `SELECT ${TASK_COLUMNS} FROM grievance_tasks
+         WHERE status NOT IN ('done', 'cancelled')
+           AND department_id IS NOT NULL
+           AND (due_at IS NOT NULL OR owner_due_at IS NOT NULL)
+         ORDER BY created_at ASC, id ASC LIMIT ?`,
+    )
+    .all(limit + 1)
+  const truncated = rows.length > limit
+  return { tasks: rows.slice(0, limit).map(mapTaskRow), truncated, limit }
 }
