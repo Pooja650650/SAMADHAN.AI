@@ -1,5 +1,5 @@
 import { getGrievanceCategoryId } from '../repository.js'
-import { getLookups } from '../data/lookupStore.js'
+import { categoryRelease } from './categoryRelease.js'
 
 // ---------------------------------------------------------------------------
 // WHETHER A COMPLAINT'S EVIDENCE MAY BE RELEASED TO AN OFFICER.
@@ -73,29 +73,13 @@ export const EVIDENCE_WITHHELD = Object.freeze({
  * for a reason the caller can report accurately.
  */
 export function evidenceRelease(grievanceId) {
-  const categoryId = getGrievanceCategoryId(grievanceId)
-  // Never assessed against the official master: unknown, therefore withheld.
-  if (typeof categoryId !== 'string' || categoryId === '') return EVIDENCE_WITHHELD.UNASSESSED
-
-  const lookups = getLookups()
-  if (!lookups || lookups.ready !== true || typeof lookups.getPolicyFlags !== 'function') {
-    return EVIDENCE_WITHHELD.DATA_UNAVAILABLE
-  }
-
-  let flags
-  try {
-    flags = lookups.getPolicyFlags(categoryId)
-  } catch {
-    // The lookups are loaded but this id could not be read from them. That is
-    // a fact about the DATA, not about the category's markings.
-    return EVIDENCE_WITHHELD.DATA_UNAVAILABLE
-  }
-  // A category id the loaded master does not carry: the case names a category
-  // nothing can vouch for, which is the unassessed situation in substance.
-  if (!flags || typeof flags !== 'object') return EVIDENCE_WITHHELD.UNASSESSED
-
-  // The two markings this withholds for. Anything other than an explicit
-  // `false` is treated as set, so a missing or malformed flag withholds too.
-  if (flags.sensitive !== true && flags.identityHiding !== true) return null
-  return EVIDENCE_WITHHELD.RESTRICTED_CATEGORY
+  // THE CATEGORY TEST ITSELF NOW LIVES IN policy/categoryRelease.js.
+  //
+  // Issue-level projection has to make the same judgement about a category it
+  // has already been handed, and must not reach the database to do it. Rather
+  // than copy the rule - the exact mistake the header above describes - the
+  // test moved and both callers use it. This function keeps its name, its
+  // signature and its three reported outcomes.
+  const code = categoryRelease(getGrievanceCategoryId(grievanceId))
+  return code === null ? null : EVIDENCE_WITHHELD[code]
 }
